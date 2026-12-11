@@ -327,6 +327,8 @@ describe("recordOfflinePaymentAction — testing request", () => {
       visible_to_member: false,
     });
     expect(pushTaskToClickUp).toHaveBeenCalledTimes(1);
+    // The staff link is absolute (siteUrl), never a bare "/admin/…" path.
+    expect((pushTaskToClickUp.mock.calls[0][0] as { adminUrl: string }).adminUrl).toMatch(/^https?:\/\/[^/]+\/admin\/testing\/.+/);
     expect(payload("notifications", "insert")).toMatchObject({
       member_id: MEMBER,
       category: "application",

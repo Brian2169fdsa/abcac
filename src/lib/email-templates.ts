@@ -474,12 +474,42 @@ export function examRegistrationStatusEmail(input: {
   });
 }
 
+/** Staff approved a renewal: the credential has a new expiration date. */
+export function renewalApprovedEmail(input: {
+  firstName?: string | null;
+  /** Credential code, e.g. "CADC". Omitted → worded without one. */
+  credential?: string | null;
+  certNumber?: string | null;
+  /** Already formatted for reading, e.g. "Jul 31, 2028". */
+  newExpiration: string;
+}): RenderedEmail {
+  const credential = (input.credential ?? "").trim();
+  return render({
+    audience: "member",
+    subject: credential ? `Your ${credential} certification has been renewed` : `Your ${ORG} certification has been renewed`,
+    heading: "Your certification has been renewed",
+    greeting: greeting(input.firstName),
+    blocks: [
+      credential
+        ? p(`${ORG} approved the renewal of your `, b(credential), " certification.")
+        : p(`${ORG} approved the renewal of your certification.`),
+      rows([
+        ["Certification number", input.certNumber],
+        ["New expiration date", input.newExpiration],
+      ]),
+      button("View your certification", siteUrl("/account/certifications")),
+    ],
+  });
+}
+
 export type ReminderKind = "renewal_90" | "renewal_60" | "renewal_30" | "ceu_shortfall" | "doc_request" | "task_due";
 
 const REMINDER_ACTION: Record<ReminderKind, { label: string; path: string }> = {
-  renewal_90: { label: "Renew your certification", path: "/account/renew" },
-  renewal_60: { label: "Renew your certification", path: "/account/renew" },
-  renewal_30: { label: "Renew your certification", path: "/account/renew" },
+  // The Certification hub is where a renewal starts. (/account/renew only
+  // redirects there — an email must never depend on a redirect-only route.)
+  renewal_90: { label: "Renew your certification", path: "/account/certification" },
+  renewal_60: { label: "Renew your certification", path: "/account/certification" },
+  renewal_30: { label: "Renew your certification", path: "/account/certification" },
   ceu_shortfall: { label: "Log your CEU hours", path: "/account/ceus" },
   doc_request: { label: "Upload the document", path: "/account/documents" },
   task_due: { label: "Open your member portal", path: "/account" },
@@ -621,21 +651,6 @@ export function staffContactFormEmail(input: { name: string; email: string; phon
         ["Phone", input.phone],
       ]),
       note("Message", input.message),
-      button("Open the staff inbox", siteUrl("/admin/inbox")),
-    ],
-  });
-}
-
-/** Public board-member application → the board's inbox. Attachments go on the message. */
-export function staffBoardApplicationEmail(input: { fullName: string; answers: [label: string, value: string | null | undefined][] }): RenderedEmail {
-  return render({
-    audience: "staff",
-    subject: `Board member application — ${input.fullName}`,
-    heading: `${ORG} board member application`,
-    blocks: [
-      ...input.answers
-        .filter((entry): entry is [string, string] => typeof entry[1] === "string" && entry[1].trim() !== "")
-        .map(([label, value]) => note(label, value)),
       button("Open the staff inbox", siteUrl("/admin/inbox")),
     ],
   });

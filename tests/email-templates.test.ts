@@ -13,9 +13,9 @@ import {
   paymentReceiptEmail,
   reciprocityDecisionEmail,
   reminderEmail,
+  renewalApprovedEmail,
   signerRequestEmail,
   staffApplicationSubmittedEmail,
-  staffBoardApplicationEmail,
   staffContactFormEmail,
   staffPaymentAlertEmail,
   staffPaymentReceivedEmail,
@@ -59,6 +59,7 @@ function renderAll(): Record<string, RenderedEmail> {
     examProcessing: examRegistrationStatusEmail({ firstName: EVIL, status: "processing" }),
     examOnHold: examRegistrationStatusEmail({ firstName: EVIL, status: "on_hold", note: EVIL }),
     examCancelled: examRegistrationStatusEmail({ firstName: EVIL, status: "cancelled", note: EVIL }),
+    renewalApproved: renewalApprovedEmail({ firstName: EVIL, credential: EVIL, certNumber: EVIL, newExpiration: "Jul 31, 2028" }),
     reminder: reminderEmail({ type: "task_due", subject: `Reminder: "${EVIL}" is due soon`, body: `Hi Sam,\n\nYour ABCAC to-do "${EVIL}" is due today.` }),
     announcement: announcementEmail({ subject: EVIL, message: `Line one ${EVIL}\nLine two`, categoryLabel: EVIL }),
     signerRequest: signerRequestEmail({ signerName: EVIL, signerRole: EVIL, signPath: "/sign/application/tok_abc-123" }),
@@ -67,7 +68,6 @@ function renderAll(): Record<string, RenderedEmail> {
     staffPaymentAlert: staffPaymentAlertEmail({ title: `Refund issued: ${EVIL}`, detail: EVIL, adminPath: "/admin/finance/payments/p1" }),
     staffApplicationSubmitted: staffApplicationSubmittedEmail({ applicationTitle: "Peer Recovery Associate (PR-A)", submissionMode: "digital", adminPath: "/admin/applications/a1" }),
     staffContactForm: staffContactFormEmail({ name: EVIL, email: "visitor@example.com", phone: EVIL, message: EVIL }),
-    staffBoardApplication: staffBoardApplicationEmail({ fullName: EVIL, answers: [["Why join the Board", EVIL], ["Preferred Name", ""], ["Phone", null]] }),
   };
 }
 
@@ -260,8 +260,10 @@ describe("wording", () => {
   it("reminders link to the page where the member can act", () => {
     const body = "Hi Sam,\n\nYour CADC expires in 30 days. Renew now in your ABCAC member portal to keep your credential active.";
     const cases: [string, string][] = [
-      ["renewal_30", "/account/renew"],
-      ["renewal_90", "/account/renew"],
+      // The Certification hub — not /account/renew, which only redirects there.
+      ["renewal_30", "/account/certification"],
+      ["renewal_60", "/account/certification"],
+      ["renewal_90", "/account/certification"],
       ["ceu_shortfall", "/account/ceus"],
       ["doc_request", "/account/documents"],
       ["task_due", "/account"],
@@ -300,11 +302,18 @@ describe("wording", () => {
     expect(paid.text).toContain(`${SITE}/admin/finance`);
   });
 
-  it("staff board application drops unanswered questions", () => {
-    const mail = staffBoardApplicationEmail({ fullName: "Pat Lee", answers: [["Why join the Board", "To serve."], ["Preferred Name", ""], ["Phone", null]] });
-    expect(mail.text).toContain("Why join the Board:\nTo serve.");
-    expect(mail.text).not.toContain("Preferred Name");
-    expect(mail.text).not.toContain("Phone");
+  it("renewal approved: names the credential, its number and the new expiration date", () => {
+    const mail = renewalApprovedEmail({ firstName: "Dana", credential: "CADC", certNumber: "AZ-1001", newExpiration: "Jul 31, 2028" });
+    expect(mail.subject).toBe("Your CADC certification has been renewed");
+    expect(mail.text).toContain("Hi Dana,");
+    expect(mail.text).toContain("ABCAC approved the renewal of your CADC certification.");
+    expect(mail.text).toContain("Certification number: AZ-1001");
+    expect(mail.text).toContain("New expiration date: Jul 31, 2028");
+    expect(mail.html).toContain(`href="${SITE}/account/certifications"`);
+    const bare = renewalApprovedEmail({ newExpiration: "Jul 31, 2028" });
+    expect(bare.subject).toBe("Your ABCAC certification has been renewed");
+    expect(bare.text).toContain("Hello,");
+    expect(bare.text).not.toContain("Certification number");
   });
 });
 

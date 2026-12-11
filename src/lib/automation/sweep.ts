@@ -17,10 +17,16 @@ import { DUNNING_AGE_DAYS } from "./workflows/dunning";
 import { RENEWAL_WINDOW_DAYS } from "./workflows/invoice-generation";
 import { REQUIRED_DOC_BY_APP_TYPE, docAlreadyCovered } from "./workflows/doc-request";
 import {
+  LINKED_RECORD_COLUMNS,
   PAID_PAYMENT_STATUSES,
   PAYMENT_LINK_COLUMNS,
+  isSettleableLinkType,
   paymentAlreadyTied,
+  paymentTiedByOrigin,
+  unsettledLinkFromRow,
+  type LinkedRecordRow,
   type PaymentLinkFields,
+  type UnsettledLink,
 } from "./workflows/payment-reconciliation";
 import { ISSUANCE_APP_TYPES, ISSUANCE_RECENT_DAYS } from "./workflows/certificate-issuance";
 import { CERT_SYNC_APP_TYPE, CERT_SYNC_PENDING_STATUSES } from "./workflows/cert-sync";
@@ -236,7 +242,90 @@ export async function sweepDocRequest(admin: SupabaseClient): Promise<SweepResul
   });
 }
 
-/** Dispatch every completed, not-yet-tied payment that still has a same-amount unpaid invoice. */
+/**
+ * How far back the sweep looks for a paid payment whose own record still reads
+ * unpaid. That state is left by a failed follow-up write in the payment
+ * webhook, moments after the payment, so a recent window finds every new case
+ * without reading the linked record of every payment ever taken.
+ */
+export const UNSETTLED_LINK_LOOKBACK_DAYS = 30;
+
+type SweptPayment = { id: string; member_id: string | null; amount_cents: number | null; created_at?: string | null } & PaymentLinkFields;
+
+/**
+ * Which of these payments were made FOR a record (invoice / exam request /
+ * reciprocity request) that still reads unpaid? Batched: the attached forms are
+ * read by id in chunks, then the linked records by id in chunks per table —
+ * never one query per payment. Only payments created on/after `sinceISO` are
+ * considered. Anything that cannot be read is left out (a human, or the next
+ * sweep, picks it up) rather than guessed at.
+ */
+export async function unsettledLinkedPaymentIds(
+  admin: SupabaseClient,
+  payments: SweptPayment[],
+  sinceISO: string,
+): Promise<Set<string>> {
+  const since = Date.parse(sinceISO);
+  const recent = payments.filter((pay) => {
+    if (!pay.member_id || !pay.payment_submission_id || paymentTiedByOrigin(pay)) return false;
+    const created = Date.parse(String(pay.created_at ?? ""));
+    return Number.isFinite(created) && created >= since;
+  });
+  const out = new Set<string>();
+  if (!recent.length) return out;
+
+  // 1. The attached forms → which record each payment was made for.
+  const submissionIds = Array.from(new Set(recent.map((pay) => pay.payment_submission_id as string)));
+  const linkBySubmission = new Map<string, { type: UnsettledLink["type"]; id: string }>();
+  for (let i = 0; i < submissionIds.length; i += ID_CHUNK) {
+    const { data, error } = await admin
+      .from("payment_submissions")
+      .select("id,linked_record_type,linked_record_id")
+      .in("id", submissionIds.slice(i, i + ID_CHUNK));
+    if (error) continue;
+    const rows = (Array.isArray(data) ? data : []) as { id?: string; linked_record_type?: string | null; linked_record_id?: string | null }[];
+    for (const row of rows) {
+      if (row.id && row.linked_record_id && isSettleableLinkType(row.linked_record_type)) {
+        linkBySubmission.set(row.id, { type: row.linked_record_type, id: row.linked_record_id });
+      }
+    }
+  }
+
+  // 2. The linked records, one batched read per table.
+  const idsByType = new Map<UnsettledLink["type"], Set<string>>();
+  for (const link of Array.from(linkBySubmission.values())) {
+    if (!idsByType.has(link.type)) idsByType.set(link.type, new Set());
+    idsByType.get(link.type)?.add(link.id);
+  }
+  const records = new Map<string, LinkedRecordRow>();
+  for (const [type, idSet] of Array.from(idsByType.entries())) {
+    const ids = Array.from(idSet);
+    for (let i = 0; i < ids.length; i += ID_CHUNK) {
+      const { data, error } = await admin
+        .from(type)
+        .select(LINKED_RECORD_COLUMNS[type])
+        .in("id", ids.slice(i, i + ID_CHUNK));
+      if (error) continue;
+      const rows = (Array.isArray(data) ? data : []) as LinkedRecordRow[];
+      for (const row of rows) if (row.id) records.set(`${type}:${row.id}`, row);
+    }
+  }
+
+  // 3. Same test the rule applies (own member's record, still unpaid).
+  for (const pay of recent) {
+    const link = linkBySubmission.get(pay.payment_submission_id as string);
+    if (!link) continue;
+    if (unsettledLinkFromRow(link.type, records.get(`${link.type}:${link.id}`), pay.member_id)) out.add(pay.id);
+  }
+  return out;
+}
+
+/**
+ * Dispatch every completed payment that still has something to reconcile:
+ *   • a not-yet-tied payment with a same-amount unpaid invoice, and
+ *   • a recent payment whose OWN linked record (invoice, exam request,
+ *     reciprocity request) still reads unpaid — the rule heals or escalates it.
+ */
 export async function sweepPaymentReconciliation(admin: SupabaseClient): Promise<SweepResult> {
   // Unpaid invoices are the small side of the match: read them once, then only
   // probe the payments that could actually pay one (instead of one invoice
@@ -255,15 +344,18 @@ export async function sweepPaymentReconciliation(admin: SupabaseClient): Promise
       .map((i) => `${i.member_id}:${i.amount_cents}`),
   );
 
-  const rows = await fetchAllRows<
-    { id: string; member_id: string | null; amount_cents: number | null } & PaymentLinkFields
-  >((from, to) =>
+  const rows = await fetchAllRows<SweptPayment>((from, to) =>
     admin
       .from("payments")
-      .select(`id, member_id, status, amount_cents, ${PAYMENT_LINK_COLUMNS}`)
+      .select(`id, member_id, status, amount_cents, created_at, ${PAYMENT_LINK_COLUMNS}`)
       .in("status", PAID_PAYMENT_STATUSES)
       .order("id", { ascending: true })
       .range(from, to),
+  );
+  const unsettled = await unsettledLinkedPaymentIds(
+    admin,
+    rows,
+    new Date(Date.now() - UNSETTLED_LINK_LOOKBACK_DAYS * DAY_MS).toISOString(),
   );
   return runSweep(admin, {
     workflow: "payment_reconciliation",
@@ -271,7 +363,10 @@ export async function sweepPaymentReconciliation(admin: SupabaseClient): Promise
     rows,
     preFilter: async (r) => {
       if (!r.member_id || typeof r.amount_cents !== "number" || r.amount_cents <= 0) return false;
-      // Pre-filter: only dispatch when at least one unpaid invoice matches the amount.
+      // Paid for a record that still shows unpaid: always worth a look, whether
+      // or not the member happens to have a same-amount unpaid invoice.
+      if (unsettled.has(r.id)) return true;
+      // Otherwise only dispatch when at least one unpaid invoice matches the amount.
       if (!open.has(`${r.member_id}:${r.amount_cents}`)) return false;
       // Offline payments and payments already linked to an invoice, application
       // or exam request paid for that record — never match them to another invoice.

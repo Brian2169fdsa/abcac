@@ -30,7 +30,7 @@ test("name change request with a supporting document", async ({ page }) => {
 
   await section.getByLabel("New legal name *").fill(nameChange.newName);
   await section.getByLabel("Reason *").selectOption("Marriage");
-  await section.locator('input[type="file"][name="doc"]').setInputFiles(pdfFile(`e2e-name-change-${nameChange.newName.split(" ").pop()}.pdf`, "E2E marriage certificate"));
+  await section.getByLabel(/^Supporting ID \/ document/).setInputFiles(pdfFile(`e2e-name-change-${nameChange.newName.split(" ").pop()}.pdf`, "E2E marriage certificate"));
   await submit.click();
 
   await expect(section.getByText("Name change request submitted and your supporting document was uploaded. Review takes 5–7 business days.")).toBeVisible({ timeout: 30_000 });
@@ -38,7 +38,7 @@ test("name change request with a supporting document", async ({ page }) => {
   await page.reload();
   const row = page.locator("#name-change").getByRole("listitem").filter({ hasText: `→ ${nameChange.newName}` });
   await expect(row).toHaveCount(1);
-  await expect(row).toContainText("pending");
+  await expect(row.getByText("pending", { exact: true })).toBeVisible();
   await expect(row.getByRole("button", { name: "View ID" })).toBeVisible();
 });
 
@@ -61,7 +61,7 @@ test("verification of certification request", async ({ page }) => {
   await page.reload();
   const row = page.locator("#verification").getByRole("listitem").filter({ hasText: `${verification.purpose} → ${verification.recipient}` });
   await expect(row).toHaveCount(1);
-  await expect(row).toContainText("pending");
+  await expect(row.getByText("pending", { exact: true })).toBeVisible();
 });
 
 test("reciprocity out of Arizona is filed with its fee unpaid", async ({ page }) => {
@@ -97,9 +97,8 @@ test("reciprocity out of Arizona is filed with its fee unpaid", async ({ page })
   await page.reload();
   const row = page.locator("#reciprocity").getByRole("listitem").filter({ hasText: reciprocity.destination });
   await expect(row).toHaveCount(1);
-  await expect(row).toContainText(`OUT of AZ: ${reciprocity.credential} → ${reciprocity.destination}`);
-  await expect(row).toContainText("fee unpaid");
-  await expect(row).toContainText("pending");
+  await expect(row).toContainText(`OUT of AZ: ${reciprocity.credential} → ${reciprocity.destination} · fee unpaid`);
+  await expect(row.getByText("pending", { exact: true })).toBeVisible();
 });
 
 test("the outbound transfer needs the destination board's email", async ({ page }) => {

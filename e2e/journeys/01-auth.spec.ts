@@ -7,7 +7,7 @@
 import { accounts } from "../fixtures/accounts";
 import { RUN_ID } from "../fixtures/env";
 import { signupAccount } from "../fixtures/run-data";
-import { latestMailLink } from "../fixtures/mail";
+import { latestMailLink, MAILPIT_URL } from "../fixtures/mail";
 import { expect, hydrated, login, portalMenu, submitLogin, test } from "../fixtures/test";
 
 test.describe("sign-up", () => {
@@ -50,22 +50,21 @@ test.describe("sign-up", () => {
 
     if (await unconfirmed.isVisible()) {
       // Confirmation is on: follow the emailed link out of the local mail catcher.
-      const link = await latestMailLink(page.request, signupAccount.email, /\/auth\/confirm\?/);
-      if (!link) {
-        test.info().annotations.push({ type: "note", description: "Email confirmation is ON and no confirmation email was found in the mail catcher (E2E_MAILPIT_URL): stopped at 'Email not confirmed'. Journey 9 will approve the seeded pending account instead." });
+      if (!MAILPIT_URL) {
+        test.info().annotations.push({ type: "note", description: "Email confirmation is ON and the mail catcher is disabled (E2E_MAILPIT_URL=off): stopped at 'Email not confirmed'. Journey 9 will approve the seeded pending account instead." });
         return;
       }
+      const link = await latestMailLink(page.request, signupAccount.email, /\/auth\/confirm\?/);
+      expect(link, "the confirmation email must arrive in the mail catcher and link to /auth/confirm").not.toBeNull();
+      if (!link) return;
+      expect(new URL(link).searchParams.get("type")).toBe("signup");
       // Open it on the app under test whatever host the email names.
       const emailed = new URL(link);
       await page.goto(emailed.pathname + emailed.search);
       await expect(page.getByRole("heading", { name: "Continue to the member portal", level: 1 })).toBeVisible();
       await page.getByRole("button", { name: "Continue" }).click();
-      await page.waitForURL((url) => url.pathname.startsWith("/account") || url.pathname === "/login", { timeout: 60_000 });
-      if (new URL(page.url()).pathname === "/login") {
-        await expect(page.getByText(/link.*(no longer valid|expired|invalid)/i)).toHaveCount(0);
-        await submitLogin(page, signupAccount.email, signupAccount.password);
-        await page.waitForURL((url) => url.pathname !== "/login", { timeout: 60_000 });
-      }
+      // Continue verifies the link and signs the new member in: no second trip through /login.
+      await page.waitForURL((url) => url.pathname.startsWith("/account"), { timeout: 60_000 });
     }
 
     // Not approved yet → every /account page is the registration page.
@@ -160,7 +159,8 @@ test.describe("gated areas when signed out", () => {
 
   test("signed-out API routes refuse", async ({ request }) => {
     const exportResponse = await request.get("/account/export", { maxRedirects: 0 });
-    expect([302, 303, 307, 308, 401]).toContain(exportResponse.status());
+    expect(exportResponse.status()).toBe(307);
+    expect(new URL(exportResponse.headers()["location"], "http://x").pathname + new URL(exportResponse.headers()["location"], "http://x").search).toBe("/portal?next=%2Faccount%2Fexport");
     const csv = await request.get("/api/admin/export/members", { maxRedirects: 0 });
     expect(csv.status()).toBe(403);
     const certificate = await request.get("/api/account/certificate/00000000-0000-4000-8000-000000000000", { maxRedirects: 0 });

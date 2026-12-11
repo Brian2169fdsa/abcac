@@ -12,8 +12,9 @@
  * talks to a hosted Supabase project. Everything goes through the service-role
  * admin API (auth admin + PostgREST); nothing is written with direct SQL.
  *
- * Re-running is safe: the seven seeded accounts (<role>@test.local) are deleted
- * first (their rows cascade) and then created again. Other accounts are left alone.
+ * Re-running is safe: the seven seeded accounts (<role>@test.local) and the accounts the
+ * browser suite registered (e2e-signup-<run>@test.local) are deleted first (their rows
+ * cascade) and the seven are created again. Other accounts are left alone.
  */
 import { readFileSync, existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -48,6 +49,7 @@ const DOMAIN = "test.local";
 const PASSWORD = process.env.E2E_PASSWORD || "Test-Passw0rd!";
 const ROLES = ["applicant", "pending", "holder", "candidate", "expired", "staff", "superadmin"];
 const SEED_EMAILS = new Set(ROLES.map((r) => `${r}@${DOMAIN}`));
+const E2E_SIGNUP = /^e2e-signup-[a-z0-9]+@test\.local$/;
 const admin = createClient(url, key, { auth: { autoRefreshToken: false, persistSession: false } });
 
 const day = 86_400_000;
@@ -63,7 +65,8 @@ async function listSeedUsers() {
   const found = [];
   for (let page = 1; ; page++) {
     const data = must("list users", await admin.auth.admin.listUsers({ page, perPage: 200 }));
-    found.push(...data.users.filter((u) => SEED_EMAILS.has(u.email ?? "")));
+    // The seven seeded accounts, plus the accounts the browser suite registers (journey 1).
+    found.push(...data.users.filter((u) => SEED_EMAILS.has(u.email ?? "") || E2E_SIGNUP.test(u.email ?? "")));
     if (data.users.length < 200) break;
   }
   return found;
@@ -76,6 +79,14 @@ async function clean() {
     // (guards in migration 053 only let staff or the service role through), so remove them first.
     must(`delete CEUs of ${u.email}`, await admin.from("ceu_records").delete().eq("member_id", u.id));
     must(`delete documents of ${u.email}`, await admin.from("documents").delete().eq("member_id", u.id));
+    // What a staff account did is kept on purpose: these columns reference the staff profile
+    // without ON DELETE CASCADE, so a staff user who has ever acted cannot be deleted. On the
+    // local test stack the trail is disposable; clear it so the staff accounts can be re-created.
+    must(`audit log of ${u.email}`, await admin.from("admin_audit_log").delete().eq("admin_id", u.id));
+    must(`tasks by ${u.email}`, await admin.from("member_tasks").delete().eq("created_by", u.id));
+    must(`reminders by ${u.email}`, await admin.from("reminder_log").update({ sent_by: null }).eq("sent_by", u.id));
+    must(`reviews by ${u.email}`, await admin.from("reciprocity_requests").update({ reviewed_by: null }).eq("reviewed_by", u.id));
+    must(`contact messages handled by ${u.email}`, await admin.from("contact_messages").update({ handled_by: null }).eq("handled_by", u.id));
     must(`delete ${u.email}`, await admin.auth.admin.deleteUser(u.id));
   }
   return users.length;

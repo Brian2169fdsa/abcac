@@ -54,7 +54,7 @@ async function loadQueue(sb: Sb, table: string) {
 function Card({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <div className="mb-6 rounded-xl border border-line bg-surface">
-      <div className="border-b border-line px-5 py-3 font-semibold">{title}</div>
+      <h2 className="border-b border-line px-5 py-3 text-base font-semibold">{title}</h2>
       <div className="overflow-x-auto">{children}</div>
     </div>
   );

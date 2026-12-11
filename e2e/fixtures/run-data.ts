@@ -28,6 +28,9 @@ export const runData = {
   memberMessage: { subject: unique("Member question"), body: "Sent by the end-to-end suite." },
   /** Journey 9: what staff create. */
   staffMessage: { subject: unique("Staff note"), body: "Sent to the member by the end-to-end suite." },
+  examReference: `SMT-${RUN_ID}`,
+  documentRejection: "Rejected by the end-to-end suite: page 2 is missing.",
+  deactivationReason: "Deactivated by the end-to-end suite.",
   staffInvoice: { description: unique("Renewal fee"), amount: "150.00", reference: `CHK-${RUN_ID}` },
   /** Journey 6: preferred testing area on the candidate's new exam request. */
   examLocation: unique("Phoenix area"),

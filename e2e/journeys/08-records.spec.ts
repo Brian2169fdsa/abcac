@@ -59,8 +59,8 @@ test("holder sees the invoice list with the amount due", async ({ page }) => {
   const invoice = page.getByRole("row").filter({ hasText: seed.holder.invoiceNumber });
   await expect(invoice).toHaveCount(1);
   await expect(invoice).toContainText(seed.holder.invoiceDescription);
-  await expect(invoice).toContainText(/\$\d[\d,]*\.\d{2}/);
-  await expect(invoice).toContainText(/unpaid/i);
+  await expect(invoice).toContainText("$150.00");
+  await expect(invoice.getByText("Unpaid", { exact: true })).toBeVisible();
 });
 
 test("holder downloads the certificate and wallet card as PDFs", async ({ page }) => {
@@ -127,7 +127,9 @@ test("an expired credential is not offered the certificate downloads", async ({ 
   try {
     await page.goto("/account/certifications");
     await expect(page.getByRole("heading", { name: "Certificate & Wallet Card", level: 1 })).toBeVisible();
-    await expect(page.getByText(/This credential is past its expiration date\. Downloads return once it is renewed\.|Downloads are available for active credentials\./).first()).toBeVisible();
+    const item = page.getByRole("listitem").filter({ hasText: "E2E-CAC-0002" }).filter({ has: page.getByText("Downloads", { exact: true }) });
+    await expect(item.getByText("Expired", { exact: true })).toBeVisible();
+    await expect(item.getByText("Downloads are available for active credentials.", { exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Certificate PDF" })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Wallet Card PDF" })).toHaveCount(0);
     await expect(page.getByRole("link", { name: "public verification page" })).toHaveCount(0);

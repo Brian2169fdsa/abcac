@@ -112,7 +112,12 @@
 --     redefines guard_ceu_delete / guard_document_delete that 053 creates
 --     (066 must come after 053).
 --     PREFLIGHT checks all pre-046
---     prerequisites and stops with a readable list if any is missing.
+--     prerequisites and stops with a readable list if any is missing. It also
+--     checks the two older tables only the VERIFY block reads (legacy_members
+--     from 042/043, cert_schedules from 016): without that, a database missing
+--     042/043 had everything committed and THEN showed "relation
+--     public.legacy_members does not exist" from VERIFY, which reads like a
+--     failed run (found in the 2026-12-11 dry run, 07-migration-dry-run.md).
 --   * Proven on a local PostgreSQL 16 before being handed over: first run,
 --     second run (idempotent), and on a database shaped like the original
 --     pre-repo schema. See docs/ship/07-migration-dry-run.md.
@@ -212,11 +217,20 @@ BEGIN
       ('public.reciprocity_requests',         'decided_at',           '063 (added in 017)'),
       ('public.reciprocity_requests',         'payment_status',       '063/065 (added in 017)'),
       ('public.reciprocity_requests',         'fee_cents',            '065 (added in 017)'),
-      ('public.reciprocity_requests',         'stripe_session_id',    '065 (added in 017)')
+      ('public.reciprocity_requests',         'stripe_session_id',    '065 (added in 017)'),
+      -- Read by the VERIFY block after COMMIT (and by the portal). Checked here so
+      -- that VERIFY can never stop with an error after the changes are committed.
+      ('public.legacy_members',               'claimed_by',           'the VERIFY summary and the portal (table from 042)'),
+      ('public.legacy_members',               'invited_at',           'the VERIFY summary and the portal (table from 042)'),
+      ('public.legacy_members',               'status',               'the VERIFY summary and the portal (added in 043)'),
+      ('public.cert_schedules',               'id',                   'the VERIFY summary and the portal (table from 016)')
     ) AS t(tbl, col, needed_by)
   LOOP
     IF to_regclass(r.tbl) IS NULL THEN
-      missing := missing || E'\n  - table ' || r.tbl || ' (needed by ' || r.needed_by || ')';
+      -- one line per missing table, however many of its columns are listed above
+      IF position(E'\n  - table ' || r.tbl || ' (' IN missing) = 0 THEN
+        missing := missing || E'\n  - table ' || r.tbl || ' (needed by ' || r.needed_by || ')';
+      END IF;
     ELSIF NOT EXISTS (
       SELECT 1 FROM pg_attribute
       WHERE attrelid = to_regclass(r.tbl) AND attname = r.col AND attnum > 0 AND NOT attisdropped

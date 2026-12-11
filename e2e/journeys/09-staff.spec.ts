@@ -11,11 +11,12 @@
 import type { Browser } from "playwright/test";
 import { accounts, seed, type Role } from "../fixtures/accounts";
 import { authStatePath, BASE_URL } from "../fixtures/env";
+import { MAILPIT_URL } from "../fixtures/mail";
 import { runData, signupAccount } from "../fixtures/run-data";
-import { acceptDialogs, adminMenu, cardOf, expect, hydrated, login, optionValueByText, paymentsPausedNotice, test, type Locator, type Page } from "../fixtures/test";
+import { acceptDialogs, adminMenu, cardOf, expect, hydrated, login, optionValueByText, paymentsPausedNotice, submitLogin, test, type Locator, type Page } from "../fixtures/test";
 
-const { holder, applicant, pending, staff, superadmin } = accounts;
-const { ceu, nameChange, verification, reciprocity, staffInvoice, staffMessage } = runData;
+const { holder, applicant, candidate, pending, staff, superadmin } = accounts;
+const { ceu, nameChange, verification, reciprocity, staffInvoice, staffMessage, memberMessage } = runData;
 
 /** Set E2E_SKIP_RENEWAL_APPROVAL=true to stop before "Confirm renewal" (it moves the seeded credential's expiration date). */
 const SKIP_RENEWAL_APPROVAL = process.env.E2E_SKIP_RENEWAL_APPROVAL === "true";
@@ -51,13 +52,15 @@ async function holderDaysLeft(page: Page): Promise<number | null> {
 }
 
 /** Fill and submit the "Record offline payment" form that opens inside `scope`. */
-async function recordOfflinePayment(scope: Locator, options: { amount?: string; reference: string }): Promise<void> {
+/** Records a check against whatever `scope` shows, and returns the amount recorded (as typed, e.g. "275.00"). */
+async function recordOfflinePayment(scope: Locator, options: { amount?: string; reference: string }): Promise<string> {
   const open = scope.getByRole("button", { name: "Record offline payment" });
   await hydrated(open);
   await open.click();
   const amount = scope.getByLabel("Amount (USD)");
   if (options.amount && (await amount.inputValue()) === "") await amount.fill(options.amount);
   await expect(amount).not.toHaveValue("");
+  const recorded = Number(await amount.inputValue()).toFixed(2);
   await scope.getByLabel("Method").selectOption("check");
   await scope.getByLabel("Check / reference # (optional)").fill(options.reference);
   await expect(scope.getByLabel("Date received")).not.toHaveValue("");
@@ -66,6 +69,7 @@ async function recordOfflinePayment(scope: Locator, options: { amount?: string; 
   await scope.getByRole("button", { name: "Record payment" }).click();
   // The form closes; the page then refreshes and the row redraws as paid.
   await expect(scope.getByRole("button", { name: "Record payment" })).toHaveCount(0, { timeout: 30_000 });
+  return recorded;
 }
 
 test.describe.configure({ mode: "default" });
@@ -100,9 +104,12 @@ test("staff approve the pending account", async ({ page, browser }) => {
 
   // Prefer the account journey 1 registered in this run; fall back to the seeded one.
   let target = { email: signupAccount.email, password: signupAccount.password, firstName: signupAccount.firstName, fullName: signupAccount.fullName, seeded: false };
-  if ((await page.getByRole("row").filter({ hasText: target.email }).count()) === 0) {
+  if (MAILPIT_URL) {
+    // Journey 1 confirmed its email through the mail catcher, so its account must be waiting here.
+    await expect(page.getByRole("row").filter({ hasText: target.email })).toHaveCount(1);
+  } else if ((await page.getByRole("row").filter({ hasText: target.email }).count()) === 0) {
     target = { email: pending.email, password: pending.password, firstName: pending.firstName, fullName: pending.fullName, seeded: true };
-    note("This run's signup account is not in the approval queue (email confirmation is on, or journey 1 did not finish); approving the seeded pending account instead. Reseed before the next run.");
+    note("The mail catcher is off, so this run's signup account could not confirm its email and is not in the approval queue; approving the seeded pending account instead. Reseed before the next run.");
   }
   const row = page.getByRole("row").filter({ hasText: target.email });
   test.skip((await row.count()) === 0, "No account is awaiting approval: the seeded pending account was approved by an earlier run. Reseed to run this step.");
@@ -119,10 +126,15 @@ test("staff approve the pending account", async ({ page, browser }) => {
 
   // …shows as approved in Members…
   await page.goto(`/admin/members?q=${encodeURIComponent(target.email)}`);
-  await expect(page.getByRole("row").filter({ hasText: target.email })).toContainText(/approved|active/i);
+  const memberRow = page.getByRole("row").filter({ hasText: target.email });
+  await expect(memberRow.getByText("approved", { exact: true })).toBeVisible();
+  // An approved account no longer offers "Approve"; it can be deactivated.
+  await expect(memberRow.getByRole("button", { name: "Approve" })).toHaveCount(0);
+  await expect(memberRow.getByRole("button", { name: "Deactivate" })).toBeVisible();
 
   // …and the member now gets the full portal instead of the onboarding gate.
-  const context = await browser.newContext({ baseURL: BASE_URL });
+  const signedOut = { cookies: [], origins: [] };
+  const context = await browser.newContext({ baseURL: BASE_URL, storageState: signedOut });
   const memberPage = await context.newPage();
   try {
     await login(memberPage, { role: "pending", lastName: "", ...target });
@@ -184,8 +196,8 @@ test("staff review the application: a rejection needs a note, then approve it", 
   // …record the fee that arrived by check…
   const feeButton = page.getByRole("button", { name: "Record offline payment" });
   if ((await feeButton.count()) > 0) {
-    const feeArea = feeButton.first().locator("xpath=ancestor::div[1]");
-    await recordOfflinePayment(feeArea, { amount: "150.00", reference: `${staffInvoice.reference}-APP` });
+    // The button is replaced by the form when it opens, so the form is found from the page, not from the button.
+    await recordOfflinePayment(page.getByRole("main"), { amount: "150.00", reference: `${staffInvoice.reference}-APP` });
     await expect(page.getByRole("button", { name: "Record offline payment" })).toHaveCount(0, { timeout: 30_000 });
     await expect(page.getByText(/^Fee paid · /)).toBeVisible();
   }
@@ -205,7 +217,10 @@ test("staff review the application: a rejection needs a note, then approve it", 
     const card = cardOf(member.getByText(approvalNote).first());
     await expect(card).toBeVisible();
     await expect(card).toContainText(/Initial — CAC/);
-    await expect(card).toContainText(/Approved/i);
+    await expect(card.getByText("Approved", { exact: true }).first()).toBeVisible();
+    // The fee staff recorded by check shows as paid.
+    await expect(card.getByText("Paid", { exact: true })).toBeVisible();
+    await expect(card.getByText("Not recorded")).toHaveCount(0);
     // A decided application is no longer waiting on a payment.
     await expect(paymentsPausedNotice(card)).toHaveCount(0);
   });
@@ -222,7 +237,7 @@ test("staff approve the CEU and the holder's approved total goes up", async ({ p
   await expect(row).toContainText(holder.fullName);
   await expect(row).toContainText(ceu.provider);
   await expect(row).toContainText(ceu.category);
-  await expect(row).toContainText(/pending/i);
+  await expect(row.getByText("pending", { exact: true })).toBeVisible();
   // The certificate the member uploaded is attached.
   await expect(row.getByRole("button", { name: "View" })).toBeVisible();
   await expect(row.getByRole("button", { name: "Reject" })).toBeVisible();
@@ -231,7 +246,7 @@ test("staff approve the CEU and the holder's approved total goes up", async ({ p
   await hydrated(approve);
   await approve.click();
   await expect(page.getByRole("row").filter({ hasText: ceu.course }).getByRole("button", { name: "Approve" })).toHaveCount(0, { timeout: 30_000 });
-  await expect(page.getByRole("row").filter({ hasText: ceu.course })).toContainText(/approved/i);
+  await expect(page.getByRole("row").filter({ hasText: ceu.course }).getByText("approved", { exact: true })).toBeVisible();
   await expect(page.getByRole("row").filter({ hasText: ceu.course }).getByRole("button", { name: "Reopen" })).toBeVisible();
 
   await as(browser, "holder", async (member) => {
@@ -259,7 +274,7 @@ test("staff record an offline payment on the holder's unpaid invoice and it show
   // The seeded invoice is unpaid and offers the offline-payment form (it is left unpaid so
   // the member journeys can be re-run; the payment is recorded on an invoice created here).
   const seededRow = page.getByRole("row").filter({ hasText: seed.holder.invoiceNumber });
-  await expect(seededRow).toContainText(/unpaid/i);
+  await expect(seededRow.getByText("Unpaid", { exact: true })).toBeVisible();
   await expect(seededRow.getByRole("button", { name: "Record offline payment" })).toBeVisible();
 
   // Issue the holder a renewal invoice.
@@ -277,7 +292,7 @@ test("staff record an offline payment on the holder's unpaid invoice and it show
   await expect(row).toHaveCount(1);
   await expect(row).toContainText(holder.fullName);
   await expect(row).toContainText("$150.00");
-  await expect(row).toContainText(/unpaid/i);
+  await expect(row.getByText("Unpaid", { exact: true })).toBeVisible();
   const invoiceNumber = (await row.getByRole("cell").first().innerText()).trim();
 
   // While it is unpaid the member is told how to pay it — no card button.
@@ -298,8 +313,8 @@ test("staff record an offline payment on the holder's unpaid invoice and it show
 
   const paidRow = page.getByRole("row").filter({ hasText: staffInvoice.description });
   await expect(paidRow.getByRole("button", { name: "Download Receipt" })).toBeVisible({ timeout: 30_000 });
-  await expect(paidRow).toContainText(/paid/i);
-  await expect(paidRow).not.toContainText(/unpaid/i);
+  await expect(paidRow.getByText("Paid", { exact: true })).toBeVisible();
+  await expect(paidRow.getByText("Unpaid", { exact: true })).toHaveCount(0);
   await expect(paidRow.getByRole("button", { name: "Record offline payment" })).toHaveCount(0);
   await page.reload();
   await expect(page.getByRole("row").filter({ hasText: staffInvoice.description }).getByRole("button", { name: "Download Receipt" })).toBeVisible();
@@ -307,16 +322,28 @@ test("staff record an offline payment on the holder's unpaid invoice and it show
   // Finance lists the payment.
   await page.goto("/admin/finance");
   await expect(page.getByRole("heading", { name: "Financial Report", level: 1 })).toBeVisible();
-  if ((await page.getByText(staffInvoice.description).or(page.getByText(invoiceNumber)).count()) === 0) {
-    note(`The Financial Report did not show invoice ${invoiceNumber} by number or description (it may label offline payments differently, or page them).`);
-  }
+  // An offline payment is listed under the invoice's description, typed "Invoice", paid by "Check #<reference>".
+  const financeRow = page.getByRole("row").filter({ hasText: staffInvoice.description }).filter({ hasText: holder.email });
+  await expect(financeRow).toHaveCount(1);
+  await expect(financeRow).toContainText(`Check #${staffInvoice.reference}`);
+  await expect(financeRow).toContainText("$150.00");
+  await expect(financeRow.getByText("Paid", { exact: true })).toBeVisible();
+  // The "Paid by" filter finds it under offline payments.
+  await page.getByLabel("Paid by").selectOption({ label: "Offline (check, money order, cash)" });
+  await page.getByRole("button", { name: "Apply" }).click();
+  await expect(page.getByRole("row").filter({ hasText: staffInvoice.description }).filter({ hasText: holder.email })).toHaveCount(1);
+  await page.getByLabel("Paid by").selectOption({ label: "Card (Stripe)" });
+  await page.getByRole("button", { name: "Apply" }).click();
+  // (The description still appears in the unfiltered "Revenue by product" table below, without the payer.)
+  await expect(page.getByRole("row").filter({ hasText: staffInvoice.description }).filter({ hasText: holder.email })).toHaveCount(0);
+  // No card payment exists on this stack (Stripe is not configured).
+  await expect(page.getByRole("cell", { name: "No payments match this search." })).toBeVisible();
 
   // The member sees it paid, by check, with a receipt; the seeded invoice is still due.
   await as(browser, "holder", async (member) => {
     await member.goto("/account/invoices");
     const memberRow = member.getByRole("row").filter({ hasText: staffInvoice.description }).first();
-    await expect(memberRow).toContainText(/Paid /);
-    await expect(memberRow).toContainText(/by check/i);
+    await expect(memberRow).toContainText(new RegExp(`Paid [A-Z][a-z]{2} \\d{1,2}, \\d{4} · by check #${staffInvoice.reference}`));
     await expect(memberRow.getByRole("button", { name: "Download Receipt" })).toBeVisible();
     await expect(paymentsPausedNotice(memberRow)).toHaveCount(0);
     await expect(paymentsPausedNotice(member.getByRole("row").filter({ hasText: seed.holder.invoiceNumber }))).toBeVisible();
@@ -344,18 +371,15 @@ test("staff approve the holder's renewal", async ({ page, browser }) => {
   const cycleMonths = Number(/\((\d+)-month renewal cycle\)/.exec(summary)?.[1] ?? "0");
   expect(cycleMonths).toBeGreaterThan(0);
 
-  // The renewal fee recorded in the previous test is on file; if this deployment does not
-  // match it to the credential, staff must tick the override and give a reason.
-  const override = row.getByRole("checkbox", { name: "Approve without a recorded renewal fee" });
-  if ((await override.count()) > 0) {
-    note("The pipeline did not match the paid renewal invoice to this credential; approved with the audited no-fee override.");
-    await row.getByRole("button", { name: "Confirm renewal" }).click();
-    await expect(row.getByRole("alert")).toHaveText("No renewal fee is on file. Record the payment first, or tick the box below and give the reason.");
-    await override.check();
-    await row.getByLabel("Reason (required, kept in the audit log)").fill("End-to-end suite: fee paid by check, recorded on a separate invoice.");
-  } else {
-    await expect(row.getByText(/Renewal fee on file: \$150\.00/)).toBeVisible();
-  }
+  // The $150 invoice staff marked paid in the previous test has "renewal" in its description, so
+  // the pipeline credits it to this credential's current cycle: the row is "Paid — processing",
+  // names the invoice, and the approval rests on that fee (no "approve without a fee" override).
+  await expect(row).toContainText("Paid — processing");
+  await expect(row).toContainText(new RegExp(`Paid \\$150.* · Invoice \\S+ — ${staffInvoice.description}`));
+  await expect(row.getByText(/^Renewal fee on file: \$150 paid [A-Z][a-z]{2} \d{1,2}, \d{4}\.$/)).toBeVisible();
+  await expect(row.getByRole("checkbox", { name: "Approve without a recorded renewal fee" })).toHaveCount(0);
+  // The holder is short of the 40 hours; staff are told, and the decision stays theirs.
+  await expect(row.getByText(/^Continuing education is not complete: \d+(\.\d+)? more hours needed \(\d+(\.\d+)? of 40 approved\)\. Approving does not check this for you\.$/)).toBeVisible();
 
   if (SKIP_RENEWAL_APPROVAL) {
     await row.getByRole("button", { name: "Cancel" }).click();
@@ -400,7 +424,8 @@ test("staff decide the name change, verification and reciprocity requests", asyn
   await hydrated(deny);
   await deny.click();
   await expect(nameRow().getByRole("button", { name: "Deny" })).toHaveCount(0, { timeout: 30_000 });
-  await expect(nameRow()).toContainText(/rejected|denied/i);
+  await expect(nameRow().getByText("rejected", { exact: true })).toBeVisible();
+  await expect(nameRow()).toContainText("Note to member: Denied by the end-to-end suite: test request.");
   await expect(nameRow().getByRole("button", { name: "Reopen" })).toBeVisible();
   expect(dialogs.some((message) => message.startsWith("prompt: Reason for the denial"))).toBe(true);
 
@@ -411,33 +436,188 @@ test("staff decide the name change, verification and reciprocity requests", asyn
   await expect(verifyRow().getByRole("button", { name: "Not Verified", exact: true })).toBeVisible();
   await verifyRow().getByRole("button", { name: "Verified", exact: true }).click();
   await expect(verifyRow().getByRole("button", { name: "Verified", exact: true })).toHaveCount(0, { timeout: 30_000 });
-  await expect(verifyRow()).toContainText(/verified|completed|sent/i);
+  // Stored as status "completed" with result "verified"; the letter is generated and attached.
+  await expect(verifyRow().getByRole("cell", { name: "completed", exact: true })).toBeVisible();
+  await expect(verifyRow().getByText("verified", { exact: true })).toBeVisible();
+  await expect(verifyRow().getByRole("button", { name: "View letter" })).toBeVisible();
+  await expect(verifyRow().getByRole("button", { name: "Reopen" })).toBeVisible();
 
   // Reciprocity (out of AZ): fee unpaid → record the check → approve.
   const recRow = () => page.getByRole("row").filter({ hasText: reciprocity.destination });
   await expect(recRow()).toHaveCount(1);
   await expect(recRow()).toContainText(reciprocity.boardEmail);
-  await expect(recRow()).toContainText(/pending · fee unpaid/i);
+  await expect(recRow().getByText("pending · fee unpaid", { exact: true })).toBeVisible();
   await recordOfflinePayment(recRow(), { amount: "150.00", reference: `${staffInvoice.reference}-REC` });
-  await expect(recRow()).toContainText(/fee paid/i, { timeout: 30_000 });
+  await expect(recRow().getByText("pending · fee paid", { exact: true })).toBeVisible({ timeout: 30_000 });
   await expect(recRow().getByRole("button", { name: "Record offline payment" })).toHaveCount(0);
   await recRow().getByRole("button", { name: "Approve" }).click();
   await expect(recRow().getByRole("button", { name: "Approve" })).toHaveCount(0, { timeout: 30_000 });
-  await expect(recRow()).toContainText(/approved|completed|in.progress/i);
+  // An approved transfer is stored as "completed".
+  await expect(recRow().getByText("completed · fee paid", { exact: true })).toBeVisible();
+  await expect(recRow().getByRole("button", { name: "Reopen" })).toBeVisible();
   expect(dialogs.filter((message) => message.startsWith("alert: Update failed"))).toEqual([]);
 
   // The member sees all three outcomes; the name on the account is unchanged.
   await as(browser, "holder", async (member) => {
     await member.goto("/account/requests");
-    await expect(member.locator("#name-change").getByRole("listitem").filter({ hasText: nameChange.newName })).toContainText(/rejected|denied/i);
-    await expect(member.locator("#name-change").getByRole("listitem").filter({ hasText: nameChange.newName })).toContainText("Denied by the end-to-end suite");
-    await expect(member.locator("#verification").getByRole("listitem").filter({ hasText: verification.purpose })).not.toContainText(/pending/i);
+    const renamed = member.locator("#name-change").getByRole("listitem").filter({ hasText: nameChange.newName });
+    await expect(renamed.getByText("rejected", { exact: true })).toBeVisible();
+    await expect(renamed).toContainText("Note from ABCAC: Denied by the end-to-end suite: test request.");
+    const verified = member.locator("#verification").getByRole("listitem").filter({ hasText: verification.purpose });
+    await expect(verified.getByText("completed", { exact: true })).toBeVisible();
+    await expect(verified).toContainText("Outcome: Verified");
+    await expect(verified.getByRole("button", { name: "View Letter" })).toBeVisible();
     const transfer = member.locator("#reciprocity").getByRole("listitem").filter({ hasText: reciprocity.destination });
-    await expect(transfer).not.toContainText("fee unpaid");
-    await expect(transfer).not.toContainText(/pending/i);
+    await expect(transfer).toContainText(`OUT of AZ: ${reciprocity.credential} → ${reciprocity.destination} · fee paid`);
+    await expect(transfer.getByText("completed", { exact: true })).toBeVisible();
     await member.goto("/account");
     await expect(member.getByRole("heading", { name: `Welcome back, ${holder.firstName}` })).toBeVisible();
   });
+});
+
+test("staff record the exam fee and pre-register the candidate", async ({ page, browser }) => {
+  const exam = seed.candidate.examCode;
+  await page.goto("/admin/testing");
+  await expect(page.getByRole("heading", { name: "Exam Pre-Registration", level: 1 })).toBeVisible();
+
+  // The remote-proctored request journey 6 filed (the seeded in-person one is left awaiting payment).
+  const queueRow = page.getByRole("row").filter({ hasText: candidate.email }).filter({ hasText: "Remote" }).filter({ hasText: "Awaiting payment" });
+  test.skip((await queueRow.count()) === 0, "No remote exam request is awaiting payment: journey 6 did not file one in this run.");
+  await expect(queueRow.first()).toContainText(exam);
+  await expect(queueRow.first().getByRole("cell", { name: "Not paid", exact: true })).toBeVisible();
+  await queueRow.first().getByRole("link", { name: /Review/ }).click();
+  await expect(page).toHaveURL(/\/admin\/testing\/[0-9a-f-]{36}$/);
+  await expect(page.getByRole("heading", { name: `${exam} Pre-Registration`, level: 1 })).toBeVisible();
+  await expect(page.getByText("Remote proctored", { exact: true }).or(page.getByText("Remote", { exact: true })).first()).toBeVisible();
+
+  // Pre-registration cannot start before the fee is recorded.
+  const reference = page.getByLabel("SMT candidate / registration reference");
+  const preRegister = page.getByRole("button", { name: "Mark pre-registered & notify" });
+  await hydrated(preRegister);
+  await reference.fill(runData.examReference);
+  await preRegister.click();
+  await expect(page.getByText("Payment has not been recorded for this request yet. Record the check or money order first, or wait for the card payment to clear.")).toBeVisible();
+
+  // The check arrives.
+  await expect(page.getByText("This request is awaiting payment. If the candidate paid by check or money order, record it here to move the request into the pre-registration queue.")).toBeVisible();
+  // The amount is pre-filled with the catalog fee for this exam and mode.
+  const paid = await recordOfflinePayment(page.getByRole("main"), { reference: `${staffInvoice.reference}-EXAM` });
+  expect(Number(paid)).toBeGreaterThan(0);
+  await expect(page.getByRole("button", { name: "Record offline payment" })).toHaveCount(0, { timeout: 30_000 });
+  await expect(page.getByText(/· Paid — ready to pre-register · /)).toBeVisible();
+
+  // Pre-register with the testing vendor's reference.
+  await reference.fill(runData.examReference);
+  await preRegister.click();
+  await expect(page.getByText(/· Pre-registered with SMT · /)).toBeVisible({ timeout: 30_000 });
+  await page.reload();
+  await expect(page.getByLabel("SMT candidate / registration reference")).toHaveValue(runData.examReference);
+
+  // The candidate sees the request pre-registered, paid, with the reference — and a message about it.
+  await as(browser, "candidate", async (member) => {
+    await member.goto("/account/testing");
+    const list = member.getByRole("heading", { name: "Your testing requests" }).locator('xpath=ancestor::div[contains(@class,"rounded-3xl")][1]');
+    const done = list.locator("div.rounded-2xl").filter({ hasText: `SMT reference: ${runData.examReference}` });
+    await expect(done).toHaveCount(1);
+    await expect(done.getByText(`${exam} · Remote proctored`, { exact: true })).toBeVisible();
+    await expect(done).toContainText(/Submitted [A-Z][a-z]{2} \d{1,2}, \d{4} · Pre-registration complete/);
+    await expect(done.getByText(new RegExp(`^Payment: Paid \\$${paid.replace(".", "\\.")} on [A-Z][a-z]{2} \\d{1,2}, \\d{4}$`))).toBeVisible();
+    await expect(done.getByRole("link", { name: "Saved — see amount and how to pay" })).toHaveCount(0);
+    // The seeded in-person request is untouched.
+    await expect(list.locator("div.rounded-2xl").filter({ has: member.getByText(`${exam} · In person`, { exact: true }) }).filter({ hasText: "Awaiting payment" }).first()).toBeVisible();
+
+    await member.goto("/account/messages");
+    await expect(member.getByRole("button").filter({ hasText: "Your exam pre-registration is complete" }).first()).toBeVisible({ timeout: 30_000 });
+  });
+});
+
+test("staff accept one uploaded document and reject another; each member sees the result", async ({ page, browser }) => {
+  const dialogs = acceptDialogs(page, runData.documentRejection);
+  await page.goto("/admin/documents");
+  await expect(page.getByRole("heading", { name: "Document Review" })).toBeVisible();
+
+  // The applicant's paper packet (journey 3): accepted.
+  const accepted = () => page.getByRole("row").filter({ hasText: runData.applicationPacketFile });
+  // The holder's recertification packet (journey 5): rejected, with a reason.
+  const rejected = () => page.getByRole("row").filter({ hasText: runData.renewalPacketFile });
+  test.skip((await accepted().count()) === 0 || (await rejected().count()) === 0, "This run's packets were not uploaded (journeys 3 and 5 reused packets from an earlier run).");
+
+  await expect(accepted()).toContainText(applicant.fullName);
+  await expect(accepted().getByText("pending", { exact: true })).toBeVisible();
+  const approve = accepted().getByRole("button", { name: "Approve" });
+  await hydrated(approve);
+  await approve.click();
+  await expect(accepted().getByRole("button", { name: "Reopen" })).toBeVisible({ timeout: 30_000 });
+  await expect(accepted().getByText("approved", { exact: true })).toBeVisible();
+
+  await expect(rejected()).toContainText(holder.fullName);
+  await rejected().getByRole("button", { name: "Reject" }).click();
+  await expect(rejected().getByRole("button", { name: "Reopen" })).toBeVisible({ timeout: 30_000 });
+  await expect(rejected().getByText("rejected", { exact: true })).toBeVisible();
+  expect(dialogs.some((message) => message.startsWith("prompt: Reason (optional, shared with the member)"))).toBe(true);
+  // No row reported a failed update (the empty route announcer is also role=alert).
+  await expect(page.getByRole("alert").filter({ hasText: /\S/ })).toHaveCount(0);
+
+  await as(browser, "applicant", async (member) => {
+    await member.goto("/account/documents");
+    const item = member.getByRole("listitem").filter({ hasText: runData.applicationPacketFile });
+    await expect(item).toHaveCount(1);
+    await expect(item.getByText("approved", { exact: true })).toBeVisible();
+    // A reviewed document can no longer be removed by the member.
+    await expect(item.getByRole("button", { name: "Delete" })).toHaveCount(0);
+  });
+  await as(browser, "holder", async (member) => {
+    await member.goto("/account/documents");
+    const item = member.getByRole("listitem").filter({ hasText: runData.renewalPacketFile });
+    await expect(item).toHaveCount(1);
+    await expect(item.getByText("rejected", { exact: true })).toBeVisible();
+    await expect(item).toContainText(runData.documentRejection);
+  });
+});
+
+test("staff deactivate an account and that member can no longer sign in", async ({ page, browser }) => {
+  // The account journey 1 registered and an earlier test approved — never a seeded account.
+  const dialogs = acceptDialogs(page, runData.deactivationReason);
+  await page.goto(`/admin/members?q=${encodeURIComponent(signupAccount.email)}`);
+  const row = page.getByRole("row").filter({ hasText: signupAccount.email });
+  test.skip((await row.count()) === 0, "This run's signup account does not exist (the mail catcher is off, so journey 1 could not finish).");
+  await expect(row.getByText("approved", { exact: true })).toBeVisible();
+
+  // Before: the member can sign in.
+  const context = await browser.newContext({ baseURL: BASE_URL });
+  const memberPage = await context.newPage();
+  try {
+    await login(memberPage, { role: "pending", firstName: signupAccount.firstName, lastName: signupAccount.lastName, fullName: signupAccount.fullName, email: signupAccount.email, password: signupAccount.password });
+    await expect(memberPage).toHaveURL(/\/account$/);
+
+    const deactivate = row.getByRole("button", { name: "Deactivate" });
+    await hydrated(deactivate);
+    await deactivate.click();
+    await expect(page.getByRole("row").filter({ hasText: signupAccount.email }).getByText("deactivated", { exact: true })).toBeVisible({ timeout: 30_000 });
+    expect(dialogs.some((message) => message.startsWith(`prompt: Deactivate ${signupAccount.fullName}?`))).toBe(true);
+    await expect(page.getByRole("row").filter({ hasText: signupAccount.email }).getByRole("button", { name: "Deactivate" })).toHaveCount(0);
+
+    // The session the member already had is closed at once…
+    await memberPage.goto("/account/ceus");
+    await expect(memberPage).not.toHaveURL(/\/account\/ceus$/);
+    await expect(memberPage.getByRole("heading", { name: "Continuing Education Unit Tracker" })).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+
+  // …and a fresh sign-in is refused.
+  const fresh = await browser.newContext({ baseURL: BASE_URL, storageState: signedOut });
+  const freshPage = await fresh.newPage();
+  try {
+    await freshPage.goto("/login");
+    await submitLogin(freshPage, signupAccount.email, signupAccount.password);
+    await expect(freshPage.locator("p.text-red-600")).toHaveText(/banned|deactivated|disabled/i);
+    await expect(freshPage).toHaveURL(/\/login$/);
+    await freshPage.goto("/account");
+    await expect(freshPage).toHaveURL(/\/portal\?next=%2Faccount$/);
+  } finally {
+    await fresh.close();
+  }
 });
 
 test("staff send a message to a member and read the member's message", async ({ page, browser }) => {
@@ -458,7 +638,16 @@ test("staff send a message to a member and read the member's message", async ({ 
   // The message the holder sent in journey 8 reached the staff inbox.
   await page.reload();
   await expect(page.getByRole("heading", { name: "All threads" })).toBeVisible();
-  await expect(page.getByText(holder.fullName).first()).toBeVisible();
+  const thread = page.getByRole("button", { expanded: false }).filter({ hasText: holder.fullName }).filter({ hasText: holder.email });
+  await expect(thread).toHaveCount(1);
+  await hydrated(thread);
+  await thread.click();
+  const openThread = page.getByRole("button", { expanded: true }).filter({ hasText: holder.email }).locator("xpath=..");
+  await expect(openThread.getByText(memberMessage.subject, { exact: true })).toBeVisible();
+  await expect(openThread.getByText(memberMessage.body, { exact: true })).toBeVisible();
+  await expect(openThread.getByText(staffMessage.subject, { exact: true })).toBeVisible();
+  // Opening the thread marks the member's messages read: the "new" badge goes away.
+  await expect(page.getByRole("button", { expanded: true }).filter({ hasText: holder.email })).not.toContainText(/\d+ new/);
 
   await as(browser, "holder", async (member) => {
     await member.goto("/account/messages");
@@ -474,7 +663,7 @@ test("staff find a member by search", async ({ page }) => {
   // Member Search (instant lookup).
   await page.goto("/admin/search");
   await expect(page.getByRole("heading", { name: "Member Search", level: 1 })).toBeVisible();
-  const box = page.getByPlaceholder("Search by name or email…");
+  const box = page.getByRole("textbox", { name: "Search by name or email" });
   const search = page.getByRole("button", { name: "Search", exact: true });
   await hydrated(search);
   await box.fill(holder.email);
@@ -490,8 +679,8 @@ test("staff find a member by search", async ({ page }) => {
   // Members list, filtered by name, through to the member's record.
   await page.goto("/admin/members");
   await expect(page.getByRole("heading", { name: "Members", level: 1 })).toBeVisible();
-  await page.getByRole("textbox", { name: "Search members" }).fill(holder.lastName);
-  await page.getByRole("textbox", { name: "Search members" }).press("Enter");
+  await page.getByRole("searchbox", { name: "Search members" }).fill(holder.lastName);
+  await page.getByRole("searchbox", { name: "Search members" }).press("Enter");
   await expect(page).toHaveURL(new RegExp(`[?&]q=${encodeURIComponent(holder.lastName)}`));
   const memberRow = page.getByRole("row").filter({ hasText: holder.email });
   await expect(memberRow).toHaveCount(1);

@@ -3,10 +3,10 @@
 import { revalidatePath } from "next/cache";
 import { isAdminRole } from "@/lib/auth/roles";
 import { sendEmail } from "@/lib/email";
+import { renewalApprovedEmail } from "@/lib/email-templates";
 import { createSupabaseAdminClient, createSupabaseServerClient } from "@/lib/supabase/server";
 import { formatBusinessDate } from "@/lib/admin-reports";
 import type { CertSchedule } from "@/lib/schedules";
-import { siteConfig } from "@/lib/site-config";
 import {
   decideRenewal,
   priorApprovalsFromAudit,
@@ -157,13 +157,14 @@ export async function approveRenewal(input: ApproveRenewalInput): Promise<Approv
   const { data: member } = await admin.from("profiles").select("first_name,email").eq("id", memberId).maybeSingle();
   const to = (member as { email?: string | null } | null)?.email;
   if (to) {
-    const firstName = (member as { first_name?: string | null } | null)?.first_name;
-    const credential = escapeHtml(cert.cert_type ?? "ABCAC");
-    const portalUrl = `${(process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000").replace(/\/$/, "")}/account/certifications`;
     await sendEmail({
       to,
-      subject: `Your ${cert.cert_type ?? "ABCAC"} certification has been renewed`,
-      html: `<div style="font-family:Arial,sans-serif;max-width:600px;margin:auto;color:#13233b"><h2 style="color:#861f24">Your certification has been renewed</h2><p>${firstName ? `Hi ${escapeHtml(firstName)},` : "Hi,"}</p><p>ABCAC approved the renewal of your <strong>${credential}</strong> certification${cert.cert_number ? ` (number ${escapeHtml(cert.cert_number)})` : ""}.</p><p><strong>New expiration date:</strong> ${escapeHtml(formatBusinessDate(decision.newExpiration))}</p><p><a href="${portalUrl}" style="display:inline-block;background:#861f24;color:white;text-decoration:none;padding:12px 18px;border-radius:8px">View your certification</a></p><p style="font-size:13px;color:#667085">Questions? Contact ${escapeHtml(siteConfig.contact.email)} or ${escapeHtml(siteConfig.contact.phone)}.</p><p style="font-size:13px;color:#667085">${escapeHtml(siteConfig.name)}</p></div>`,
+      ...renewalApprovedEmail({
+        firstName: (member as { first_name?: string | null } | null)?.first_name,
+        credential: cert.cert_type,
+        certNumber: cert.cert_number,
+        newExpiration: formatBusinessDate(decision.newExpiration),
+      }),
     });
   }
 
@@ -173,8 +174,4 @@ export async function approveRenewal(input: ApproveRenewalInput): Promise<Approv
   revalidatePath("/account/certifications");
   revalidatePath("/account/renewals");
   return { ok: true, previousExpiration: decision.previousExpiration, newExpiration: decision.newExpiration, ...(warning ? { warning } : {}) };
-}
-
-function escapeHtml(value: string) {
-  return String(value).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char] as string));
 }

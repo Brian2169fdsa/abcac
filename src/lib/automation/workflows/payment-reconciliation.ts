@@ -67,14 +67,63 @@ export interface UnsettledLink {
 type PaymentLink = { kind: "none" } | { kind: "tied" } | { kind: "unsettled"; record: UnsettledLink };
 
 /** Linked record types that carry their own "paid" flag, and the columns to read it from. */
-const LINKED_RECORD_COLUMNS: Record<UnsettledLink["type"], string> = {
+export const LINKED_RECORD_COLUMNS: Record<UnsettledLink["type"], string> = {
   invoices: "id,member_id,status,invoice_number,amount_cents",
   testing_requests: "id,member_id,status,payment_status",
   reciprocity_requests: "id,member_id,status,payment_status",
 };
 
+/** True for the linked record types whose "paid" flag this workflow can read. */
+export function isSettleableLinkType(type: unknown): type is UnsettledLink["type"] {
+  return typeof type === "string" && Object.prototype.hasOwnProperty.call(LINKED_RECORD_COLUMNS, type);
+}
+
 /** Request statuses that only a settled request reaches (src/app/api/stripe/checkout/route.ts). */
 const SETTLED_REQUEST_STATUSES = ["paid", "processing", "pre_registered", "on_hold"];
+
+/** A linked record as read with LINKED_RECORD_COLUMNS. */
+export interface LinkedRecordRow {
+  id?: string;
+  member_id?: string | null;
+  status?: string | null;
+  payment_status?: string | null;
+  invoice_number?: string | null;
+  amount_cents?: number | null;
+}
+
+/**
+ * The one test for "this payment's own record still reads unpaid" — shared by
+ * the per-payment rule and the sweep's batched pre-filter so they cannot
+ * disagree. Null when the record is settled, or is not the paying member's.
+ */
+export function unsettledLinkFromRow(
+  type: UnsettledLink["type"],
+  row: LinkedRecordRow | null | undefined,
+  memberId: string | null | undefined,
+): UnsettledLink | null {
+  if (!row || !row.id || !memberId || row.member_id !== memberId) return null;
+  const unpaid = type === "invoices"
+    ? row.status === "unpaid"
+    // Exam and reciprocity requests: explicitly flagged unpaid (reciprocity
+    // "none" means no fee is owed), and not already moved on by staff — the
+    // checkout route treats those statuses as settled too.
+    : row.payment_status === "unpaid" && !SETTLED_REQUEST_STATUSES.includes(String(row.status ?? ""));
+  if (!unpaid) return null;
+  return {
+    type,
+    id: row.id,
+    label: row.invoice_number ?? null,
+    status: row.status ?? null,
+    amountCents: typeof row.amount_cents === "number" ? row.amount_cents : null,
+  };
+}
+
+/** True when the payment was recorded against one named target and is never re-matched. */
+export function paymentTiedByOrigin(pay: PaymentLinkFields): boolean {
+  if (pay.mode === "offline") return true;
+  if (String(pay.stripe_event_id ?? "").startsWith("offline:")) return true;
+  return Boolean(pay.application_id);
+}
 
 /**
  * What the payment is attached to. "unsettled" only when the linked record was
@@ -84,9 +133,7 @@ const SETTLED_REQUEST_STATUSES = ["paid", "processing", "pre_registered", "on_ho
  * rather than guess.
  */
 async function paymentLink(admin: SupabaseClient, pay: PaymentLinkFields): Promise<PaymentLink> {
-  if (pay.mode === "offline") return { kind: "tied" };
-  if (String(pay.stripe_event_id ?? "").startsWith("offline:")) return { kind: "tied" };
-  if (pay.application_id) return { kind: "tied" };
+  if (paymentTiedByOrigin(pay)) return { kind: "tied" };
   if (!pay.payment_submission_id) return { kind: "none" };
   const { data, error } = await admin
     .from("payment_submissions")
@@ -97,42 +144,19 @@ async function paymentLink(admin: SupabaseClient, pay: PaymentLinkFields): Promi
   const submission = data as { linked_record_type?: string | null; linked_record_id?: string | null } | null;
   if (!submission?.linked_record_id) return { kind: "none" };
 
-  const type = submission.linked_record_type as UnsettledLink["type"];
-  const columns = Object.prototype.hasOwnProperty.call(LINKED_RECORD_COLUMNS, type ?? "") ? LINKED_RECORD_COLUMNS[type] : null;
-  if (!columns || !pay.member_id) return { kind: "tied" };
+  const type = submission.linked_record_type;
+  if (!isSettleableLinkType(type) || !pay.member_id) return { kind: "tied" };
   const { data: linked, error: linkedError } = await admin
     .from(type)
-    .select(columns)
+    .select(LINKED_RECORD_COLUMNS[type])
     .eq("id", submission.linked_record_id)
     .eq("member_id", pay.member_id)
     .maybeSingle();
   if (linkedError || !linked || Array.isArray(linked)) return { kind: "tied" };
-  const row = linked as {
-    id?: string;
-    member_id?: string | null;
-    status?: string | null;
-    payment_status?: string | null;
-    invoice_number?: string | null;
-    amount_cents?: number | null;
-  };
-  if (row.member_id !== pay.member_id) return { kind: "tied" };
-  const unpaid = type === "invoices"
-    ? row.status === "unpaid"
-    // Exam and reciprocity requests: explicitly flagged unpaid (reciprocity
-    // "none" means no fee is owed), and not already moved on by staff — the
-    // checkout route treats those statuses as settled too.
-    : row.payment_status === "unpaid" && !SETTLED_REQUEST_STATUSES.includes(String(row.status ?? ""));
-  if (!unpaid) return { kind: "tied" };
-  return {
-    kind: "unsettled",
-    record: {
-      type,
-      id: submission.linked_record_id,
-      label: row.invoice_number ?? null,
-      status: row.status ?? null,
-      amountCents: typeof row.amount_cents === "number" ? row.amount_cents : null,
-    },
-  };
+  // The id comes from the form that was read, not from the row, so a record
+  // read without its id column still resolves.
+  const record = unsettledLinkFromRow(type, { ...(linked as LinkedRecordRow), id: submission.linked_record_id }, pay.member_id);
+  return record ? { kind: "unsettled", record } : { kind: "tied" };
 }
 
 /**

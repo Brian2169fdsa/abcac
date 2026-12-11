@@ -66,7 +66,8 @@ test("applicant starts, uploads a packet, submits, and sees the application list
 
   // The packet is now read-only.
   await page.reload();
-  await expect(page.getByRole("heading", { name: /Submitted — locked for ABCAC review|ABCAC is reviewing your packet/ })).toBeVisible();
+  // Just filed: "Submitted — locked". (A packet reused from an earlier run may already be in review.)
+  await expect(page.getByRole("heading", { name: result.created ? "Submitted — locked for ABCAC review" : /Submitted — locked for ABCAC review|ABCAC is reviewing your packet/ })).toBeVisible();
   await expect(page.getByRole("button", { name: "Submit complete packet" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Save draft" })).toHaveCount(0);
 

@@ -4,6 +4,7 @@ import { pushTaskToClickUp } from "@/lib/clickup";
 import { sendEmail } from "@/lib/email";
 import { paymentReceiptEmail } from "@/lib/email-templates";
 import { applicationTypeForProduct } from "@/lib/portal-routing";
+import { siteUrl } from "@/lib/site-url";
 import { TESTING_PRODUCT_BY_MODE, isTestingMode } from "@/lib/testing-requests";
 
 // ── Offline (check / money order / cash) payments ────────────────────────────
@@ -542,7 +543,7 @@ async function notify(admin: SupabaseClient, p: NormalizedOfflinePayment, target
         title,
         detail: `Payment received for testing request ${p.targetId}.`,
         priority: "high",
-        adminUrl: `${process.env.NEXT_PUBLIC_SITE_URL ?? ""}/admin/testing/${p.targetId}`,
+        adminUrl: siteUrl(`/admin/testing/${p.targetId}`),
       });
       await admin.from("notifications").insert({
         member_id: p.memberId,

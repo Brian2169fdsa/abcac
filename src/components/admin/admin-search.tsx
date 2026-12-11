@@ -97,6 +97,7 @@ export function AdminSearch() {
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={handleKeyDown}
           placeholder="Search by name or email…"
+          aria-label="Search by name or email"
           className="flex-1 rounded-lg border border-line bg-surface px-4 py-2 text-sm outline-none focus:ring-2 focus:ring-brand"
         />
         <Button

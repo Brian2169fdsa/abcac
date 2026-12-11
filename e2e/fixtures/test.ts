@@ -126,7 +126,7 @@ export async function submitPaperPacket(page: Page, file: UploadFile): Promise<P
 
   await paperTab.click();
   await expect(page.getByRole("heading", { name: "Complete the original packet on paper" })).toBeVisible();
-  await page.locator('input[type="file"]').setInputFiles(file);
+  await page.getByLabel("Completed paper packet (PDF, PNG or JPEG)").setInputFiles(file);
   await page.getByRole("button", { name: "Upload completed packet" }).click();
   await expect(page.getByText(`Uploaded: ${file.name}`)).toBeVisible({ timeout: 30_000 });
   await expect(page.getByText("Your packet is ready to submit.")).toBeVisible();

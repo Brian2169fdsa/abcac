@@ -31,12 +31,10 @@ Supabase dashboard so password-reset and invitation links work on any device.
 ## 2. Inventory
 
 "Template" names a function in `src/lib/email-templates.ts`. **Wired** means the sender uses that
-function and sends through the delivery wrapper. **Inline** means the sender still builds its own
-HTML (section 3 lists each one with file and line). **Edge Function** means the email is sent by a
+function and sends through the delivery wrapper. **Edge Function** means the email is sent by a
 Supabase function, which has its own wording and cannot use the shared templates.
 
-Almost every sender in the app is now **Wired**. Two are still **Inline**: the exam pre-registration
-status email (#14) and the renewal-approved email (#14a).
+Every sender in the app is now **Wired**; none builds its own HTML or its own link any more.
 
 ### 2a. Member-facing (and other people outside staff)
 
@@ -46,7 +44,7 @@ status email (#14) and the renewal-approved email (#14a).
 | 2 | Payment receipt — online | Card payment completes (`src/app/api/stripe/webhook/route.ts`) | Payer email from the payment form, else the member | `Your ABCAC payment receipt` | `paymentReceiptEmail` | none (payer may have no account) | **Wired** |
 | 3 | Account approved | Staff approve a pending account (`approveMemberAccount` → `sendApprovalCredentialsEmail`) | The member | `Your ABCAC account is approved` | `accountApprovedEmail` | `/login`, `/forgot` | **Wired** |
 | 4 | Account sent back for changes ("rejected") | Staff reject a pending account (`rejectMemberAccount`) | The member | `Your ABCAC registration needs changes` | `accountChangesRequestedEmail` — includes the staff note | `/account/onboarding` | **Wired** |
-| 5 | Account deactivated | Staff deactivate an account (`deactivateMemberAccount`) | — | — | **None. No email is sent** and no sender tries to. | — | Not sent |
+| 5 | Account deactivated | Staff deactivate an account (`deactivateMemberAccount`) | — | — | **None. No email is sent** and no sender tries to (whether to send one is an open policy decision). The staff confirmation prompt says "The member is not notified automatically." | — | Not sent |
 | 6 | Member invitation | Staff invite a member (`inviteMember`) or `scripts/invite-legacy-members.ts` | Invitee | Set in the Supabase dashboard | Supabase **Invite user** template (section 4) | `/auth/confirm?…type=invite` → `/reset-password` | Supabase |
 | 7 | "Your member portal is ready" | `scripts/invite-legacy-members.ts --announce` (run by hand at launch) | Legacy members whose account already exists | `Your ABCAC member portal is ready` | Inline in the script | `/forgot` | Script |
 | 8 | Name change decision | Staff decide a name-change request (`decide-request.ts`) | The member | `ABCAC name change approved` / `ABCAC name change request update` | `nameChangeDecisionEmail` — staff note when declined | `/account/requests` | **Wired** |
@@ -55,9 +53,9 @@ status email (#14) and the renewal-approved email (#14a).
 | 11 | Verification request received | A visitor submits the public Verify form (`src/app/api/verification/route.ts`) | The requester | `ABCAC verification request received` | `verificationReceivedEmail` | none | **Wired** |
 | 12 | Verification outcome | Staff decide a verification (`decide-verification.ts`), or the automation does (`src/lib/automation/registry.ts`) | Requester / recipient | `ABCAC certification verified` / `ABCAC certification verification result` | `verificationOutcomeEmail` (letter attached by the staff path) | none | **Wired** (both paths) |
 | 13 | Verification decided (to the member) | Same staff decision, when the member's address differs from #12 | The member | `Your ABCAC verification request has been reviewed` | `verificationDecisionMemberEmail` — staff note | `/account/requests` | **Wired** |
-| 14 | Exam pre-registration status | Staff move a testing request to processing / on hold / pre-registered / cancelled (`admin/testing/actions.ts`) | Test taker, else purchaser | As sent today: `ABCAC completed your IC&RC exam pre-registration`, `Your ABCAC exam registration is being processed`, `Update needed for your ABCAC exam registration`, `ABCAC exam registration update` | Built in `admin/testing/actions.ts`. `examRegistrationStatusEmail` exists and is tested but is not used yet (its on-hold and cancelled subjects differ) | `/account/testing` | Inline |
-| 14a | Renewal approved | Staff press "Approve renewal" on Admin → Renewals (`admin/renewals/actions.ts`) | The member | `Your <credential> certification has been renewed` | Built in `admin/renewals/actions.ts` (no shared template yet) | `/account/certifications` | Inline |
-| 15 | Renewal reminder (90 / 60 / 30 days, expired) | Daily cron `/api/cron/reminders`, or staff "send reminder now" (`src/lib/reminders-runner.ts`) | The member, if renewal reminders are on | `Your <credential> expires in N days` / `… expires today` / `… has expired` | `reminderEmail` | `/account/renew`, `/account/settings` | **Wired** |
+| 14 | Exam pre-registration status | Staff move a testing request to processing / on hold / pre-registered / cancelled (`admin/testing/actions.ts`) | Test taker, else purchaser | `ABCAC completed your IC&RC exam pre-registration`, `Your ABCAC exam registration is being processed`, `More information needed for your ABCAC exam registration`, `Your ABCAC exam registration was cancelled` | `examRegistrationStatusEmail` — staff note when on hold or cancelled; SMT candidate reference when there is one | `/account/testing` | **Wired** |
+| 14a | Renewal approved | Staff press "Approve renewal" on Admin → Renewals (`admin/renewals/actions.ts`) | The member | `Your <credential> certification has been renewed` | `renewalApprovedEmail` — certification number and new expiration date | `/account/certifications` | **Wired** |
+| 15 | Renewal reminder (90 / 60 / 30 days, expired) | Daily cron `/api/cron/reminders`, or staff "send reminder now" (`src/lib/reminders-runner.ts`) | The member, if renewal reminders are on | `Your <credential> expires in N days` / `… expires today` / `… has expired` | `reminderEmail` | `/account/certification` (the Certification hub, where a renewal starts; `/account/renew` only redirects there and is not used in email), `/account/settings` | **Wired** |
 | 16 | CEU shortfall reminder | Same cron, within 60 days of expiry with hours outstanding | The member, if CEU alerts are on | `Action needed: CEUs due before your <credential> renewal` | `reminderEmail` | `/account/ceus`, `/account/settings` | **Wired** |
 | 17 | Outstanding document reminder | Same cron, a staff document request open 7+ days | The member | `Reminder: ABCAC is waiting on <document>` | `reminderEmail` | `/account/documents`, `/account/settings` | **Wired** |
 | 18 | To-do due reminder | Same cron, a member-visible task due within 3 days or overdue | The member | `Reminder: "<task>" is due soon` / `… is overdue` | `reminderEmail` | `/account`, `/account/settings` | **Wired** |
@@ -81,7 +79,7 @@ status email (#14) and the renewal-approved email (#14a).
 | 31 | Subscription ended / renewal payment failed | Webhook `alertStaff` | Board contact address | `Subscription ended: <item>` / `Renewal payment failed: <item>` | `staffPaymentAlertEmail` | same | **Wired** |
 | 32 | New PR-A application | A member submits a Peer Recovery Associate packet (`account/forms/actions.ts`) | Board contact address | `New Peer Recovery Associate (PR-A) application submitted` | `staffApplicationSubmittedEmail` | `/admin/applications/<id>` | **Wired** |
 | 33 | Website contact form | A visitor submits `/contact` (`src/app/api/contact/route.ts`) | Board contact address, reply-to the visitor | `Website contact from <name>` | `staffContactFormEmail` | `/admin/inbox` | **Wired** |
-| 34 | Board member application | The board application is now filled in inside the Member Portal (`/account/forms`), like any other application. The old website form endpoint (`src/app/api/board-application/route.ts`) is retired and sends nothing | — | — | None. `staffBoardApplicationEmail` still exists but nothing calls it | — | Not sent. Staff see the application under Admin → Applications and get a staff to-do |
+| 34 | Board member application | The board application is now filled in inside the Member Portal (`/account/forms`), like any other application. The old website form endpoint (`src/app/api/board-application/route.ts`) is retired and sends nothing | — | — | None. The unused `staffBoardApplicationEmail` template was removed | — | Not sent, by design: like every other application except PR-A (#32), staff see it under Admin → Applications and get a staff to-do ("Review ABCAC Board Member Application") |
 | 35 | Automation digest | Daily cron `/api/cron/automation-digest`, only when something ran | Every superadmin | `ABCAC automation digest — N runs in the last 24h` | `buildDigest` in `src/lib/automation/digest.ts` | none | Own builder, sent through the wrapper |
 | 36 | New submission needs review | `events` Edge Function on a new document, CEU, or request | Every admin and superadmin | `ABCAC: a new document needs review`, `ABCAC: a new CEU submission needs review`, `ABCAC: a name change request needs review`, `ABCAC: a verification request needs review`, `ABCAC: an IC&RC reciprocity request needs review` | Written in the Edge Function | `/admin/documents`, `/admin/ceus` or `/admin/requests` | Edge Function |
 | 37 | New account awaiting approval | `events` Edge Function when a registration is submitted | Every admin and superadmin | `ABCAC: new account awaiting approval` | Written in the Edge Function | `/admin/approvals` | Edge Function |
@@ -95,17 +93,15 @@ the same host as `NEXT_PUBLIC_SITE_URL`. If it is not set, their emails are stil
 
 ## 3. Known problems in senders outside the email layer
 
-Most of the senders that used to build their own email now use the shared templates and the delivery
-wrapper, and the problems listed against them here are gone. What remains:
+Every sender inside the app now uses the shared templates and the delivery wrapper, and every link
+that leaves the app (email, staff to-do) is built with `siteUrl()`. What remains is outside the app's
+own email layer:
 
 Line numbers are as of the date above; other work in the same files may move them.
 
 | File : line | Problem |
 |---|---|
-| `src/app/(admin)/admin/testing/actions.ts:85-90` | Exam pre-registration status email is still built in the file instead of using `examRegistrationStatusEmail`. It has its own `localhost` fallback for the portal link, so with `NEXT_PUBLIC_SITE_URL` unset the link opens nothing. |
-| `src/app/(admin)/admin/renewals/actions.ts:162-167` | Renewal-approved email is built in the file (there is no shared template for it yet), with the same `localhost` fallback for its link. |
-| `src/app/(admin)/admin/members/actions.ts:319-362` | `deactivateMemberAccount` sends the member nothing — no email, no in-portal message. |
-| `src/lib/offline-payments.ts:470` | The staff to-do link for an exam payment is built from `NEXT_PUBLIC_SITE_URL ?? ""` (a relative link when the variable is unset). Not email, same fix: `siteUrl()`. |
+| `src/app/(admin)/admin/members/actions.ts` (`deactivateMemberAccount`) | Sends the member nothing — no email, no in-portal message. Not a defect to fix in code yet: whether a deactivated member should be told is undecided. The staff prompt (`member-admin-controls.tsx`) states "The member is not notified automatically." |
 | `supabase/functions/events/index.ts:26,211-216`, `supabase/functions/admin-notify/index.ts:87-103` | These call the email provider directly, so their emails have no plain-text part and no reply-to address, and they ignore `RESEND_REPLY_TO_EMAIL`. When `RESEND_FROM_EMAIL` is not set as a function secret they fall back to a sender address written in the file. |
 | `scripts/invite-legacy-members.ts:256-259` | The "your member portal is ready" email is written in the script and calls the email provider directly (no plain-text part, no reply-to). It is run by hand, once, at launch. |
 
@@ -215,6 +211,7 @@ Subject: `Confirm your new email address for the ABCAC member portal`
 |---|---|
 | `tests/email.test.ts` | No-op and clear result without `RESEND_API_KEY`; from / reply-to from the environment; text alternative; provider and network failures never throw. |
 | `tests/email-templates.test.ts` | Every template: body escaped, subject and text not escaped, links only to the configured site, no placeholder text, no payment-processor or internal terms in member emails. |
+| `tests/email-render-check.test.ts` | Render check over every exported template and every variant of it (fails if a template is added without a fixture): nothing reads `undefined` / `null` / `[object Object]`; every link is absolute `https` on the configured site, never `localhost`, never relative, never a redirect-only route (`/account/apply`, `/account/renew`, `/portal/*.html`); every link in the HTML is also in the text body; names and notes are HTML-escaped. |
 | `tests/site-url.test.ts` | Base-URL resolution order and refusal of off-site paths. |
 | `tests/auth-email-link.test.ts` | `/auth/confirm` and `/auth/callback`: opening a link (GET) shows the Continue page and never verifies the token; pressing Continue (POST to `/auth/confirm`) verifies it; every `type`, `next` validation, expired links, set-password landing. |
 | `tests/auth-email-link-middleware.test.ts` | The Continue button's POST to `/auth/confirm` passes the middleware without a session. |

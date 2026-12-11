@@ -139,6 +139,10 @@ describe("approveRenewal — a paid renewal", () => {
     expect(email.to).toBe("jane@example.org");
     expect(email.subject).toContain("CAC");
     expect(email.html).toContain("Jul 31, 2028");
+    // Shared template (renewalApprovedEmail): text alternative and an absolute link to the certificates page.
+    const text = (email as unknown as { text: string }).text;
+    expect(text).toContain("New expiration date: Jul 31, 2028");
+    expect(email.html).toMatch(/href="https?:\/\/[^"]+\/account\/certifications"/);
     // The in-app notice comes from the database trigger (migration 048), not a second insert here.
     expect(admin().callsFor("notifications")).toHaveLength(0);
 

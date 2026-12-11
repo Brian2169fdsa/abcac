@@ -174,3 +174,29 @@ describe("middleware: the /portal sign-in gateway", () => {
     }
   });
 });
+
+describe("middleware: signed-out client-router requests to gated pages", () => {
+  it.each(["/account/testing?mode=in_person", "/account", "/admin/members"])("answers a script fetch of %s with an empty non-RSC response (forces a full-page load, nothing cacheable)", async (path) => {
+    const res = await middleware(request(path, { "sec-fetch-dest": "empty", "sec-fetch-mode": "cors" }));
+    expect(res.status).toBe(204);
+    expect(res.headers.get("location")).toBeNull();
+    expect(res.headers.get("content-type")).toBeNull();
+    expect(res.headers.get("cache-control")).toBe("no-store");
+  });
+
+  it("still redirects the full-page load that follows", async () => {
+    const res = await middleware(request("/account/testing?mode=in_person", { "sec-fetch-dest": "document", "sec-fetch-mode": "navigate" }));
+    expect(res.status).toBe(307);
+    const location = new URL(res.headers.get("location")!);
+    expect(location.pathname).toBe("/portal");
+    expect(location.searchParams.get("next")).toBe("/account/testing?mode=in_person");
+  });
+
+  it("serves a signed-in member's RSC fetch normally", async () => {
+    sessionUser = { id: "user-1" };
+    profile = { account_status: "approved", portal_role: "member" };
+    const res = await middleware(request("/account/testing?mode=in_person", { "sec-fetch-dest": "empty" }));
+    expect(res.status).toBe(200);
+    expect(forwarded(res)["x-user-id"]).toBe("user-1");
+  });
+});

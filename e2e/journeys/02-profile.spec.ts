@@ -41,13 +41,17 @@ test("personal information can be viewed, edited, and survives a reload", async 
     zip: `85${digits.slice(1)}`,
   };
 
-  // A bad SSN fragment is refused in the browser.
-  await page.getByLabel("Last 4 of SSN").fill("12");
+  // A bad SSN fragment is refused by the field itself (it must be exactly four digits), so nothing is sent.
+  const ssn = page.getByLabel("Last 4 of SSN");
+  await ssn.fill("12");
   await page.getByLabel(/^Phone/).fill(values.phone);
   await save.click();
-  // (native pattern validation or the form's own message — either way nothing is saved)
+  expect(await ssn.evaluate((el: HTMLInputElement) => el.validity.patternMismatch)).toBe(true);
   await expect(page.getByRole("status").filter({ hasText: "Personal information saved." })).toHaveCount(0);
-  await page.getByLabel("Last 4 of SSN").fill("");
+  await page.reload();
+  await expect(page.getByLabel(/^Phone/)).not.toHaveValue(values.phone);
+  await hydrated(save);
+  await page.getByLabel(/^Phone/).fill(values.phone);
 
   await page.getByLabel("Mailing address").fill(values.address);
   await page.getByLabel("City", { exact: true }).fill(values.city);
@@ -79,10 +83,8 @@ test("notification preferences persist after a reload", async ({ page }) => {
   const save = page.getByRole("button", { name: "Save Preferences" });
   await hydrated(save);
 
-  // The toggles have no accessible label wired to the checkbox, so they are
-  // addressed by field name.
-  const icrc = page.locator('input[type="checkbox"][name="icrc_updates"]');
-  const announcements = page.locator('input[type="checkbox"][name="abcac_announcements"]');
+  const icrc = page.getByRole("checkbox", { name: /^IC&RC updates/ });
+  const announcements = page.getByRole("checkbox", { name: /^ABCAC announcements/ });
   const before = { icrc: await icrc.isChecked(), announcements: await announcements.isChecked() };
 
   await icrc.setChecked(!before.icrc);
@@ -94,7 +96,8 @@ test("notification preferences persist after a reload", async ({ page }) => {
   await expect(icrc).toBeChecked({ checked: !before.icrc });
   await expect(announcements).toBeChecked({ checked: !before.announcements });
   // Untouched toggles keep their value.
-  await expect(page.locator('input[type="checkbox"][name="renewal_reminders"]')).toBeVisible();
+  await expect(page.getByRole("checkbox", { name: /^Renewal reminders/ })).toBeVisible();
+  await expect(page.getByRole("checkbox", { name: /^CEU deadline alerts/ })).toBeVisible();
 
   // Put announcements back (the staff journey messages members); leave IC&RC flipped.
   await hydrated(save);

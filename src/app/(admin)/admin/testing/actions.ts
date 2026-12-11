@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { isAdminRole } from "@/lib/auth/roles";
 import { sendEmail } from "@/lib/email";
+import { examRegistrationStatusEmail } from "@/lib/email-templates";
 import { createSupabaseAdminClient, createSupabaseServerClient } from "@/lib/supabase/server";
 
 type TestingDecision = "processing" | "pre_registered" | "on_hold" | "cancelled";
@@ -82,11 +83,16 @@ export async function updateTestingRequest(id: string, status: TestingDecision, 
     await admin.from("member_tasks").update({ status: status === "pre_registered" ? "done" : "cancelled" }).eq("member_id", request.member_id).eq("title", `Pre-register ${request.exam_code} exam candidate with SMT`).in("status", ["open", "in_progress"]);
   }
 
-  const portalUrl = `${(process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000").replace(/\/$/, "")}/account/testing`;
+  // Email (template: examRegistrationStatusEmail). sendEmail never throws and
+  // is a no-op when email is not configured.
   await sendEmail({
     to: request.tester_email || request.purchaser_email,
-    subject: statusContent.subject,
-    html: `<div style="font-family:Arial,sans-serif;max-width:600px;margin:auto;color:#13233b"><h2 style="color:#861f24">${escapeHtml(statusContent.title)}</h2><p>Hi ${escapeHtml(request.tester_first_name || request.purchaser_first_name)},</p><p>${escapeHtml(statusContent.body)}</p>${request.smt_candidate_id || smtCandidateId.trim() ? `<p><strong>SMT reference:</strong> ${escapeHtml(smtCandidateId.trim() || request.smt_candidate_id)}</p>` : ""}<p><a href="${portalUrl}" style="display:inline-block;background:#861f24;color:white;text-decoration:none;padding:12px 18px;border-radius:8px">View exam registration</a></p><p style="font-size:13px;color:#667085">Arizona Board for Certification of Addiction Counselors</p></div>`,
+    ...examRegistrationStatusEmail({
+      firstName: request.tester_first_name || request.purchaser_first_name,
+      status,
+      note,
+      candidateReference: smtCandidateId.trim() || request.smt_candidate_id,
+    }),
   });
 
   try { await admin.from("admin_audit_log").insert({ admin_id: adminId, action: `testing_request_${status}`, target_table: "testing_requests", target_id: id, details: { note: note.trim() || null, smt_candidate_id: smtCandidateId.trim() || null } }); } catch { /* best effort */ }
@@ -94,8 +100,4 @@ export async function updateTestingRequest(id: string, status: TestingDecision, 
   revalidatePath(`/admin/testing/${id}`);
   revalidatePath("/account/testing");
   return { ok: true };
-}
-
-function escapeHtml(value: string) {
-  return String(value).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char] as string));
 }

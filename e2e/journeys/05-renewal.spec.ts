@@ -28,17 +28,24 @@ test("holder sees renewal readiness for the active credential", async ({ page })
   const readiness = page.getByRole("listitem").filter({ hasText: `#${holder.certNumber}` }).first();
   await expect(readiness).toContainText(holder.certType);
   await expect(readiness).toContainText(/Expires [A-Z][a-z]{2} \d{1,2}, \d{4}/);
-  await expect(readiness.getByText(/^(Compliant|Not yet compliant)$/)).toBeVisible();
-  await expect(readiness).toContainText(/\d+(\.\d+)? \/ \d+ approved/);
+  // Seeded with fewer approved hours than the 40 the CADAC cycle needs.
+  await expect(readiness.getByText("Not yet compliant", { exact: true })).toBeVisible();
+  await expect(readiness.getByText("Compliant", { exact: true })).toHaveCount(0);
+  await expect(readiness).toContainText(/\d+(\.\d+)? \/ 40 approved/);
 
   // Active certifications table: number, days left, and the renewal action.
   await expect(page.getByRole("heading", { name: "Active certifications" })).toBeVisible();
   const row = page.getByRole("row").filter({ hasText: holder.certNumber });
   await expect(row).toHaveCount(1);
   await expect(row).toContainText(holder.certType);
-  await expect(row.getByRole("cell").nth(3)).toHaveText(/^(\d+d|In grace)$/);
+  // Seeded to expire in about 60 days (SEED-CONTRACT.md: 1–199), so it shows a day count, not "Expired" / "In grace".
+  const daysLeft = (await row.getByRole("cell").nth(3).innerText()).trim();
+  expect(daysLeft).toMatch(/^\d+d$/);
+  expect(parseInt(daysLeft, 10)).toBeGreaterThanOrEqual(1);
+  expect(parseInt(daysLeft, 10)).toBeLessThan(200);
+  // One action per credential: it opens the certification hub, where the recertification packet starts.
+  await expect(row.getByRole("link")).toHaveCount(1);
   await expect(row.getByRole("link", { name: "Start Renewal" })).toHaveAttribute("href", "/account/certification");
-  await expect(row.getByRole("link", { name: "Submit recertification" })).toBeVisible();
 });
 
 test("holder starts the renewal and reaches the payments-off hand-off", async ({ page }) => {
@@ -111,7 +118,7 @@ test("the unpaid invoice shows the payments-off notice instead of Pay Now", asyn
   await expect(invoice.getByRole("button", { name: "Download Receipt" })).toHaveCount(0);
   // No card button anywhere on the page.
   await expect(page.getByRole("button", { name: "Pay Now" })).toHaveCount(0);
-  await expect(page.getByText(/^[1-9]\d* open invoices?$/)).toBeVisible();
+  await expect(page.getByText("1 open invoice", { exact: true })).toBeVisible();
 
   // The Payments page (reachable by URL) says the same and offers no checkout.
   await page.goto("/account/payments");

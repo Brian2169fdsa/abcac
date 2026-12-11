@@ -135,6 +135,11 @@ describe("updateTestingRequest", () => {
     expect(sendEmail).toHaveBeenCalledTimes(1);
     expect(sendEmail.mock.calls[0][0].to).toBe("jane@example.org");
     expect(sendEmail.mock.calls[0][0].html).toContain("SMT-42");
+    // Shared template (examRegistrationStatusEmail): subject, text alternative, absolute portal link.
+    const sent = sendEmail.mock.calls[0][0] as unknown as { subject: string; html: string; text: string };
+    expect(sent.subject).toBe("ABCAC completed your IC&RC exam pre-registration");
+    expect(sent.text).toContain("SMT candidate reference: SMT-42");
+    expect(sent.html).toMatch(/href="https?:\/\/[^"]+\/account\/testing"/);
 
     expect(adminRef.current!.callsFor("admin_audit_log", "insert")[0].payload).toMatchObject({
       admin_id: "admin1",

@@ -69,7 +69,7 @@ export function MemberRowActions({
 
   function onDeactivate() {
     const reason = window.prompt(
-      `Deactivate ${name}? They will be signed out and unable to sign in until reactivated.\n\nReason (kept in the audit log):`,
+      `Deactivate ${name}? They will be signed out and unable to sign in until reactivated.\n\nThe member is not notified automatically. If they should know, contact them yourself.\n\nReason (kept in the audit log):`,
     );
     if (reason === null) return;
     if (!reason.trim()) return setError(ERRORS.reason_required);

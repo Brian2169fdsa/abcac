@@ -29,7 +29,7 @@ test("candidate sees the testing request and that its fee is still due", async (
 
   const row = requestRows(page, `${exam} · In person`).filter({ hasText: "Awaiting payment" }).first();
   await expect(row).toBeVisible();
-  await expect(row).toContainText(/(Submitted|Started) \d/);
+  await expect(row).toContainText(/Submitted [A-Z][a-z]{2} \d{1,2}, \d{4} · Awaiting payment/);
 
   test.skip(!PAYMENTS_OFF, "This environment has online payment switched on.");
   // Payments off: the page explains how to pay, and the row links to the amount instead of a checkout.
@@ -40,9 +40,10 @@ test("candidate sees the testing request and that its fee is still due", async (
   await expect(page).toHaveURL(/\/account\/testing\/checkout\?id=[0-9a-f-]{36}$/);
   await expect(page.getByText("Request saved", { exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { name: `${exam} Exam Registration`, level: 1 })).toBeVisible();
-  await expect(page.getByText(/In-person exam/)).toBeVisible();
-  // The amount due (or, if the catalog has no price, the "could not be looked up" fallback).
-  await expect(page.getByText(/^\$\d[\d,]*(\.\d{2})?$/).or(page.getByText(/fee for this request could not be looked up/))).toBeVisible();
+  // The seeded request is the in-person exam with CAC certification processing: $375 in the fee catalog.
+  await expect(page.getByText("In-person exam plus CAC certification processing.", { exact: true })).toBeVisible();
+  await expect(page.getByText("$375", { exact: true })).toBeVisible();
+  await expect(page.getByText(/fee for this request could not be looked up/)).toHaveCount(0);
   const notice = paymentsPausedNotice(page);
   await expect(notice).toBeVisible();
   await expect(notice).toContainText(PAYMENTS_PAUSED_BODY_SNIPPET);
@@ -74,7 +75,7 @@ test("candidate files a new exam registration request", async ({ page }) => {
   await expect(remote).toBeChecked();
   await expect(page.getByRole("radio", { name: /In-person exam/ })).not.toBeChecked();
 
-  await page.locator('input[name="supportingDocuments"]').setInputFiles(pdfFile(`e2e-exam-authorization-${runData.examLocation.split(" ").pop()}.pdf`, "E2E exam authorization letter"));
+  await page.getByLabel(/^Supporting documents/).setInputFiles(pdfFile(`e2e-exam-authorization-${runData.examLocation.split(" ").pop()}.pdf`, "E2E exam authorization letter"));
   await submit.click();
 
   if (!PAYMENTS_OFF) {
@@ -90,7 +91,7 @@ test("candidate files a new exam registration request", async ({ page }) => {
   // The list shows the ten most recent requests, so the count stops growing after many runs.
   expect(await rows.count()).toBeGreaterThanOrEqual(Math.min(remoteBefore + 1, 10));
   const newest = rows.first();
-  await expect(newest).toContainText("Awaiting payment");
+  await expect(newest).toContainText(/Submitted [A-Z][a-z]{2} \d{1,2}, \d{4} · Awaiting payment/);
   await expect(newest).toContainText(/e2e-exam-authorization-.*\.pdf/);
   await expect(newest.getByRole("link", { name: "Saved — see amount and how to pay" })).toBeVisible();
 });

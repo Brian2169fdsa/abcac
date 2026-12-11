@@ -23,7 +23,7 @@ const chrome = { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 
 const journey = (file: string) => new RegExp(`journeys/${file.replace(/[.]/g, "\\.")}$`);
 
 /** Journeys that create the data the staff journey reviews. */
-const MEMBER_DATA_PROJECTS = ["auth", "application", "ceus", "renewal", "requests", "records"];
+const MEMBER_DATA_PROJECTS = ["auth", "application", "ceus", "renewal", "exam", "requests", "records"];
 
 export default defineConfig({
   testDir: "./e2e",

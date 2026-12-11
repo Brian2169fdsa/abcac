@@ -84,6 +84,25 @@ export async function middleware(request: NextRequest) {
     return redirect;
   }
 
+  // A signed-out visitor reached a gated page through the client router (a
+  // <Link> click or its prefetch) rather than by loading the page. Answering
+  // that with the redirect below would be remembered by the browser's router
+  // cache as "this page IS the gateway" for the next 30 seconds, so a visitor
+  // who then signs in quickly was sent straight back to the gateway instead of
+  // the page they asked for. An empty non-RSC answer makes the router do a
+  // normal full-page load of the same address instead (which gets the
+  // redirect), and nothing stale is kept.
+  // Next strips its own RSC headers before middleware runs, so the request is
+  // recognised by the browser's fetch metadata: script-initiated fetches send
+  // `Sec-Fetch-Dest: empty`, page loads send `document`. A browser that sends
+  // neither simply gets the redirect, as before.
+  if (!user && isGatedArea && request.method === "GET" && request.headers.get("sec-fetch-dest") === "empty") {
+    return new NextResponse(null, {
+      status: 204,
+      headers: { "cache-control": "no-store", vary: "RSC, Next-Router-State-Tree, Next-Router-Prefetch, Sec-Fetch-Dest" },
+    });
+  }
+
   if (!user && path.startsWith("/admin")) {
     return redirectTo("/login", { next: requestedPath });
   }
