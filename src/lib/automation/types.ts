@@ -47,6 +47,9 @@ export interface DispatchOutcome {
     | "auto_executed"
     | "pending_approval"
     | "escalated"
+    // The run insert hit the one-run-per-(workflow, entity) unique index
+    // (migration 064): another evaluation already recorded it. Nothing ran.
+    | "duplicate"
     | "failed";
   runId?: string;
   tier?: AutomationTier;

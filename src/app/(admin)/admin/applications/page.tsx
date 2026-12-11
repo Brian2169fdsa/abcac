@@ -177,7 +177,7 @@ export default async function AdminApplications({
                 <td className="px-5 py-3 text-muted">{a.signature_name ? `✓ ${a.signature_name}` : "—"}</td>
                 <td className="px-5 py-3">{!["initial", "renewal", "ceu_workshop", "cert_sync"].includes(a.app_type) ? <span className="text-muted">—</span> : paidApplicationIds.has(a.id) ? <span className="rounded-full bg-success/10 px-2.5 py-1 text-xs font-semibold text-success">Fee paid</span> : <span className="rounded-full bg-amber-100 px-2.5 py-1 text-xs font-semibold text-amber-800">Unpaid</span>}</td>
                 <td className="px-5 py-3 text-muted">{fmt(a.submitted_at)}</td>
-                <td className="px-5 py-3"><AppStatusControl id={a.id} status={a.status} /></td>
+                <td className="px-5 py-3"><AppStatusControl id={a.id} status={a.status} note={a.admin_notes} /></td>
               </tr>;
             })}
           </tbody>

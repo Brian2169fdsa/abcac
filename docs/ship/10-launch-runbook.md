@@ -161,6 +161,7 @@ To make a long random string for `IDENTITY_HEADER_SECRET` and `CRON_SECRET`, use
 |---|---|---|
 | `ANTHROPIC_API_KEY` | Powers the "Need help?" chat assistant and the staff AI Agent chat. **Secret.** | The chat shows a polite "not configured" message. Everything else works. |
 | `CLICKUP_API_TOKEN`, `CLICKUP_LIST_ID` | Copies new staff tasks into a ClickUp list. Both are needed. **The token is secret.** | Tasks stay in the portal only. |
+| `ASSISTANT_STAFF_WRITES_ENABLED` | Lets the staff AI assistant change things: approve or reject accounts and CEUs, issue a credential, decide a verification, send a member a message, create an invoice. Set it to `true` only if the board wants that. | The staff assistant is read-only. It can look things up, summarise, plan and draft text, and it refuses to change anything. This is the safe default; leave it unset for launch. |
 | `NEXT_PUBLIC_AGENT_WORKSPACE_ENABLED` | Set to `false` to hide the staff **AI Agent** page and menu item. | The page is shown. |
 | `NEXT_PUBLIC_ADMIN_REPORTS_DASHBOARD_ENABLED` | Set to `false` to hide the charts on the staff **Reports** page. The CSV exports stay. | The charts are shown. |
 
@@ -187,7 +188,16 @@ To make a long random string for `IDENTITY_HEADER_SECRET` and `CRON_SECRET`, use
 3. Ask the developer to open your site address + `/api/cron/reminders` in a browser. It should answer `unauthorized`. If it answers `cron_not_configured`, `CRON_SECRET` did not take effect.
 4. The next morning, Vercel → your project → **Cron Jobs** (or **Logs**) shows the two daily jobs ran without an error.
 
-One more place holds settings. Emails about CEU, document and application decisions are sent by small programs inside Supabase (Edge Functions), not by Vercel. They read their own secrets in Supabase (Resend key, from address, site address). Ask the developer to confirm those are set and point at your site address. This was not visible in the 2026-12-11 check.
+One more place holds settings. Emails about CEU, document and application decisions, the welcome email, and the "needs review" emails to staff are sent by two small programs inside Supabase (Edge Functions named `events` and `admin-notify`), not by Vercel. They cannot read the Vercel variables above. They read their own secrets, set in Supabase → **Edge Functions** → **Secrets**:
+
+| Supabase function secret | What it is for | If it is missing |
+|---|---|---|
+| `SITE_URL` | Your site address, with `https://` and no slash at the end. It must be the same address as `NEXT_PUBLIC_SITE_URL`. Every link in these emails is built from it. | The emails are still sent, but with no link in them. |
+| `RESEND_API_KEY` | The same Resend key as in Vercel. **Secret.** | These emails are not sent. Portal notices still appear. |
+| `RESEND_FROM_EMAIL` | The same sender address as in Vercel. | A built-in sender address is used, which may not be on your verified domain. |
+| `ADMIN_EMAIL` | Optional. Where staff alerts go if no admin account exists yet. | Alerts go to admin and superadmin accounts only. |
+
+Ask the developer to confirm these are set, and that `SITE_URL` is your site address. This was not visible in the 2026-12-11 check. A third function in the repository, `scheduled-reminders`, is retired: do not deploy it or schedule it (reminders come from the Vercel cron jobs).
 
 ## Step 6. Connect your site address
 
@@ -393,9 +403,9 @@ After any rollback, write down what you did and when, and tell the developer.
 - [ ] 2. Apply script run. VERIFY summary all OK. Info counts written down.
 - [ ] 3. Latest code deployed and green.
 - [ ] 4. Resend domain Verified. API key created.
-- [ ] 5. All "must be set" variables in Vercel Production. Redeployed. Name shows in top bar. Pay buttons show the paused notice.
+- [ ] 5. All "must be set" variables in Vercel Production. Redeployed. Name shows in top bar. Pay buttons show the paused notice. `ASSISTANT_STAFF_WRITES_ENABLED` left unset. Supabase function secret `SITE_URL` matches the site address.
 - [ ] 6. Site address opens the site. `NEXT_PUBLIC_SITE_URL` matches it. Public website links to it.
-- [ ] 7. Supabase SMTP, Site URL, Redirect URLs and email templates done.
+- [ ] 7. Supabase SMTP, Site URL, Redirect URLs (including `/auth/confirm`) and email templates done.
 - [ ] 8. Test member and test staff login created.
 - [ ] 9. All 15 smoke-test clicks passed. Test accounts cleaned up.
 - [ ] 10. Roster reviewed. No Review rows left that matter. Deceased and retired records marked Inactive.

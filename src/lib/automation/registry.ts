@@ -17,6 +17,7 @@ import { contactReplyEmail, verificationOutcomeEmail } from "@/lib/email-templat
 import { DAY_MS } from "./time";
 import { isPrintProduct, printTaskMarker, PRINT_PRODUCT_SLUG } from "./workflows/print-request";
 import { applyCertSyncPlan } from "./workflows/cert-sync-apply";
+import { RENEWAL_APPROVED_ACTION } from "./workflows/certificate-issuance";
 
 export interface ExecResult {
   ok: boolean;
@@ -245,9 +246,11 @@ export const REGISTRY: Record<string, Executor> = {
 
   // Extend an active certification to a rule-computed target expiration
   // (certificate_issuance: paid renewal). The TARGET is staged by the rule
-  // (2 years from max(today, current expiration)), so a re-run is a no-op: an
-  // expiration already at/past the target never gets pushed out again. A cert
-  // that is no longer active means a human intervened — refuse (state_moved).
+  // (the credential's renewal cycle from its current expiration), so a re-run
+  // is a no-op: an expiration already at/past the target never gets pushed out
+  // again. A cert that is no longer active means a human intervened — refuse
+  // (state_moved). After a real extension it also links the renewal application
+  // and writes the `renewal_approved` audit entry (see below).
   extend_certification: async (admin, args) => {
     const id = str(args.certId ?? args.id);
     const target = str(args.targetExpiration);
@@ -258,11 +261,17 @@ export const REGISTRY: Record<string, Executor> = {
     if (targetMs > Date.now() + 10 * 365.25 * DAY_MS) return { ok: false, error: "bad_args" };
     const { data: before } = await admin
       .from("certifications")
-      .select("id,status,expiration_date")
+      .select("id,member_id,status,expiration_date,cert_type,cert_number")
       .eq("id", id)
       .maybeSingle();
     if (!before) return { ok: false, error: "not_found" };
-    const b = before as { status?: string | null; expiration_date?: string | null };
+    const b = before as {
+      member_id?: string | null;
+      status?: string | null;
+      expiration_date?: string | null;
+      cert_type?: string | null;
+      cert_number?: string | null;
+    };
     // M1 — idempotent: already at/past the staged target is a success no-op.
     const currentMs = b.expiration_date ? Date.parse(b.expiration_date) : NaN;
     if (!Number.isNaN(currentMs) && currentMs >= targetMs) {
@@ -276,7 +285,75 @@ export const REGISTRY: Record<string, Executor> = {
       .eq("id", id)
       .eq("status", "active"); // guard: lose the race rather than extend a moved cert
     if (error) return { ok: false, error: error.message };
-    return { ok: true, before, after: { id, expirationDate: target } };
+
+    // The extension is done. Now leave the same two marks a staff "Approve
+    // renewal" leaves (src/app/(admin)/admin/renewals/actions.ts), so the rest
+    // of the admin treats this renewal as finished:
+    //   1. the certification points at the renewal application (migration 049),
+    //      which takes it off the "needs certificate" list;
+    //   2. a `renewal_approved` audit entry, which is how a later manual
+    //      approval of the same cycle is recognised as a duplicate.
+    // Both are best-effort AFTER the write above: a failure here must not
+    // report the (completed) extension as failed. `after` says what was recorded.
+    const applicationId = str(args.applicationId);
+    let previousSourceApplicationId: string | null = null;
+    let applicationLinked = false;
+    if (applicationId) {
+      // A separate read + write: on a database without migration 049 the column
+      // does not exist, both calls return an error, and the link is skipped.
+      const { data: link, error: linkReadError } = await admin
+        .from("certifications")
+        .select("source_application_id")
+        .eq("id", id)
+        .maybeSingle();
+      if (!linkReadError) {
+        previousSourceApplicationId = str((link as { source_application_id?: unknown } | null)?.source_application_id);
+        const { error: linkError } = await admin
+          .from("certifications")
+          .update({ source_application_id: applicationId })
+          .eq("id", id);
+        applicationLinked = !linkError;
+        if (linkError) console.error("extend_certification: could not link the renewal application:", linkError);
+      }
+    }
+
+    const previousExpiration = b.expiration_date ? b.expiration_date.slice(0, 10) : null;
+    const cycleMonths = typeof args.cycleMonths === "number" && Number.isFinite(args.cycleMonths) ? args.cycleMonths : null;
+    let auditRecorded = false;
+    try {
+      const { error: auditError } = await admin.from("admin_audit_log").insert({
+        admin_id: null,
+        actor_type: "system",
+        action: RENEWAL_APPROVED_ACTION,
+        target_table: "certifications",
+        target_id: id,
+        details: {
+          member_id: b.member_id ?? str(args.memberId),
+          cert_type: b.cert_type ?? null,
+          cert_number: b.cert_number ?? null,
+          previous_expiration: previousExpiration,
+          new_expiration: target,
+          cycle_months: cycleMonths,
+          previous_status: b.status ?? null,
+          late: !Number.isNaN(currentMs) && currentMs < Date.now(),
+          // The automation checks that a renewal fee is on file but does not
+          // pick one fee to rest on, so no fee is named here.
+          fee_ref: null,
+          fee_amount_cents: null,
+          fee_paid_on: null,
+          renewal_application_id: applicationId,
+          previous_source_application_id: previousSourceApplicationId,
+          override_unpaid: false,
+          override_reason: null,
+          automated: true,
+        },
+      });
+      auditRecorded = !auditError;
+      if (auditError) console.error("extend_certification: renewal audit entry failed:", auditError);
+    } catch (err) {
+      console.error("extend_certification: renewal audit entry failed:", err);
+    }
+    return { ok: true, before, after: { id, expirationDate: target, applicationLinked, auditRecorded } };
   },
 
   // Approve a pending member registration (account_approval). Mirrors the

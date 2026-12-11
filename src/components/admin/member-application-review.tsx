@@ -67,7 +67,7 @@ function ApplicationRow({ memberId, application }: { memberId: string; applicati
         admin_notes: notes,
         est_completion: est,
       });
-      setFeedback(res.ok ? { ok: true, text: "Review saved." } : { ok: false, text: "Failed: " + res.error });
+      setFeedback(res.ok ? { ok: true, text: "Review saved." } : { ok: false, text: "Failed: " + (res.message ?? res.error) });
     });
   }
 

@@ -62,9 +62,10 @@ export default async function AdminInbox({ searchParams }: { searchParams?: { er
     <>
       <h1 className="text-2xl font-bold">Inbox</h1>
       <p className="mb-6 text-muted">
-        Submissions from the public contact form and board member applications. Every submission is recorded here even
-        if the email notification fails. Open messages are listed first; mark a message handled once it has been
-        dealt with.
+        Submissions from the public contact form. Every submission is recorded here even if the email notification
+        fails. Open messages are listed first; mark a message handled once it has been dealt with. Board member
+        applications are now completed in the Member Portal and are reviewed under Admin → Applications; any sent from
+        the website before that change are still listed here.
       </p>
 
       {actionError && (
@@ -84,7 +85,7 @@ export default async function AdminInbox({ searchParams }: { searchParams?: { er
 
       {rows.length === 0 ? (
         <div className="rounded-xl border border-line bg-surface px-5 py-12 text-center text-muted">
-          No messages yet. New contact and board-application submissions will appear here.
+          No messages yet. New contact form submissions will appear here. Board member applications are under Admin → Applications.
         </div>
       ) : (
         <ul className="flex flex-col gap-4">

@@ -93,7 +93,8 @@ interface SweepRow {
  * Shared sweep driver: given the already-queried candidate rows, apply any
  * per-row pre-filter, dedup against existing runs in one batched query, and
  * dispatch whatever's left. Counting matches the per-sweep loops it replaced:
- * `scanned` is the raw row count, `dispatched` only what was handed off.
+ * `scanned` is the raw row count, `dispatched` only what was handed off
+ * (a `duplicate` outcome, where another evaluation got there first, is not counted).
  */
 async function runSweep<R extends SweepRow>(
   admin: SupabaseClient,
@@ -140,12 +141,15 @@ async function runSweep<R extends SweepRow>(
   let dispatched = 0;
   for (const r of candidates) {
     if (existing.has(r.id)) continue;
-    await dispatch({
+    const outcome = await dispatch({
       workflow,
       entityType,
       entityId: r.id,
       memberId: memberOf(r),
     });
+    // A concurrent sweep (or the write-time trigger) recorded this entity's run
+    // first: nothing was handed off here, and it is not an error either.
+    if (outcome?.status === "duplicate") continue;
     dispatched++;
   }
   return { scanned: rows.length, dispatched };

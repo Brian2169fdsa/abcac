@@ -73,7 +73,7 @@ export function nextStepFor(
     if (!application.cert_type) return null;
     return {
       title: `Approved — the ${application.cert_type} credential has not been issued yet`,
-      body: `Open the member's record and, under "Issue a certification", choose this application from "Approved — awaiting a certificate". The member and the ${application.cert_type} credential are filled in for you; add the certificate number and dates, then issue it.`,
+      body: `Open the member's record with the link below. Under "Issue a certification" this application is already selected, with the member and the ${application.cert_type} credential filled in for you; add the certificate number, check the dates, then issue it.`,
       href: `/admin/members/${application.member_id}?issueFor=${application.id}#certifications`,
       linkLabel: `Issue the ${application.cert_type} credential`,
     };

@@ -20,6 +20,7 @@ import {
 import { reciprocityRule } from "@/lib/automation/workflows/reciprocity";
 import { refundVoidRule } from "@/lib/automation/workflows/refund-void";
 import { REGISTRY } from "@/lib/automation/registry";
+import { decideRenewal, priorApprovalsFromAudit } from "@/app/(admin)/admin/renewals/renewal-approval";
 import {
   sweepPaymentReconciliation,
   sweepCertificateIssuance,
@@ -219,7 +220,7 @@ describe("certificateIssuanceRule", () => {
     expect(r?.decisive).toBe(true);
     expect(r?.tier).toBe("auto");
     expect(r?.action?.handler).toBe("extend_certification");
-    expect(r?.action?.args).toMatchObject({ certId: "c-1", memberId: "m1", targetExpiration: renewalTargetExpiration(exp, CYCLE), cycleMonths: CYCLE });
+    expect(r?.action?.args).toMatchObject({ certId: "c-1", memberId: "m1", applicationId: RENEWAL_APP.id, targetExpiration: renewalTargetExpiration(exp, CYCLE), cycleMonths: CYCLE });
     expect(String(r?.summary)).toContain("24-month");
   });
 
@@ -676,6 +677,125 @@ describe("extend_certification executor", () => {
     expect(upd.filters).toContainEqual({ col: "status", val: "active" });
   });
 
+  it("after extending, links the renewal application and writes a renewal_approved audit entry", async () => {
+    const target = daysAhead(730);
+    const previous = daysAhead(20);
+    let reads = 0;
+    const c = client((t, op) => {
+      if (t === "certifications" && op === "select") {
+        // 1st read = the certification; 2nd = its current application link.
+        return reads++ === 0
+          ? { data: { id: "c-1", member_id: "m1", status: "active", expiration_date: previous, cert_type: "CAC", cert_number: "AZ-100" } }
+          : { data: { source_application_id: "app-old" } };
+      }
+      return { data: null };
+    });
+    const res = await REGISTRY.extend_certification(c.client, {
+      certId: "c-1", memberId: "m1", applicationId: "app-1", targetExpiration: target, cycleMonths: 24,
+    });
+    expect(res.ok).toBe(true);
+    expect(res.after).toMatchObject({ expirationDate: target, applicationLinked: true, auditRecorded: true });
+
+    const updates = c.callsFor("certifications", "update");
+    expect(updates).toHaveLength(2);
+    expect(updates[1].payload).toEqual({ source_application_id: "app-1" });
+    expect(updates[1].filters).toContainEqual({ col: "id", val: "c-1" });
+
+    const audits = c.callsFor("admin_audit_log", "insert");
+    expect(audits).toHaveLength(1);
+    // Same action, target and details keys the staff "Approve renewal" action writes.
+    expect(audits[0].payload).toMatchObject({
+      admin_id: null,
+      action: "renewal_approved",
+      target_table: "certifications",
+      target_id: "c-1",
+      details: {
+        member_id: "m1",
+        cert_type: "CAC",
+        cert_number: "AZ-100",
+        previous_expiration: previous,
+        new_expiration: target,
+        cycle_months: 24,
+        previous_status: "active",
+        late: false,
+        fee_ref: null,
+        fee_amount_cents: null,
+        fee_paid_on: null,
+        renewal_application_id: "app-1",
+        previous_source_application_id: "app-old",
+        override_unpaid: false,
+        override_reason: null,
+      },
+    });
+  });
+
+  it("a later manual approval reads the automated entry as the same cycle (duplicate)", async () => {
+    const target = daysAhead(730);
+    const c = client((t, op) => {
+      if (t === "certifications" && op === "select")
+        return { data: { id: "c-1", member_id: "m1", status: "active", expiration_date: daysAhead(20), cert_type: "CAC" } };
+      return { data: null };
+    });
+    await REGISTRY.extend_certification(c.client, { certId: "c-1", memberId: "m1", applicationId: "app-1", targetExpiration: target, cycleMonths: 24 });
+    const row = c.callsFor("admin_audit_log", "insert")[0].payload as { target_id: string; details: unknown };
+    const prior = priorApprovalsFromAudit([{ target_id: row.target_id, created_at: new Date().toISOString(), details: row.details }]);
+    const decision = decideRenewal({
+      cert: { id: "c-1", member_id: "m1", cert_type: "CAC", status: "active", expiration_date: target },
+      schedules: [{ credential_type: "CAC", renewal_cycle_months: 24 }] as never,
+      payments: [],
+      invoices: [],
+      applications: [],
+      priorApprovals: prior,
+      overrideUnpaid: false,
+      overrideReason: null,
+    });
+    expect(decision).toMatchObject({ ok: false, error: "already_renewed" });
+  });
+
+  it("without an application id it still audits but links nothing", async () => {
+    const c = client((t, op) => {
+      if (t === "certifications" && op === "select")
+        return { data: { id: "c-1", member_id: "m1", status: "active", expiration_date: daysAhead(20) } };
+      return { data: null };
+    });
+    const res = await REGISTRY.extend_certification(c.client, { certId: "c-1", targetExpiration: daysAhead(730) });
+    expect(res.after).toMatchObject({ applicationLinked: false, auditRecorded: true });
+    expect(c.callsFor("certifications", "update")).toHaveLength(1);
+    expect(c.callsFor("certifications", "select")).toHaveLength(1);
+    expect((c.callsFor("admin_audit_log", "insert")[0].payload as { details: Record<string, unknown> }).details)
+      .toMatchObject({ renewal_application_id: null, member_id: "m1" });
+  });
+
+  it("skips the link when the column does not exist (migration 049 not applied) and still succeeds", async () => {
+    let reads = 0;
+    const c = client((t, op) => {
+      if (t === "certifications" && op === "select") {
+        return reads++ === 0
+          ? { data: { id: "c-1", member_id: "m1", status: "active", expiration_date: daysAhead(20) } }
+          : { data: null, error: { code: "42703", message: "column certifications.source_application_id does not exist" } };
+      }
+      return { data: null };
+    });
+    const res = await REGISTRY.extend_certification(c.client, { certId: "c-1", applicationId: "app-1", targetExpiration: daysAhead(730) });
+    expect(res.ok).toBe(true);
+    expect(res.after).toMatchObject({ applicationLinked: false, auditRecorded: true });
+    expect(c.callsFor("certifications", "update")).toHaveLength(1);
+  });
+
+  it("still reports the extension as done when the audit entry cannot be written", async () => {
+    const c = client((t, op) => {
+      if (t === "certifications" && op === "select")
+        return { data: { id: "c-1", member_id: "m1", status: "active", expiration_date: daysAhead(20) } };
+      if (t === "admin_audit_log") return { data: null, error: { message: "insert failed" } };
+      return { data: null };
+    });
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const res = await REGISTRY.extend_certification(c.client, { certId: "c-1", targetExpiration: daysAhead(730) });
+    spy.mockRestore();
+    expect(res.ok).toBe(true);
+    expect(res.after).toMatchObject({ auditRecorded: false });
+  });
+
   it("is idempotent: an expiration already at/past the target is an ok no-op", async () => {
     const target = daysAhead(365);
     const c = client((t, op) => {
@@ -686,6 +806,7 @@ describe("extend_certification executor", () => {
     const res = await REGISTRY.extend_certification(c.client, { certId: "c-1", targetExpiration: target });
     expect(res.ok).toBe(true);
     expect(c.callsFor("certifications", "update")).toHaveLength(0);
+    expect(c.callsFor("admin_audit_log", "insert")).toHaveLength(0);
   });
 
   it("refuses a cert that is no longer active (state_moved)", async () => {

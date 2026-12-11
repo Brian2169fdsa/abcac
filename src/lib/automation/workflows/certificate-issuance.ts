@@ -28,8 +28,12 @@ import { DEACTIVATED_ANOMALY, isMemberDeactivated } from "../member-status";
 
 export const CERTIFICATE_ISSUANCE_RULE_VERSION = "certissue-3";
 
-/** admin_audit_log.action the Renewals page writes when staff approve a renewal. */
-const RENEWAL_APPROVED_ACTION = "renewal_approved";
+/**
+ * admin_audit_log.action the Renewals page writes when staff approve a renewal.
+ * The automated extension (`extend_certification`, ../registry.ts) writes the
+ * same action in the same shape, so either side recognises the other's work.
+ */
+export const RENEWAL_APPROVED_ACTION = "renewal_approved";
 
 /** Application types this workflow handles (anything else is ignored). */
 // The digital packet workflows (src/lib/form-library.ts) write app_type
@@ -151,8 +155,12 @@ export async function renewalPayments(
   for (const i of invoices) {
     if (!(i.description ?? "").toLowerCase().includes("renewal")) continue;
     // An invoice closed by payment_reconciliation carries the Checkout Session
-    // id ("cs_…"), which the refund webhook does not match on — so the invoice
-    // can still read "paid" after the money went back. Trust the payment row.
+    // id ("cs_…") instead of a payment intent. The refund webhook now follows
+    // that reference back to the invoice too (linkedInvoiceIds in
+    // src/app/api/stripe/webhook/route.ts), so a refunded invoice normally no
+    // longer reads "paid". This check stays as a second line of defence for an
+    // invoice whose refund predates that link or whose webhook never arrived:
+    // the payment row is the record of whether the money is still held.
     const ref = (i.stripe_payment_intent ?? "").trim();
     if (ref.startsWith("cs_")) {
       const { data: settled } = await admin
@@ -352,6 +360,9 @@ export async function certificateIssuanceRule(
       args: {
         certId: cert.id,
         memberId: app.member_id,
+        // The renewal application being fulfilled (= the run's entity): the
+        // executor points the certification at it and names it in the audit entry.
+        applicationId: app.id,
         targetExpiration: target,
         cycleMonths,
       },

@@ -27,12 +27,17 @@ export type { RuleFn, AgentFn };
 /** dispatch() error when the automation_runs row could not be written. */
 export const RUN_NOT_RECORDED = "run_not_recorded";
 
+/** Postgres unique_violation — the (workflow, entity) run already exists (migration 064). */
+const UNIQUE_VIOLATION = "23505";
+/** insertRun() result when another evaluation already recorded this entity's run. */
+const DUPLICATE_RUN = Symbol("duplicate_run");
+
 async function insertRun(
   admin: SupabaseClient,
   input: DispatchInput,
   fields: Record<string, unknown>,
-): Promise<string | undefined> {
-  const { data } = await admin
+): Promise<string | undefined | typeof DUPLICATE_RUN> {
+  const { data, error } = await admin
     .from("automation_runs")
     .insert({
       workflow: input.workflow,
@@ -43,6 +48,7 @@ async function insertRun(
     })
     .select("id")
     .maybeSingle();
+  if ((error as { code?: string } | null)?.code === UNIQUE_VIOLATION) return DUPLICATE_RUN;
   return (data as { id?: string } | null)?.id;
 }
 
@@ -113,8 +119,11 @@ export async function dispatch(input: DispatchInput): Promise<DispatchOutcome> {
         status: "auto_executed",
         resolved_at: new Date().toISOString(),
       });
+      if (runId === DUPLICATE_RUN) return { status: "duplicate" };
       // No run row → no write. The run row is the sweep's one-run-per-entity
       // dedup key; executing without it would repeat the action on every sweep.
+      // (A unique violation is not a failure: another evaluation already owns
+      // this entity's run, so this one reports `duplicate` and does nothing.)
       if (!runId) return { status: "failed", tier: "auto", error: RUN_NOT_RECORDED };
       const result = await runAction(admin, rule.action, {
         memberId: input.memberId,
@@ -136,6 +145,7 @@ export async function dispatch(input: DispatchInput): Promise<DispatchOutcome> {
       summary: rule.summary ?? null,
       status: "escalated",
     });
+    if (runId === DUPLICATE_RUN) return { status: "duplicate" };
     return { status: "escalated", runId, tier: "escalate" };
   }
 
@@ -149,6 +159,7 @@ export async function dispatch(input: DispatchInput): Promise<DispatchOutcome> {
       summary: "No deterministic rule or agent evaluator available.",
       status: "escalated",
     });
+    if (runId === DUPLICATE_RUN) return { status: "duplicate" };
     return { status: "escalated", runId, tier: "escalate" };
   }
 
@@ -164,6 +175,7 @@ export async function dispatch(input: DispatchInput): Promise<DispatchOutcome> {
       status: "auto_executed",
       resolved_at: new Date().toISOString(),
     });
+    if (runId === DUPLICATE_RUN) return { status: "duplicate" };
     // Same fail-closed rule as the deterministic path: no run row → no write.
     if (!runId) return { status: "failed", tier, error: RUN_NOT_RECORDED };
     const result = await runAction(admin, ev.action, {
@@ -189,6 +201,7 @@ export async function dispatch(input: DispatchInput): Promise<DispatchOutcome> {
       summary: ev.summary ?? null,
       status: "pending_approval",
     });
+    if (runId === DUPLICATE_RUN) return { status: "duplicate" };
     return { status: "pending_approval", runId, tier };
   }
 
@@ -200,6 +213,7 @@ export async function dispatch(input: DispatchInput): Promise<DispatchOutcome> {
     summary: ev.summary ?? null,
     status: "escalated",
   });
+  if (runId === DUPLICATE_RUN) return { status: "duplicate" };
   return { status: "escalated", runId, tier: "escalate" };
 }
 

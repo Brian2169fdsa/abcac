@@ -1,8 +1,19 @@
-// RETIRED — do not deploy or schedule.
-// Reminders run from the Vercel cron (/api/cron/reminders → src/lib/reminders-runner.ts),
-// which deduplicates via reminder_log and delivers in-portal + email. Migration 047
-// removed this function's pg_cron schedule so the two engines can never double-send.
-// Kept only for reference during the transition.
+// RETIRED — do not deploy or schedule. Nothing runs this function.
+//
+// Checked: nothing schedules or calls it. vercel.json runs only
+// /api/cron/reminders and /api/cron/automation-digest; the one pg_cron job that
+// called it (`abcac-daily-reminders`, migration 003) is removed by migration
+// 047; no app code, webhook or other migration invokes it.
+//
+// Reminders run from the Vercel cron (/api/cron/reminders →
+// src/lib/reminders-runner.ts), which deduplicates via reminder_log and
+// delivers in-portal + email. Running this function as well would send members
+// every reminder twice and create renewal invoices outside the invoicing rules.
+//
+// The file is kept for reference only. Everything below describes how it used
+// to work. It names no site address: links come from the SITE_URL secret, and
+// are left out when that is not set.
+//
 // ABCAC — scheduled-reminders Edge Function
 // Run daily by pg_cron. Sends:
 //   • Renewal reminders at 90, 60, and 30 days before a certification expires
@@ -21,7 +32,12 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
 const FROM = Deno.env.get("RESEND_FROM_EMAIL") ?? "noreply@abcac.org";
-const PORTAL = (Deno.env.get("SITE_URL") ?? "https://abcac.org") + "/account";
+// Base of the links in these emails, from the SITE_URL secret (same host as the
+// app's NEXT_PUBLIC_SITE_URL). No domain is written here: unset → no link.
+const SITE_URL = (Deno.env.get("SITE_URL") ?? "").trim().replace(/\/+$/, "");
+const PORTAL = SITE_URL ? `${SITE_URL}/account` : "";
+/** A "go to the portal" paragraph, or nothing when SITE_URL is not set. */
+const portalLink = (label: string): string => (PORTAL ? `<p><a href="${PORTAL}">${label}</a></p>` : "");
 // Defaults used when a credential has no cert_schedules row (graceful fallback).
 const DEFAULT_REQUIRED_CEU_HOURS = 40;
 const REMINDER_DAYS = [90, 60, 30];
@@ -97,7 +113,7 @@ Deno.serve(async () => {
          <p>Your <strong>${cert.cert_type}</strong> certification expires on
          ${fmt(cert.expiration_date)} — ${days} days from now. Renewal requires
          ${requiredCeuHours} CEU hours and the renewal fee.</p>
-         <p><a href="${PORTAL}">Start your renewal</a></p>`);
+         ${portalLink("Start your renewal")}`);
       sent++;
     }
 
@@ -113,7 +129,7 @@ Deno.serve(async () => {
            with ${days} days until your ${cert.cert_type} expires
            (${fmt(cert.expiration_date)}). Please complete the remaining
            ${requiredCeuHours - total} hours.</p>
-           <p><a href="${PORTAL}">Log CEU hours</a></p>`);
+           ${portalLink("Log CEU hours")}`);
         sent++;
       }
     }
@@ -175,7 +191,7 @@ Deno.serve(async () => {
            <p>Invoice number: <strong>${invoiceNumber}</strong></p>
            <p>Please log in to the portal to complete your payment and avoid a lapse
            in certification.</p>
-           <p><a href="${PORTAL}">Pay your renewal invoice</a></p>`,
+           ${portalLink("Pay your renewal invoice")}`,
         );
       } catch (err) {
         // A failure for one member must not abort the rest of the run.

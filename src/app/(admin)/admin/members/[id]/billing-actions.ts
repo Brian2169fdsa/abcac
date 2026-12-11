@@ -235,10 +235,14 @@ type ApplicationReview = {
   est_completion?: string | null;
 };
 
+/** Longest note to the member accepted on an application (matches applications/actions.ts). */
+const MAX_APPLICATION_NOTE = 2000;
+
 /**
  * Set an application's review fields — `admin_notes` and `est_completion` (the
  * ETA the member sees). ADMIN-GATED. Complements app-status-control.tsx which
  * sets only the status. Stamps `reviewed_at`. Scoped by id AND member_id.
+ * A note over MAX_APPLICATION_NOTE characters is refused (`note_too_long`).
  */
 export async function setApplicationReview(
   memberId: string,
@@ -252,6 +256,15 @@ export async function setApplicationReview(
   if (!isAdminRole(caller.role)) return { ok: false, error: "forbidden" };
 
   const admin_notes = (review.admin_notes ?? "").trim() || null;
+  // The member reads this note in their portal. Same cap as the note on the
+  // Applications page (applications/actions.ts); nothing is saved when it is over.
+  if (admin_notes && admin_notes.length > MAX_APPLICATION_NOTE) {
+    return {
+      ok: false,
+      error: "note_too_long",
+      message: `Keep the note under ${MAX_APPLICATION_NOTE} characters (it is ${admin_notes.length}). Nothing was saved.`,
+    };
+  }
   const est = (review.est_completion ?? "").trim();
   const est_completion = est === "" ? null : est;
 

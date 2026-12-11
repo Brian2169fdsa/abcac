@@ -1,6 +1,6 @@
 # Public Site to Member Portal Funnel
 
-Verified: July 29, 2026
+Verified: July 29, 2026. Board application section updated December 11, 2026.
 
 ## Objective
 
@@ -40,7 +40,18 @@ The new site retains the live site’s credential descriptions, forms, testing g
 | CEU workshop endorsement | `/ceu` | `/account/forms?workflow=ceu:workshop` | Submitted CEU workshop `applications` row |
 | CEU provider annual fee | `/ceu` | `/account/payments?product=annual-credential-fee-approved-ceu-providers` | Authenticated `payment_submissions` intake record |
 | Printed certificate copy | `/store/printed-certificate-copy` | `/account/payments?product=printed-certificate-copy` | Authenticated `payment_submissions` intake record |
-| Board application | `/board-application` | `/account/forms?workflow=board:member` | Saved board application; no payment required |
+| Board application | `/board-application` | `/account/forms?workflow=board:member` | Submitted board application (an `applications` row of type `board_member`); no payment required |
+
+## Board Application
+
+The board application now hands off to the Member Portal, the same way every other application does.
+
+- The public page `/board-application` only explains the process: what the application asks for, the three steps, and a button, **Start the Board Application in the Member Portal**. A paper copy of the form can still be downloaded there.
+- The button opens the board application inside the portal. A visitor who is not signed in is asked to sign in or create a free account first, and is then taken straight to the application.
+- The applicant fills it in online, can save a draft and come back, can attach a resume, and can follow its status from their account.
+- Staff review it in the Admin Console under **Applications**, with every other application. It no longer arrives in the staff **Inbox**, and it is no longer emailed to the office as a web form. A staff to-do is created when it is submitted.
+- The old web form on the public site has been retired. If someone still has an old copy of that page open and presses submit, they see a message telling them to apply in the Member Portal. Nothing is saved or sent from it.
+- Board applications that came in through the old web form before this change are still in the staff **Inbox**, marked **Board Application**.
 
 ## Implemented Guardrails
 
@@ -65,7 +76,7 @@ The code path is ready only when all of the following are true:
 3. The Stripe webhook endpoint is registered for successful and failed checkout/payment events.
 4. Resend is configured with a verified ABCAC sending domain and production API key.
 5. All database migrations, including the payment-submission and digital-form migrations, are deployed.
-6. Supabase authentication callback URLs include the production domain.
+6. Supabase authentication redirect URLs include the site address for both `/auth/callback` and `/auth/confirm`.
 7. `PORTAL_PREVIEW_GATE_ENABLED=false` and `PORTAL_ACCOUNT_APPROVAL_REQUIRED=false` for the public launch unless ABCAC intentionally chooses a controlled pilot.
 8. The production domain, SSL, canonical URL, sitemap, robots file, and analytics configuration are verified.
 

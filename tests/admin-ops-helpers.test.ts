@@ -187,6 +187,8 @@ describe("applications helpers", () => {
   it("an approved initial certification points at the issue form on the member's record", () => {
     const step = nextStepFor({ id: "a1", member_id: "m1", app_type: "initial_certification", status: "approved", cert_type: "CAC" }, false);
     expect(step).toMatchObject({ href: "/admin/members/m1?issueFor=a1#certifications", linkLabel: "Issue the CAC credential" });
+    // The link preselects the application on the issue form, and the copy says so.
+    expect(step?.body).toContain("already selected");
     expect(nextStepFor({ id: "a1", member_id: "m1", app_type: "initial", status: "approved", cert_type: "CAC" }, false)?.href).toBe("/admin/members/m1?issueFor=a1#certifications");
   });
 

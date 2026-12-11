@@ -253,6 +253,20 @@ describe("setApplicationReview", () => {
     expect(revalidatePath).toHaveBeenCalledWith("/admin/members/m1");
   });
 
+  it("admin: refuses a note over 2000 characters with a clear message and saves nothing", async () => {
+    setup({ user: { id: "admin1" }, callerRole: "admin" });
+    const res = await setApplicationReview("m1", "a1", { admin_notes: "x".repeat(2001) });
+    expect(res).toMatchObject({ ok: false, error: "note_too_long" });
+    expect((res as { message?: string }).message).toContain("2000 characters");
+    expect(adminRef.current!.callsFor("applications", "update")).toHaveLength(0);
+    expect(adminRef.current!.callsFor("admin_audit_log", "insert")).toHaveLength(0);
+  });
+
+  it("admin: accepts a note of exactly 2000 characters (after trimming)", async () => {
+    setup({ user: { id: "admin1" }, callerRole: "admin" });
+    expect(await setApplicationReview("m1", "a1", { admin_notes: `  ${"x".repeat(2000)}  ` })).toEqual({ ok: true });
+  });
+
   it("admin: empty fields become null", async () => {
     setup({ user: { id: "admin1" }, callerRole: "admin" });
     await setApplicationReview("m1", "a1", { admin_notes: "   ", est_completion: "  " });

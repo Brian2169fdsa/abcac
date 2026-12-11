@@ -169,6 +169,8 @@ The **Source** column says **portal** (a member asked) or **public** (an employe
 
 If you see "The decision was saved, but the note could not be stored", tell the developer. A database update is missing.
 
+If a box says "The decision was saved, but an email was NOT sent to …", your decision stands but the person named was not emailed (email is not set up, or the email service refused it). Contact them another way. The same box can appear for name change and reciprocity decisions.
+
 **Reciprocity Requests**
 
 1. Read the direction (out of AZ or into AZ), credential, and the other board.
@@ -183,14 +185,22 @@ If you see "The decision was saved, but the note could not be stored", tell the 
 3. Click the member's name to open the application.
 4. On the application page you can read the **Digital packet** or open an **Uploaded paper packet** with **Open secure file**, see **Outside signer status**, and see whether the fee is paid.
 5. Change **Application status** to one of: submitted, under review, approved, rejected. Click **Save**.
-6. The member gets a notice in the portal when the status changes.
+6. If you choose **rejected**, a box opens: **Note to the member (required)**. Say why the application was not approved. You cannot save a rejection without it. The member reads this note with the decision, so do not put internal comments in it.
+7. The member gets a notice in the portal when the status changes.
+
+Board member applications are here too. A person applying to join the board fills the application in inside the Member Portal, and it arrives on this page like any other application. It no longer goes to the Inbox.
 
 To leave a note for the member or an expected finish date:
 
 1. Open the member page → **Applications** section.
-2. Under **Set reviewer notes & estimated completion**, fill in the notes and **Est. completion (member-visible)** and save. The member sees the note on their Application Status page as "Note from ABCAC".
+2. Under **Set reviewer notes & estimated completion**, fill in the notes and **Est. completion (member-visible)** and save. The member sees the note on their Application Status page as "Note from ABCAC". A note can be up to 2,000 characters; a longer one is refused and nothing is saved.
 
-After you approve an initial or renewal application, the row shows **Needs certificate →**. Click it and follow section 15.
+After you approve an application, one step is usually left. The row shows an amber link that takes you to it:
+
+- **Issue the … credential →** on an approved first-time (initial) application. It opens the member's page with that application already selected on the issue form. Follow section 15.
+- **Approve the renewal →** on an approved renewal application. It opens the Renewals page with that member already searched for. Follow section 14.
+
+The link disappears once the step is done.
 
 A fee can only be recorded while the application is submitted or under review. Record the fee before you approve.
 
@@ -271,12 +281,13 @@ In every case the member also gets an email titled "Your ABCAC payment receipt" 
 
 ## 14. Renewals
 
-Left menu → **Renewals** opens the **Renewals Pipeline**. It is a report only. Nothing can be changed on this page.
+Left menu → **Renewals** opens the **Renewals Pipeline**. It lists every credential that is expiring soon, being renewed, or lapsed. This is where a renewal is approved.
 
 Stages: **Lapsed**, **Upcoming**, **Invoiced**, **Paid — processing**, **Renewed**.
 
-1. Use **Filter by stage** to see one stage.
-2. Click **Manage** to open that member's page, or **Email** to write to them.
+1. Use **Filter by stage** to see one stage, or search by member, email or certificate number.
+2. Each row shows the credential, its expiration date, the member's continuing education, and whether a renewal fee is on file.
+3. Click **Member record** to open that member's page, or their email address to write to them.
 
 How a renewal normally runs:
 
@@ -284,7 +295,19 @@ How a renewal normally runs:
 2. The member pays, or you record their check on the application (section 13).
 3. Review the packet and their CEUs (the member page shows **Renewal compliance**).
 4. Set the application to **approved** (section 10).
-5. Update the credential (section 15, "Renewing a credential").
+5. Click the amber **Approve the renewal →** link on that application, or go to **Renewals** and find the credential.
+6. Click **Approve renewal** on the credential's row. A box shows exactly what will happen: the old expiration date, the new one, and the renewal fee it rests on.
+7. Click **Confirm renewal**.
+
+What **Approve renewal** does: it moves the credential's expiration date forward by that credential's renewal cycle (set under **Schedules**), turns an expired credential back to active, sends the member a portal notice and an email, and records the approval in the audit log. You do not edit the date by hand.
+
+Things to know:
+
+- **No fee on file.** The box says "No renewal fee is on file". Record the check or money order first (section 13). If the board has decided to renew without a fee, tick **Approve without a recorded renewal fee** and type the reason (at least 10 characters). The reason is kept in the audit log.
+- **CEUs short.** The box warns you if continuing education is not complete. It does not stop you. Check before you confirm.
+- **Already renewed.** A credential cannot be approved twice for the same cycle. If someone has already approved it, the page says so and shows the new expiration date.
+- **No schedule.** If the page says there is no renewal schedule for the credential, add one under **Schedules** first.
+- If the **Certificate Issuance** automation is switched on (section 20), it can extend a paid, approved renewal by itself. It leaves the same record as a staff approval, so the application stops asking for a next step and the renewal cannot be approved a second time by mistake.
 
 Reminder emails for renewals go out automatically each morning at 90, 60 and 30 days, once the owner has switched on scheduled jobs. To send one member's due reminders now, open their member page and click **Run reminders now** under **Reminders**. It only sends what is actually due and never sends the same reminder twice.
 
@@ -293,6 +316,10 @@ The rules for each credential (cycle length, CEU hours, grace period) are under 
 ## 15. Issue a credential
 
 **Issue a new credential**
+
+The quickest way, when the member has an approved first-time application: go to **Applications** and click the amber **Issue the … credential →** link on that application. The member's page opens with the application already selected and the credential and dates filled in. Carry on from step 4.
+
+Otherwise:
 
 1. Open the member page → **Certifications** section → **Issue a certification to this member**. (The same form is at the top of the **Members** page, where you first search for the member with **Find member**.)
 2. If the member has an approved application waiting, it is listed under **Approved — awaiting a certificate**. Click it. The credential, issue date and expiration date fill in for you.
@@ -308,13 +335,7 @@ The member gets a notice and can download their certificate and wallet card from
 
 **Renewing a credential**
 
-The code offers two routes and it is not settled which one the board should use (the developer has been told). Until that is confirmed, use this one:
-
-1. Member page → **Certifications** → **Manage existing certifications**.
-2. Change the **Expiration Date** on the existing credential.
-3. Click **Save changes**.
-
-Note that the application will keep showing **Needs certificate →** on the Applications page after this. That flag only clears when a credential is issued from the "Approved — awaiting a certificate" list, which creates a second credential record and refuses a certificate number that is already in use.
+Do not issue a second credential for a renewal, and do not change the expiration date by hand. Use **Approve renewal** on the **Renewals** page (section 14). It moves the date for you, notifies the member and keeps a record.
 
 **Change a credential**
 
@@ -344,12 +365,12 @@ The member sees it under **Messages** in their portal, with a notification.
 3. Type the **Subject** and **Message**.
 4. Click **Send Announcement** and confirm. It cannot be undone.
 
-Only approved members who have that option switched on in their Account Settings receive it. It goes to their portal Messages, and by email if email is set up. **Recently sent** shows how many people received each one.
+Only approved members who have that option switched on in their Account Settings receive it. It goes to their portal Messages, and by email if email is set up. If email is not set up, the green confirmation says so: the announcement reached portal inboxes, but no email was sent. **Recently sent** shows how many people received each one.
 
 ## 17. Contact inbox
 
 1. Left menu → **Inbox**.
-2. This lists everything sent through the public **Contact Us** form and board member applications. A submission is saved here even if the email notice to the office failed.
+2. This lists everything sent through the public **Contact Us** form. A submission is saved here even if the email notice to the office failed. Board member applications are no longer sent here: they are filled in inside the Member Portal and appear under **Applications** (section 10). Any that came in from the website before that change are still listed here, marked **Board Application**.
 3. Reply to the person by email in the usual way. The portal does not send the reply for you.
 4. Click **Mark handled** when it is dealt with. **Reopen** undoes that.
 
@@ -440,6 +461,8 @@ Everything else in this guide can be done by any staff member with the Admin rol
 - **Activity timeline**: everything that has happened on this account, newest first.
 
 The left menu also has **AI Agent**, an assistant with charts and a task list. Its chat only answers once the owner has set up its key. It is not needed for any job in this guide.
+
+The assistant is read-only unless the owner switches that off. It can look things up, summarise a member's status, make a plan and draft a message for you to send. It cannot approve or reject accounts or CEUs, issue a credential, decide a verification, send a message or create an invoice. If you ask it to, it will tell you to do it on the matching admin screen, and nothing is changed. The owner can allow those actions with a setting called `ASSISTANT_STAFF_WRITES_ENABLED`; until then, do every job in this guide from its own screen.
 
 ---
 

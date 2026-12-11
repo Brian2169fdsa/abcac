@@ -10,6 +10,7 @@ vi.mock("@/lib/supabase/server", () => ({
 
 import { executeApprovedRun, dispatch, rejectRun, RUN_NOT_RECORDED } from "@/lib/automation/dispatch";
 import { crossCheckArgs } from "@/lib/automation/registry";
+import { sweepDunning } from "@/lib/automation/sweep";
 
 // ---------------------------------------------------------------------------
 // H3 — pure arg cross-check
@@ -209,6 +210,63 @@ describe("dispatch fails closed when the run cannot be recorded", () => {
     expect(out.runId).toBe("run-9");
     expect(active.callsFor("messages", "insert")).toHaveLength(1);
     expect(active.callsFor("admin_audit_log", "insert")).toHaveLength(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// dispatch — a unique violation on the run insert is a duplicate, not a failure
+// (migration 064: one run per workflow + entity)
+// ---------------------------------------------------------------------------
+describe("dispatch reports a duplicate when the run already exists", () => {
+  const OLD = new Date(Date.now() - 30 * 86_400_000).toISOString();
+  const UNIQUE = { data: null, error: { code: "23505", message: "duplicate key value violates unique constraint" } };
+  const INVOICE = { id: "inv-1", member_id: "m1", status: "unpaid", invoice_number: "INV-1", amount_cents: 15000, created_at: OLD };
+
+  // `viaSweep`: the sweep's first invoices read is a page (array); every later
+  // read is the dunning rule's single-row lookup.
+  function client(runInsert: QueryResult, viaSweep = false) {
+    let invoiceReads = 0;
+    return makeClient({ id: "admin" }, (table, op) => {
+      if (table === "automation_global") return { data: { paused: false } };
+      if (table === "automation_config") return { data: { enabled: true, auto_threshold: 0.9, propose_threshold: 0.6 } };
+      if (table === "invoices") return { data: viaSweep && invoiceReads++ === 0 ? [INVOICE] : INVOICE };
+      if (table === "automation_runs" && op === "insert") return runInsert;
+      return { data: null };
+    });
+  }
+
+  it("returns `duplicate` (not `failed`) and performs no write on the auto path", async () => {
+    active = client(UNIQUE);
+    const out = await dispatch({ workflow: "dunning", entityType: "invoice", entityId: "inv-1", memberId: "m1" });
+    expect(out).toEqual({ status: "duplicate" });
+    expect(active.callsFor("messages", "insert")).toHaveLength(0);
+    expect(active.callsFor("admin_audit_log", "insert")).toHaveLength(0);
+    expect(active.callsFor("automation_runs", "update")).toHaveLength(0);
+  });
+
+  it("returns `duplicate` on the escalate path too (no evaluator → escalation run)", async () => {
+    active = client(UNIQUE);
+    const out = await dispatch({ workflow: "no_such_workflow", entityType: "thing", entityId: "t1" });
+    expect(out).toEqual({ status: "duplicate" });
+  });
+
+  it("still fails closed on any other insert error", async () => {
+    active = client({ data: null, error: { code: "42501", message: "permission denied" } });
+    const out = await dispatch({ workflow: "dunning", entityType: "invoice", entityId: "inv-1", memberId: "m1" });
+    expect(out).toMatchObject({ status: "failed", error: RUN_NOT_RECORDED });
+  });
+
+  it("the sweep does not count a duplicate as dispatched, and does not throw", async () => {
+    active = client(UNIQUE, true);
+    await expect(sweepDunning(active.client)).resolves.toEqual({ scanned: 1, dispatched: 0 });
+    expect(active.callsFor("automation_runs", "insert")).toHaveLength(1);
+    expect(active.callsFor("messages", "insert")).toHaveLength(0);
+  });
+
+  it("the sweep still counts a run that was recorded", async () => {
+    active = client({ data: { id: "run-9" } }, true);
+    await expect(sweepDunning(active.client)).resolves.toEqual({ scanned: 1, dispatched: 1 });
+    expect(active.callsFor("messages", "insert")).toHaveLength(1);
   });
 });
 

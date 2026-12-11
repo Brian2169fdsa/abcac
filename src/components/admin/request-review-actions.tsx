@@ -2,7 +2,6 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
 import { decideVerification, reopenVerification } from "@/app/(admin)/admin/requests/decide-verification";
 import { decideRequest } from "@/app/(admin)/admin/requests/decide-request";
@@ -19,9 +18,12 @@ import { decideRequest } from "@/app/(admin)/admin/requests/decide-request";
 //  • name_change_requests + reciprocity_requests → admin-gated decideRequest
 //    server action (emails the member; for approved OUT-of-Arizona reciprocity
 //    transfers it also notifies the destination board email on the request).
-//  • any other table → generic client-side Complete/Reject fallback.
+//  • any other table → nothing is rendered. Every decision goes through a
+//    server action; there is no browser-side write path.
 //
-// Props are backward-compatible: existing callers pass only { table, id, status }.
+// When a decision was saved but an outcome email did not go out (email not
+// configured, provider error), the action returns `emailWarning` and staff are
+// told so they can follow up another way.
 const SERVER_DECISION = new Set(["name_change_requests", "reciprocity_requests"]);
 
 /** Staff-readable text for the error codes the decision actions return. */
@@ -61,6 +63,7 @@ export function RequestReviewActions({ table, id, status }: { table: string; id:
       try {
         const res = await decideRequest(table, id, decision, note);
         if (!res.ok) { fail(res.error); return; }
+        if (res.emailWarning) alert(res.emailWarning);
         router.refresh();
       } finally {
         setBusy(false);
@@ -87,6 +90,7 @@ export function RequestReviewActions({ table, id, status }: { table: string; id:
         if (res.noteSaved === false) {
           alert("The decision was saved, but the note could not be stored: database migration 059 (verification staff note) has not been applied yet.");
         }
+        if (res.emailWarning) alert(res.emailWarning);
         setAskReason(false);
         setReason("");
         router.refresh();
@@ -137,39 +141,6 @@ export function RequestReviewActions({ table, id, status }: { table: string; id:
     return <Button size="sm" variant="ghost" onClick={reopen} disabled={busy}>Reopen</Button>;
   }
 
-  // ─── All other request tables: generic Complete/Reject ───
-  async function set(next: string) {
-    setBusy(true);
-    try {
-      const supabase = createSupabaseBrowserClient();
-      const patch: Record<string, unknown> = { status: next };
-      // All non-verification request tables track the review time via reviewed_at.
-      patch.reviewed_at = next === "pending" ? null : new Date().toISOString();
-      const { error } = await supabase.from(table).update(patch).eq("id", id);
-      if (error) { alert("Update failed: " + error.message); return; }
-      try {
-        const { data: { user } } = await supabase.auth.getUser();
-        await supabase.from("admin_audit_log").insert({
-          admin_id: user?.id,
-          action: `${table}_${next}`,
-          target_table: table,
-          target_id: id,
-          details: null,
-        });
-      } catch { /* best-effort */ }
-      router.refresh();
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  if (status === "pending") {
-    return (
-      <div className="flex gap-2">
-        <Button size="sm" onClick={() => set("completed")} disabled={busy}>Complete</Button>
-        <Button size="sm" variant="outline" onClick={() => set("rejected")} disabled={busy}>Reject</Button>
-      </div>
-    );
-  }
-  return <Button size="sm" variant="ghost" onClick={() => set("pending")} disabled={busy}>Reopen</Button>;
+  // No other request table has a decision flow.
+  return null;
 }

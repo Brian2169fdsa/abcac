@@ -59,7 +59,12 @@ export function AnnouncementForm() {
         return;
       }
       f.reset();
+      // The route reports `emailConfigured: false` when no email provider is set
+      // up: the portal messages were delivered, but no email was attempted.
       const emailedNote =
+        (data.emailConfigured === false
+          ? " It reached their portal inboxes, but no email was sent because email is not configured."
+          : "") +
         (typeof data.emailed === "number" && data.emailed > 0 ? ` ${data.emailed} emailed.` : "") +
         (typeof data.emailFailed === "number" && data.emailFailed > 0 ? ` ${data.emailFailed} email${data.emailFailed === 1 ? "" : "s"} failed to send.` : "");
       setMsg(
