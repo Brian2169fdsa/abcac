@@ -110,7 +110,7 @@ export function ProfileForm({
         </div>
       )}
 
-      <form onSubmit={saveInfo} className="rounded-xl border border-line bg-surface p-6">
+      <form method="post" onSubmit={saveInfo} className="rounded-xl border border-line bg-surface p-6">
         <h3 className="mb-4">Personal Information</h3>
         {namesLocked && (
           <p className="mb-4 rounded-lg border border-line bg-bg px-4 py-3 text-sm text-muted">
@@ -140,7 +140,7 @@ export function ProfileForm({
         <p className="text-sm text-muted">Email and reminder preferences are managed in <a href="/account/settings" className="font-semibold text-brand">Account Settings</a>.</p>
       </div>
 
-      <form onSubmit={savePw} className="rounded-xl border border-line bg-surface p-6">
+      <form method="post" onSubmit={savePw} className="rounded-xl border border-line bg-surface p-6">
         <h3 className="mb-4">Change Password</h3>
         <div className="grid gap-4 sm:grid-cols-2">
           <label className="block"><span className="mb-1.5 block text-sm font-semibold">New password</span><input name="pw" type="password" className={field} autoComplete="new-password" /></label>

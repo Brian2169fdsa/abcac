@@ -124,7 +124,7 @@ export default function CertificationSyncPage() {
 
       <section className="bg-bg">
         <div className="mx-auto grid w-full max-w-[90rem] gap-10 px-5 py-14 sm:px-8 sm:py-16 lg:grid-cols-[0.9fr_1.1fr] lg:px-12 lg:py-24">
-          <div>
+          <div className="min-w-0">
             <p className="text-sm font-semibold uppercase tracking-[0.14em] text-brand">What this service does</p>
             <h2 className="mt-3 text-3xl sm:text-4xl">Move staggered dates into one cycle</h2>
             <p className="mt-4 text-lg leading-relaxed text-muted">
@@ -135,7 +135,7 @@ export default function CertificationSyncPage() {
               <p className="mt-2 text-sm leading-relaxed text-muted">It does not waive CEUs, ethics training, renewal forms, credential-specific standards, or approval requirements.</p>
             </div>
           </div>
-          <div id="calculator" className="scroll-mt-28">
+          <div id="calculator" className="min-w-0 scroll-mt-28">
             <CertificationSyncCalculator />
           </div>
         </div>

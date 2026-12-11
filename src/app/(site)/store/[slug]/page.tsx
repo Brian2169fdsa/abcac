@@ -13,7 +13,9 @@ export function generateStaticParams() {
 export function generateMetadata({ params }: { params: { slug: string } }): Metadata {
   const product = getProductBySlug(params.slug);
   if (!product) return { title: "Fee not found" };
-  return { title: product.name, description: product.short };
+  // "Fee: …" keeps this distinct from the service page of the same name
+  // (e.g. /certification-sync vs /store/certification-sync).
+  return { title: `Fee: ${product.name}`, description: product.short };
 }
 
 export default function ProductPage({

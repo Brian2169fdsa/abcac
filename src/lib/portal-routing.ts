@@ -1,4 +1,5 @@
 import { formatPrice, getProductBySlug } from "@/lib/catalog";
+import { TESTING_PRODUCT_BY_MODE, type TestingMode } from "@/lib/testing-requests";
 
 const DEFAULT_PORTAL_PATH = "/account";
 
@@ -31,7 +32,11 @@ export function getProductPortalDestination(slug: string) {
     return "/account/requests";
   }
   if (slug.startsWith("testing-for-licensure")) {
-    return "/account/testing";
+    // Each testing-fee product is one exam mode (TESTING_PRODUCT_BY_MODE), so
+    // the pre-registration form opens on that mode, as the public testing page
+    // does. An unrecognised testing slug gets the form's own default.
+    const mode = (Object.keys(TESTING_PRODUCT_BY_MODE) as TestingMode[]).find((key) => TESTING_PRODUCT_BY_MODE[key] === slug);
+    return mode ? `/account/testing?mode=${mode}` : "/account/testing";
   }
   if (slug.startsWith("ceu-workshop-endorsement")) {
     return "/account/forms?workflow=ceu%3Aworkshop";
@@ -70,30 +75,44 @@ function priceLabel(prefix: string, slug: string): string {
   return product ? `${prefix} — ${formatPrice(product)}` : prefix;
 }
 
-export function paymentOptionsForApplication(appType: string, applicationId: string, certType?: string | null): PortalPaymentOption[] {
-  const paymentHref = (slug: string) =>
-    `/account/payments?product=${encodeURIComponent(slug)}&application=${encodeURIComponent(applicationId)}`;
+/**
+ * The fee choices for an application, by type and credential: the one mapping
+ * both the "pay" links on Application Status and checkout's allow-list read.
+ */
+function feeChoicesForApplication(appType: string, certType?: string | null): { prefix: string; slug: string }[] {
   if (appType === "initial" && certType === "PRA") {
     // PR-A has its own single flat application fee, not the IC&RC exam-mode
     // tiers the other initial credentials share (see PRA-Application-Manual-2.docx).
-    return [{ label: priceLabel("Application fee", "peer-recovery-associate-application-fee"), href: paymentHref("peer-recovery-associate-application-fee") }];
+    return [{ prefix: "Application fee", slug: "peer-recovery-associate-application-fee" }];
   }
   if (appType === "initial") {
     return [
-      { label: priceLabel("Application + in-person exam", "initial-certification-full-application-exam-fee"), href: paymentHref("initial-certification-full-application-exam-fee") },
-      { label: priceLabel("Application + remote exam", "initial-certification-full-application-exam-fee-remote-proctored-exam"), href: paymentHref("initial-certification-full-application-exam-fee-remote-proctored-exam") },
-      { label: priceLabel("Certification only", "certification-certification-only-fee-already-passed-icrc-exam"), href: paymentHref("certification-certification-only-fee-already-passed-icrc-exam") },
+      { prefix: "Application + in-person exam", slug: "initial-certification-full-application-exam-fee" },
+      { prefix: "Application + remote exam", slug: "initial-certification-full-application-exam-fee-remote-proctored-exam" },
+      { prefix: "Certification only", slug: "certification-certification-only-fee-already-passed-icrc-exam" },
     ];
   }
   if (appType === "renewal") {
-    return [{ label: priceLabel("Two-year credential renewal", "certification-renewal-2-year-credential-renewal-fee"), href: paymentHref("certification-renewal-2-year-credential-renewal-fee") }];
+    return [{ prefix: "Two-year credential renewal", slug: "certification-renewal-2-year-credential-renewal-fee" }];
   }
   if (appType === "ceu_workshop") {
     return [
-      { label: priceLabel("Up to 8 contact hours", "ceu-workshop-endorsement-up-to-8-contact-hours"), href: paymentHref("ceu-workshop-endorsement-up-to-8-contact-hours") },
-      { label: priceLabel("9–15 contact hours", "ceu-workshop-endorsement-9-15-contact-hours"), href: paymentHref("ceu-workshop-endorsement-9-15-contact-hours") },
-      { label: priceLabel("More than 15 contact hours", "ceu-workshop-endorsement-more-than-15-contact-hours"), href: paymentHref("ceu-workshop-endorsement-more-than-15-contact-hours") },
+      { prefix: "Up to 8 contact hours", slug: "ceu-workshop-endorsement-up-to-8-contact-hours" },
+      { prefix: "9–15 contact hours", slug: "ceu-workshop-endorsement-9-15-contact-hours" },
+      { prefix: "More than 15 contact hours", slug: "ceu-workshop-endorsement-more-than-15-contact-hours" },
     ];
   }
   return [];
+}
+
+/** Catalog slugs of the fees an application of this type + credential may pay. */
+export function feeSlugsForApplication(appType: string, certType?: string | null): string[] {
+  return feeChoicesForApplication(appType, certType).map((choice) => choice.slug);
+}
+
+export function paymentOptionsForApplication(appType: string, applicationId: string, certType?: string | null): PortalPaymentOption[] {
+  return feeChoicesForApplication(appType, certType).map(({ prefix, slug }) => ({
+    label: priceLabel(prefix, slug),
+    href: `/account/payments?product=${encodeURIComponent(slug)}&application=${encodeURIComponent(applicationId)}`,
+  }));
 }

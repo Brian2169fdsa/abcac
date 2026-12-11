@@ -5,8 +5,7 @@ export interface NavItem {
   href: string;
 }
 
-// Secondary CTA at the right of the header. Points to /contact until a booking
-// URL is provided (logged in DECISIONS.md).
+// Secondary CTA at the right of the header (shown at 2xl) and in the mobile drawer.
 export const HEADER_CTA = { label: "Get Certified", href: "/initial-certification" };
 export const HOME_LINK: NavItem = { label: "Home", href: "/" };
 

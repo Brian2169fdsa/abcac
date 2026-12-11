@@ -65,7 +65,7 @@ export function ArticleContent({ content }: ArticleContentProps) {
           ),
           hr: () => <hr className="border-ink/10" />,
           table: ({ children }) => (
-            <div className="overflow-x-auto rounded-2xl border border-ink/10 shadow-sm">
+            <div className="overflow-x-auto rounded-2xl border border-ink/10 shadow-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand" tabIndex={0} role="region" aria-label="Table (scroll sideways to see all columns)">
               <table className="w-full min-w-[42rem] border-collapse text-left text-sm">{children}</table>
             </div>
           ),

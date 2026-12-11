@@ -21,7 +21,7 @@ export function ArticleBody({ markdown }: { markdown: string }) {
           ),
           hr: () => <hr className="my-10 border-line" />,
           table: (p) => (
-            <div className="mt-6 overflow-x-auto rounded-xl border border-line bg-surface">
+            <div className="mt-6 overflow-x-auto rounded-xl border border-line bg-surface focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand" tabIndex={0} role="region" aria-label="Table (scroll sideways to see all columns)">
               <table className="w-full text-sm" {...p} />
             </div>
           ),

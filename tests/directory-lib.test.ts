@@ -4,6 +4,7 @@ import {
   normalizeCertNumber,
   escapeLike,
   lookupCredentials,
+  lookupCredentialsResult,
   certLookupPattern,
   cleanNameQuery,
   isSearchableName,
@@ -104,6 +105,31 @@ describe("lookupCredentials", () => {
   it("returns [] when the view has no row (opted-out/withdrawn/unknown)", async () => {
     const c = makeClient(null, () => ({ data: null }));
     expect(await lookupCredentials(c.client, "AZ-XXX-00000")).toEqual([]);
+  });
+});
+
+describe("a register that cannot be read is not the same as no match", () => {
+  const failing = () => ({ data: null, error: { message: "fetch failed" }, status: 0 });
+  it("lookupCredentialsResult flags an outage, and a real no-match is not flagged", async () => {
+    const down = makeClient(null, failing).client as never;
+    expect(await lookupCredentialsResult(down, "AZ-CADAC-50403")).toEqual({ rows: [], unavailable: true });
+    const up = makeClient(null, () => ({ data: [], error: null })).client as never;
+    expect(await lookupCredentialsResult(up, "AZ-CADAC-50403")).toEqual({ rows: [] });
+    // The array form keeps its old contract.
+    expect(await lookupCredentials(down, "AZ-CADAC-50403")).toEqual([]);
+  });
+  it("searchDirectory flags an outage", async () => {
+    const down = makeClient(null, failing).client as never;
+    expect(await searchDirectory(down, { name: "Tran" })).toEqual({ rows: [], total: 0, unavailable: true });
+  });
+  it("a page past the end (416) is an empty page, not an outage", async () => {
+    const past = makeClient(null, () => ({ data: null, error: { code: "PGRST103", message: "Requested range not satisfiable" } })).client as never;
+    expect(await searchDirectory(past, { offset: 99999 })).toEqual({ rows: [], total: 0 });
+  });
+  it("a thrown client error is reported as an outage, never thrown at the page", async () => {
+    const throwing = { from: () => { throw new Error("boom"); } } as never;
+    expect(await lookupCredentialsResult(throwing, "AZ-1")).toEqual({ rows: [], unavailable: true });
+    expect(await searchDirectory(throwing, {})).toEqual({ rows: [], total: 0, unavailable: true });
   });
 });
 

@@ -52,9 +52,9 @@ export function CertificationSyncCalculator() {
 
       <div className="mt-7 space-y-3">
         {months.map((value, index) => (
-          <div key={index} className="flex items-center gap-3 rounded-xl border border-line bg-bg p-3">
+          <div key={index} className="flex items-center gap-2 rounded-xl border border-line bg-bg p-3 sm:gap-3">
             <span className="w-24 shrink-0 text-sm font-semibold text-ink sm:w-32">Credential {index + 1}</span>
-            <div className="flex flex-1 items-center rounded-lg border border-line bg-surface p-1">
+            <div className="flex min-w-0 flex-1 items-center rounded-lg border border-line bg-surface p-1">
               <button
                 type="button"
                 onClick={() => updateAt(index, value - 1)}
@@ -70,7 +70,7 @@ export function CertificationSyncCalculator() {
                 value={value}
                 onChange={(event) => updateAt(index, Number(event.target.value))}
                 aria-label={`Months to move forward for credential ${index + 1}`}
-                className="h-9 min-w-0 flex-1 bg-transparent px-2 text-center text-lg font-bold text-ink outline-none"
+                className="h-9 w-0 min-w-0 flex-1 bg-transparent px-1 text-center text-lg font-bold text-ink outline-none"
               />
               <button
                 type="button"
@@ -81,7 +81,7 @@ export function CertificationSyncCalculator() {
                 <Plus className="h-4 w-4" aria-hidden />
               </button>
             </div>
-            <span className="w-16 shrink-0 text-right text-sm font-semibold text-muted sm:w-20">${value * UNIT_PRICE}</span>
+            <span className="w-12 shrink-0 text-right text-sm font-semibold text-muted sm:w-20">${value * UNIT_PRICE}</span>
             {months.length > MIN_CREDENTIALS && (
               <button
                 type="button"

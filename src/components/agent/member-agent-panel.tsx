@@ -111,9 +111,15 @@ export interface MemberAgentPanelProps {
   ceu: ComplianceResult;
   /** Real open admin-assigned tasks (member_tasks rows, status = open). */
   tasks: MemberTask[];
+  /**
+   * Set for a member with NO active certification (applicant, exam candidate,
+   * former holder). They have no CEU cycle to complete, so the CEU-cycle charts
+   * and prompt are replaced by this one next step. Omit / null for a holder.
+   */
+  nextStep?: { text: string; href: string; cta: string } | null;
 }
 
-export function MemberAgentPanel({ ceu, tasks }: MemberAgentPanelProps) {
+export function MemberAgentPanel({ ceu, tasks, nextStep = null }: MemberAgentPanelProps) {
   // Approved vs required, from real compliance numbers.
   const progressData = [
     { label: "Approved", value: ceu.totalApproved },
@@ -149,10 +155,40 @@ export function MemberAgentPanel({ ceu, tasks }: MemberAgentPanelProps) {
     <div className="space-y-8">
       {/* Intro line */}
       <p className="text-base text-muted">
-        Your certification at a glance — track CEU progress and stay on top of what's due next.
+        {nextStep
+          ? "Your certification at a glance — where you stand and what to do next."
+          : "Your certification at a glance — track CEU progress and stay on top of what's due next."}
       </p>
 
+      {/* No active certification: the next step, not CEU-cycle progress ── */}
+      {nextStep && (
+        <section aria-labelledby="next-step-heading">
+          <h3
+            id="next-step-heading"
+            className="mb-4 text-sm font-semibold uppercase tracking-wide text-muted"
+          >
+            Your Next Step
+          </h3>
+          <div className="rounded-xl border border-line bg-surface p-5 sm:p-6">
+            <InsightCallout>
+              {nextStep.text}{" "}
+              <Link href={nextStep.href} className="font-semibold text-brand hover:underline">
+                {nextStep.cta}
+              </Link>
+              .
+              {ceu.totalApproved > 0 && (
+                <>
+                  {" "}You have {hoursLabel(ceu.totalApproved)} of approved CEUs on file; a renewal
+                  target applies once you hold an active certification.
+                </>
+              )}
+            </InsightCallout>
+          </div>
+        </section>
+      )}
+
       {/* CEU Analytics ─────────────────────────────────────────────────── */}
+      {!nextStep && (
       <section aria-labelledby="ceu-analytics-heading">
         <h3
           id="ceu-analytics-heading"
@@ -215,6 +251,7 @@ export function MemberAgentPanel({ ceu, tasks }: MemberAgentPanelProps) {
           </InsightCallout>
         </div>
       </section>
+      )}
 
       {/* Open tasks assigned to the member ─────────────────────────────── */}
       <section aria-labelledby="open-tasks-heading">

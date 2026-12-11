@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { Loader2 } from "lucide-react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
@@ -115,8 +116,12 @@ export function NotificationSettings({
         <p className="mb-4 text-sm text-muted">
           Your login email is managed by ABCAC sign-in (Supabase Auth) and cannot be edited here — to change it,
           contact ABCAC staff or use the “Send a message” option on the Messages page. To update your legal name,
-          use the <strong>Name Change Request</strong> flow on the Profile page (changes require review and supporting
-          documentation — names are not free-edited here).
+          use the{" "}
+          <Link href="/account/requests#name-change" className="font-semibold text-brand hover:underline">
+            Name Change Request
+          </Link>{" "}
+          form on the Requests page (changes require review and supporting documentation — names are not free-edited
+          here).
         </p>
         <label className="block max-w-md">
           <span className="mb-1.5 block text-sm font-semibold">Email (login)</span>
@@ -133,8 +138,8 @@ export function NotificationSettings({
         </p>
         {TOGGLES.map((t) => (
           <div key={t.key} className={toggle}>
-            <span className="flex-1">
-              <span className="block text-sm font-semibold">
+            <label htmlFor={`pref-${t.key}`} className="flex-1 cursor-pointer">
+              <span id={`pref-${t.key}-label`} className="block text-sm font-semibold">
                 {t.label}
                 {t.badge && (
                   <span className="ml-2 rounded-full bg-brand/10 px-2 py-0.5 text-[11px] font-semibold text-brand">
@@ -142,11 +147,14 @@ export function NotificationSettings({
                   </span>
                 )}
               </span>
-              <span className="mt-0.5 block text-xs text-muted">{t.help}</span>
-            </span>
+              <span id={`pref-${t.key}-help`} className="mt-0.5 block text-xs text-muted">{t.help}</span>
+            </label>
             <input
+              id={`pref-${t.key}`}
               type="checkbox"
               name={t.key}
+              aria-labelledby={`pref-${t.key}-label`}
+              aria-describedby={`pref-${t.key}-help`}
               defaultChecked={prefs[t.key]}
               className="mt-1 h-4 w-4 flex-shrink-0"
             />

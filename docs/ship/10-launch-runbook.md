@@ -9,7 +9,7 @@ It follows and stays consistent with:
 
 - `docs/LAUNCH-CHECKLIST-2026-09.md` (the agreed plan: open the portal with online payment off, turn payments on later)
 - `docs/ship/06-verified-state-2026-12.md` (what was actually found in production on 2026-12-11)
-- the apply script `docs/ship/apply-046-065.sql` (the only SQL file in `docs/ship`; it replaces the earlier `apply-046-048`, `-060`, `-061` and `-064` scripts, which have been removed)
+- the apply script `docs/ship/apply-046-066.sql` (the only SQL file in `docs/ship`; it replaces the earlier `apply-046-048`, `-060`, `-061`, `-064` and `-065` scripts, which have been removed)
 
 Related guides: [08-staff-guide.md](08-staff-guide.md) for staff, [09-member-guide.md](09-member-guide.md) for members.
 
@@ -70,7 +70,7 @@ If your Supabase dashboard offers the newer "publishable / secret" keys instead,
 
 **Where to click**
 
-1. In the repository, open `docs/ship/apply-046-065.sql` and copy the **entire** file.
+1. In the repository, open `docs/ship/apply-046-066.sql` and copy the **entire** file.
 2. Supabase → **SQL Editor** → **New query**.
 3. Paste the whole file. Click **Run**. It should finish in a few seconds.
 
@@ -78,9 +78,9 @@ If your Supabase dashboard offers the newer "publishable / secret" keys instead,
 
 The table shown at the end is the VERIFY summary. Read the **result** column.
 
-- Every row must say **OK** or **info**. There are 27 OK rows (numbered 1 to 27) and 7 info rows (28 to 34).
+- Every row must say **OK** or **info**. There are 28 OK rows (numbered 1 to 28) and 7 info rows (29 to 35).
 - Rows marked **info** are just counts for your records (approved accounts, active credentials, accounts created but not yet emailed, roster rows still needing review, credential schedules). Write them down. You will use two of them in steps 10 and 11.
-- The last row (34, "Rules from the original database nobody has reviewed yet") should show 0. If it shows anything else, nothing is broken: send that row to the developer.
+- The last row (35, "Rules from the original database nobody has reviewed yet") should show 0. If it shows anything else, nothing is broken: send that row to the developer.
 - If any row says **PROBLEM**, stop and send the developer a screenshot of the table.
 
 **If it shows an error instead of a table**
@@ -244,7 +244,7 @@ Use two email addresses you control that are **not** already in the portal.
 
 1. Open your site address + `/signup`.
 2. Fill in the form, choose **Applying for initial certification**, tick the agreement box, click **Create Account**.
-3. Open the confirmation email and click the link in the same browser. On the page that opens, click **Continue**.
+3. Open the confirmation email and click the link. It opens on any device once the new email templates are installed; before that, use the same browser you signed up in. On the page that opens, click **Continue**.
 4. Sign in. On **Complete your registration**, click **Submit for Approval**.
 5. Leave it waiting. You approve it during the smoke test.
 
@@ -264,7 +264,7 @@ Run these in order. Use one browser for the test member and a different browser 
 | # | Who | Do this | You should see |
 |---|---|---|---|
 | 1 | Member | Go to `/login`, click **Forgot password?**, enter the test member's email, click **Send Reset Link**. | "If an account exists for that email, we've sent a password reset link." An email arrives within a few minutes, from your Resend address. |
-| 2 | Member | Click the link in the email, in the same browser. A short **Choose your password** page opens; click **Continue**. | After **Continue**: the **Set a new password** page with two password boxes. Not an "invalid or expired" message. (If there is no **Continue** page, the email template from step 7c has not been pasted yet.) |
+| 2 | Member | Click the link in the email (any device once the new email templates are installed; before that, the same browser). A short **Choose your password** page opens; click **Continue**. | After **Continue**: the **Set a new password** page with two password boxes. Not an "invalid or expired" message. (If there is no **Continue** page, the email template from step 7c has not been pasted yet.) |
 | 3 | Member | Enter a new password twice, click **Update Password**. | "Password updated." Then, because the account is not approved yet, the **Complete your registration** page showing "Your account is under review". |
 | 4 | Staff | Sign in, open `/admin`. Click **Account Approvals**. | The test member is listed. |
 | 5 | Staff | Click **Approve**. | The row disappears. The test member receives "Your ABCAC account is approved" by email. |

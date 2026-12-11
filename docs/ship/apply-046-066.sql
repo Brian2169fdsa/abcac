@@ -1,6 +1,6 @@
 -- ============================================================================
--- ABCAC — APPLY MIGRATIONS 046 THROUGH 065 TO THE LIVE DATABASE
--- (replaces the earlier apply-046-048 / -060 / -061 / -064 scripts, which are removed)
+-- ABCAC — APPLY MIGRATIONS 046 THROUGH 066 TO THE LIVE DATABASE
+-- (replaces the earlier apply-046-048 / -060 / -061 / -064 / -065 scripts, which are removed)
 --
 -- WHAT THIS DOES, IN PLAIN ENGLISH
 --   Brings the live database up to date with the portal code. It adds safety
@@ -68,18 +68,22 @@
 --        payment state: an out-of-Arizona transfer starts as "unpaid" with the
 --        $150 fee, anything else as "no fee". A member can no longer file an
 --        outbound transfer that looks fee-free to staff.
+--   066  Deleting a user account (Supabase → Authentication → Delete user) no
+--        longer fails with "Database error deleting user" when that member
+--        has a reviewed CEU record or reviewed document. A member still
+--        cannot delete a reviewed CEU record or document themselves.
 --
 -- HOW TO RUN
 --   Supabase → SQL Editor → New query → paste this ENTIRE file → Run. Once.
 --   It should finish in a few seconds (well under a minute).
 --   The result table shown at the end is the VERIFY summary: every row should
 --   say OK (rows marked "info" are just counts for your records; if the last
---   row, 34, is not 0, copy that row and send it on — nothing is broken).
+--   row, 35, is not 0, copy that row and send it on — nothing is broken).
 --
 -- SAFE TO RUN MORE THAN ONCE
 --   Every statement checks before it changes anything ("if not exists",
 --   "drop if exists then create", "create or replace"). It does not matter
---   which of 046–065 were already applied; running it again changes nothing.
+--   which of 046–066 were already applied; running it again changes nothing.
 --
 -- IF ANYTHING ERRORS
 --   STOP. Everything between BEGIN and COMMIT is one all-or-nothing unit, so an
@@ -90,7 +94,7 @@
 --   busy. Nothing was changed. Wait a minute and run the whole file again.
 --
 -- TECHNICAL NOTES (for whoever maintains this)
---   * Body = supabase/migrations/046 … 065 concatenated verbatim, in order.
+--   * Body = supabase/migrations/046 … 066 concatenated verbatim, in order.
 --     Added by this bundle only: BEGIN/COMMIT, SET LOCAL lock_timeout, the
 --     read-only PREFLIGHT block, banners, and the read-only VERIFY block.
 --   * One transaction is correct here: every statement is transaction-safe
@@ -104,7 +108,9 @@
 --     052 needs application_signer_requests (037); 048/052 need
 --     create_notification() (034); 061 redefines guard_verification_write that
 --     059 redefines (061 must come after 059); 065 redefines
---     guard_reciprocity_write that 063 redefines (065 must come after 063).
+--     guard_reciprocity_write that 063 redefines (065 must come after 063); 066
+--     redefines guard_ceu_delete / guard_document_delete that 053 creates
+--     (066 must come after 053).
 --     PREFLIGHT checks all pre-046
 --     prerequisites and stops with a readable list if any is missing.
 --   * Proven on a local PostgreSQL 16 before being handed over: first run,
@@ -129,7 +135,7 @@ BEGIN;
 SET LOCAL lock_timeout = '15s';
 
 -- ############################################################################
--- PREFLIGHT (read-only) — everything 046–065 relies on from migrations 001–045
+-- PREFLIGHT (read-only) — everything 046–066 relies on from migrations 001–045
 -- must already exist. If anything is missing this raises one clear error and
 -- the whole script is rolled back with nothing changed.
 -- ############################################################################
@@ -1544,6 +1550,88 @@ BEGIN
 END;
 $$;
 
+-- ############################################################################
+-- 066 — supabase/migrations/066_delete_guards_allow_cascade.sql
+-- ############################################################################
+-- ABCAC — let the clean-up that follows a deleted account through the
+-- CEU / document delete guards.
+--
+-- WHY
+--   053 added guard_ceu_delete and guard_document_delete: a member may delete
+--   their own CEU record or document only while it is still 'pending'. Both
+--   guards let an admin and the service role through, and refuse everyone
+--   else once the row has been reviewed.
+--
+--   "Everyone else" turned out to include the database's own clean-up.
+--   Deleting a user (Supabase dashboard "Delete user", or
+--   auth.admin.deleteUser) deletes the auth.users row; profiles follows by
+--   ON DELETE CASCADE, and ceu_records / documents follow profiles the same
+--   way. That cascade runs as supabase_auth_admin with no request JWT, so
+--   is_admin() is false and auth.role() is NULL, the guard raised
+--       This CEU record has already been reviewed and can no longer be deleted.
+--   and the whole user deletion failed with "Database error deleting user"
+--   for any member with a reviewed CEU record or reviewed document.
+--
+-- WHAT
+--   Both guards now also let the delete through when BOTH of these hold:
+--     1. pg_trigger_depth() > 1 — the DELETE was issued from inside another
+--        trigger (the foreign-key cascade), not by a statement a client sent.
+--        A DELETE a member sends through the API reaches this guard at
+--        depth 1, so the rule below can never apply to it.
+--     2. the profile that owns the row no longer exists. During the cascade
+--        the profiles row is already gone when its children are removed; at
+--        any other time the foreign key (member_id -> profiles.id) guarantees
+--        it is there.
+--   Either test alone would do today. Together they do not depend on which
+--   other tables happen to cascade or what other triggers exist: the only
+--   rows this lets go are rows whose owner has just been deleted, which the
+--   foreign key would not allow to remain anyway. A member cannot produce
+--   that state — profiles has no DELETE policy for members (only
+--   admin_all_profiles), and nothing a member can write to deletes from
+--   profiles, ceu_records or documents.
+--
+--   Everything else is the 053 body unchanged: same SECURITY DEFINER,
+--   search_path, admin / service_role bypass, messages, and the same
+--   triggers (tr_guard_ceu_delete, tr_guard_document_delete — not recreated
+--   here). A member's direct delete of a reviewed record is still refused; a
+--   member's delete of a pending record still works.
+--
+-- Safe to run more than once (CREATE OR REPLACE only; no data is changed).
+
+CREATE OR REPLACE FUNCTION public.guard_ceu_delete()
+RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+  IF public.is_admin() OR (SELECT auth.role()) = 'service_role' THEN
+    RETURN OLD;
+  END IF;
+  -- Clean-up after the owning profile / auth user was deleted (see header).
+  IF pg_trigger_depth() > 1
+     AND NOT EXISTS (SELECT 1 FROM public.profiles WHERE id = OLD.member_id) THEN
+    RETURN OLD;
+  END IF;
+  IF OLD.status <> 'pending' THEN
+    RAISE EXCEPTION 'This CEU record has already been reviewed and can no longer be deleted.';
+  END IF;
+  RETURN OLD;
+END; $$;
+
+CREATE OR REPLACE FUNCTION public.guard_document_delete()
+RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+  IF public.is_admin() OR (SELECT auth.role()) = 'service_role' THEN
+    RETURN OLD;
+  END IF;
+  -- Clean-up after the owning profile / auth user was deleted (see header).
+  IF pg_trigger_depth() > 1
+     AND NOT EXISTS (SELECT 1 FROM public.profiles WHERE id = OLD.member_id) THEN
+    RETURN OLD;
+  END IF;
+  IF OLD.status <> 'pending' THEN
+    RAISE EXCEPTION 'This document has already been reviewed and can no longer be deleted.';
+  END IF;
+  RETURN OLD;
+END; $$;
+
 COMMIT;
 
 -- ============================================================================
@@ -1799,6 +1887,16 @@ SELECT (def LIKE '%IF NEW.direction = ''out_of_az'' THEN%NEW.payment_status := '
         AND def NOT LIKE '%IF NEW.payment_status = ''paid'' THEN%') AS payment_pinned
 FROM (SELECT pg_get_functiondef('public.guard_reciprocity_write()'::regprocedure) AS def) f;
 
+-- V10j. Delete guards let account clean-up through (066).
+--   EXPECT 2 rows, both cascade_allowed = true and still_refuses_member = true
+--   (guard_ceu_delete, guard_document_delete).
+SELECT p.proname,
+       p.prosrc LIKE '%pg_trigger_depth() > 1%AND NOT EXISTS (SELECT 1 FROM public.profiles WHERE id = OLD.member_id)%' AS cascade_allowed,
+       p.prosrc LIKE '%can no longer be deleted%' AS still_refuses_member
+FROM pg_proc p JOIN pg_namespace ns ON ns.oid = p.pronamespace
+WHERE ns.nspname = 'public' AND p.proname IN ('guard_ceu_delete','guard_document_delete')
+ORDER BY 1;
+
 -- V11. Launch population (information only — there is no "right" answer; note
 --      the numbers): approved accounts with an active credential.
 SELECT
@@ -1832,7 +1930,7 @@ WHERE contype = 'c' AND connamespace = 'public'::regnamespace
 ORDER BY 1, 2;
 
 -- V12. SUMMARY — this is the table you see after pressing Run.
---      EXPECT: 27 rows with result = OK, then 7 rows with result = info.
+--      EXPECT: 28 rows with result = OK, then 7 rows with result = info.
 --      Any row that says PROBLEM: stop and send that row (and the matching
 --      V-query's output above) on. Do not try to fix it by hand.
 WITH checks(n, what, expected, actual) AS (
@@ -2009,25 +2107,31 @@ WITH checks(n, what, expected, actual) AS (
                            FROM pg_proc p
                            WHERE p.oid = to_regprocedure('public.guard_reciprocity_write()')), false)::text)
   UNION ALL
-  SELECT 28, 'Launch population: approved accounts', NULL,
+  SELECT 28, '066: CEU + document delete guards let the clean-up after a deleted account through, and still refuse a member', '2',
+         (SELECT count(*)::text FROM pg_proc p JOIN pg_namespace ns ON ns.oid = p.pronamespace
+          WHERE ns.nspname = 'public' AND p.proname IN ('guard_ceu_delete','guard_document_delete')
+            AND p.prosrc LIKE '%pg_trigger_depth() > 1%AND NOT EXISTS (SELECT 1 FROM public.profiles WHERE id = OLD.member_id)%'
+            AND p.prosrc LIKE '%can no longer be deleted%')
+  UNION ALL
+  SELECT 29, 'Launch population: approved accounts', NULL,
          (SELECT count(*)::text FROM public.profiles WHERE account_status = 'approved')
   UNION ALL
-  SELECT 29, 'Launch population: accounts not yet approved', NULL,
+  SELECT 30, 'Launch population: accounts not yet approved', NULL,
          (SELECT count(*)::text FROM public.profiles WHERE account_status <> 'approved')
   UNION ALL
-  SELECT 30, 'Launch population: active credentials', NULL,
+  SELECT 31, 'Launch population: active credentials', NULL,
          (SELECT count(*)::text FROM public.certifications WHERE status = 'active')
   UNION ALL
-  SELECT 31, 'Launch population: accounts created but not yet emailed', NULL,
+  SELECT 32, 'Launch population: accounts created but not yet emailed', NULL,
          (SELECT count(*)::text FROM public.legacy_members WHERE claimed_by IS NOT NULL AND invited_at IS NULL)
   UNION ALL
-  SELECT 32, 'Launch population: roster rows still needing review', NULL,
+  SELECT 33, 'Launch population: roster rows still needing review', NULL,
          (SELECT count(*)::text FROM public.legacy_members WHERE status = 'review')
   UNION ALL
-  SELECT 33, 'Launch population: credential schedules seeded', NULL,
+  SELECT 34, 'Launch population: credential schedules seeded', NULL,
          (SELECT count(*)::text FROM public.cert_schedules)
   UNION ALL
-  SELECT 34, 'Rules from the original database nobody has reviewed yet (0 is ideal; otherwise send this row on, see V13)', NULL,
+  SELECT 35, 'Rules from the original database nobody has reviewed yet (0 is ideal; otherwise send this row on, see V13)', NULL,
          (SELECT count(*)::text || COALESCE(': ' || string_agg(conname, ', ' ORDER BY conname), '')
           FROM pg_constraint
           WHERE contype = 'c' AND connamespace = 'public'::regnamespace

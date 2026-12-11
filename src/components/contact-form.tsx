@@ -3,8 +3,9 @@
 import { useState } from "react";
 import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { siteConfig } from "@/lib/site-config";
 
-type Status = "idle" | "sending" | "ok" | "error";
+type Status = "idle" | "sending" | "ok" | "invalid" | "error";
 
 const field = "h-11 w-full rounded-lg border border-line bg-bg px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";
 
@@ -20,8 +21,9 @@ export function ContactForm() {
       phone: (form.elements.namedItem("phone") as HTMLInputElement).value.trim(),
       message: (form.elements.namedItem("message") as HTMLTextAreaElement).value.trim(),
     };
+    // `required` lets a spaces-only value through; that is a form problem, not a send failure.
     if (!payload.name || !payload.email || !payload.message) {
-      setStatus("error");
+      setStatus("invalid");
       return;
     }
     setStatus("sending");
@@ -41,7 +43,7 @@ export function ContactForm() {
 
   if (status === "ok") {
     return (
-      <div className="rounded-xl border border-success/40 bg-success/5 p-6 text-success">
+      <div role="status" className="rounded-xl border border-success/40 bg-success/5 p-6 text-success">
         Thank you for contacting us. We will get back to you as soon as possible.
       </div>
     );
@@ -67,11 +69,25 @@ export function ContactForm() {
         <label htmlFor="message" className="mb-1.5 block text-sm font-semibold">Message</label>
         <textarea id="message" name="message" rows={5} className="w-full rounded-lg border border-line bg-bg p-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand" required />
       </div>
+      {status === "invalid" && (
+        <p role="alert" className="text-sm text-red-700">Please enter your name, email address, and a message.</p>
+      )}
       {status === "error" && (
-        <p className="text-sm text-red-600">Oops, there was an error sending your message. Please try again later.</p>
+        <p role="alert" className="text-sm text-red-700">
+          Sorry, your message could not be sent. Please try again in a few minutes, or reach us directly at{" "}
+          <a href={siteConfig.contact.emailHref} className="font-semibold underline">{siteConfig.contact.email}</a> or{" "}
+          <a href={siteConfig.contact.phoneHref} className="font-semibold underline">{siteConfig.contact.phone}</a>.
+        </p>
       )}
       <Button type="submit" disabled={status === "sending"} size="lg" className="w-full sm:w-auto">
-        {status === "sending" ? <Loader2 className="h-5 w-5 animate-spin" aria-hidden /> : "Send Message"}
+        {status === "sending" ? (
+          <>
+            <Loader2 className="h-5 w-5 animate-spin" aria-hidden />
+            <span className="sr-only">Sending…</span>
+          </>
+        ) : (
+          "Send Message"
+        )}
       </Button>
     </form>
   );

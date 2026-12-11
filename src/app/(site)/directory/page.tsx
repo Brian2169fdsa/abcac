@@ -130,8 +130,8 @@ export default async function DirectoryPage({
   const limited = !checkPublicLookup("directory", headers()).ok;
 
   const sb = createSupabaseServerClient();
-  const { rows, total } = limited
-    ? { rows: [] as PublicCredential[], total: 0 }
+  const { rows, total, unavailable } = limited
+    ? { rows: [] as PublicCredential[], total: 0, unavailable: undefined }
     : await searchDirectory(sb, {
         name: params.q,
         certType: params.type,
@@ -165,6 +165,18 @@ export default async function DirectoryPage({
               <p className="mx-auto mt-2 max-w-md text-muted">
                 You have loaded a lot of directory pages in a short time. Please wait a minute and
                 try again.
+              </p>
+            </div>
+          ) : unavailable ? (
+            <div className="rounded-xl border border-line bg-surface p-8 text-center" role="alert">
+              <p className="text-lg font-semibold text-ink">The directory is temporarily unavailable</p>
+              <p className="mx-auto mt-2 max-w-md text-muted">
+                We could not load the register just now. Please try again in a few minutes. To
+                confirm a counselor&apos;s standing in the meantime, use the{" "}
+                <Link href="/verify#official" className="font-semibold text-brand hover:underline">
+                  official verification request
+                </Link>
+                .
               </p>
             </div>
           ) : rows.length === 0 ? (

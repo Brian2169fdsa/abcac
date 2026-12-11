@@ -9,7 +9,10 @@
     "lint": "next lint",
     "seed:stripe": "tsx scripts/seed-stripe.ts",
     "import:cert-schedules": "tsx scripts/import-cert-schedules.ts",
-    "test": "vitest run"
+    "test": "vitest run",
+    "e2e": "playwright test",
+    "e2e:list": "playwright test --list",
+    "e2e:report": "playwright show-report e2e/fixtures/.output/report"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.102.0",

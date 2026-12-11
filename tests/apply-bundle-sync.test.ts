@@ -2,13 +2,13 @@ import { describe, it, expect } from "vitest";
 import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { join } from "node:path";
 
-// docs/ship/apply-046-065.sql is what the owner pastes into the SQL Editor. It
+// docs/ship/apply-046-066.sql is what the owner pastes into the SQL Editor. It
 // must carry every migration from 046 on, byte for byte and in order, inside
 // one transaction. These are file checks only: nothing is executed.
 
 const ROOT = join(__dirname, "..");
 const MIGRATIONS = join(ROOT, "supabase", "migrations");
-const BUNDLE = join(ROOT, "docs", "ship", "apply-046-065.sql");
+const BUNDLE = join(ROOT, "docs", "ship", "apply-046-066.sql");
 
 const bundle = readFileSync(BUNDLE, "utf8");
 const migrationFiles = readdirSync(MIGRATIONS)
@@ -17,8 +17,9 @@ const migrationFiles = readdirSync(MIGRATIONS)
 
 describe("apply bundle", () => {
   it("is named for the newest migration, and the previous bundle is gone", () => {
-    expect(migrationFiles.at(-1)?.slice(0, 3)).toBe("065");
+    expect(migrationFiles.at(-1)?.slice(0, 3)).toBe("066");
     expect(existsSync(join(ROOT, "docs", "ship", "apply-046-064.sql"))).toBe(false);
+    expect(existsSync(join(ROOT, "docs", "ship", "apply-046-065.sql"))).toBe(false);
   });
 
   it("embeds every migration from 046 on verbatim, in order, before COMMIT", () => {
@@ -35,13 +36,17 @@ describe("apply bundle", () => {
     }
   });
 
-  it("has a VERIFY query and a summary row for 065, with 27 OK rows expected", () => {
+  it("has a VERIFY query and a summary row for 065 and 066, with 28 OK rows expected", () => {
     const verify = bundle.slice(bundle.indexOf("\nCOMMIT;\n"));
     expect(verify).toContain("-- V10i. Reciprocity payment pin (065).");
     expect(verify).toMatch(/SELECT 27, '065: /);
-    expect(verify).toContain("EXPECT: 27 rows with result = OK, then 7 rows with result = info.");
-    expect(verify).toMatch(/SELECT 34, 'Rules from the original database/);
-    expect(verify).not.toMatch(/SELECT 35, /);
+    expect(verify).toContain("-- V10j. Delete guards let account clean-up through (066).");
+    expect(verify).toMatch(/SELECT 28, '066: /);
+    expect(verify).toContain("EXPECT: 28 rows with result = OK, then 7 rows with result = info.");
+    expect(verify).toMatch(/SELECT 35, 'Rules from the original database/);
+    expect(verify).not.toMatch(/SELECT 36, /);
+    // The header tells the owner which row is the last one.
+    expect(bundle).toContain("row, 35, is not 0");
   });
 });
 
@@ -70,5 +75,49 @@ describe("065 guard_reciprocity_write", () => {
     const list: { slug: string; price: number }[] = Array.isArray(products) ? products : products.products;
     const product = list.find((p) => p.slug === "icrc-reciprocity-transfer");
     expect(Math.round((product?.price ?? 0) * 100)).toBe(15000);
+  });
+});
+
+describe("066 delete guards", () => {
+  const sql053 = readFileSync(join(MIGRATIONS, "053_ceu_document_edit_delete_guard.sql"), "utf8");
+  const sql066 = readFileSync(join(MIGRATIONS, "066_delete_guards_allow_cascade.sql"), "utf8");
+  const fnBody = (sql: string, name: string) => {
+    const start = sql.indexOf(`CREATE OR REPLACE FUNCTION public.${name}()`);
+    expect(start, `${name} is not defined`).toBeGreaterThan(-1);
+    return sql.slice(start, sql.indexOf("END; $$;", start) + "END; $$;".length);
+  };
+  const CASCADE_RULE =
+    "  -- Clean-up after the owning profile / auth user was deleted (see header).\n" +
+    "  IF pg_trigger_depth() > 1\n" +
+    "     AND NOT EXISTS (SELECT 1 FROM public.profiles WHERE id = OLD.member_id) THEN\n" +
+    "    RETURN OLD;\n" +
+    "  END IF;\n";
+
+  for (const name of ["guard_ceu_delete", "guard_document_delete"]) {
+    it(`${name} is the 053 body plus the cascade rule and nothing else`, () => {
+      const now = fnBody(sql066, name);
+      expect(now).toContain(CASCADE_RULE);
+      expect(now.replace(CASCADE_RULE, "")).toBe(fnBody(sql053, name));
+    });
+
+    it(`${name} checks the cascade rule after the staff bypass and before refusing a reviewed row`, () => {
+      const now = fnBody(sql066, name);
+      const bypass = now.indexOf("IF public.is_admin() OR (SELECT auth.role()) = 'service_role' THEN");
+      const rule = now.indexOf("IF pg_trigger_depth() > 1");
+      const refuse = now.indexOf("IF OLD.status <> 'pending' THEN");
+      expect(bypass).toBeGreaterThan(-1);
+      expect(rule).toBeGreaterThan(bypass);
+      expect(refuse).toBeGreaterThan(rule);
+      expect(now).toContain("RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$");
+    });
+  }
+
+  it("only replaces the two delete guards (no trigger, policy or data change)", () => {
+    const code = sql066
+      .split("\n")
+      .filter((l) => !l.trimStart().startsWith("--"))
+      .join("\n");
+    expect(code.match(/CREATE OR REPLACE FUNCTION/g)).toHaveLength(2);
+    expect(code).not.toMatch(/\b(DROP|ALTER|CREATE TRIGGER|CREATE POLICY|GRANT|INSERT INTO|UPDATE public|DELETE FROM)\b/);
   });
 });

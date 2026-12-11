@@ -19,6 +19,8 @@ export default function robots(): MetadataRoute.Robots {
         "/auth/",
         "/logout",
         "/sign/",
+        // Internal design reference page, not site content.
+        "/styleguide",
       ],
     },
     sitemap: `${base}/sitemap.xml`,

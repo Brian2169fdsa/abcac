@@ -1,4 +1,4 @@
-# Migration dry run — 001 → 065 and `apply-046-065.sql` on a local PostgreSQL
+# Migration dry run — 001 → 066 and `apply-046-066.sql` on a local PostgreSQL
 
 Date: 2026-12-11. Nothing in this document touched the live Supabase project or
 any remote service. Everything ran against a throw-away PostgreSQL 16.15 server
@@ -10,7 +10,7 @@ between 15, 16 and 17).
 
 All 61 migration files (001–018, 021–063; there is no 019/020) apply in order
 with `ON_ERROR_STOP` and zero errors. The owner bundle
-`docs/ship/apply-046-065.sql` applies on top of 001–045, every VERIFY
+`docs/ship/apply-046-066.sql` applies on top of 001–045, every VERIFY
 expectation is met, a second run changes nothing (schema dump byte-identical),
 and the resulting schema is byte-identical to applying 046–063 one file at a
 time. 108 behaviour tests pass on both database shapes described below. The dry
@@ -19,7 +19,9 @@ carries: two that only show on a database that started life from the original
 static-portal schema (which the evidence says the live database did), and one
 in the reciprocity guard that shows everywhere. Migration 065 (a fourth
 reciprocity-guard fix, found in code review) was added afterwards and run
-separately: see "Follow-up run: 065" below.
+separately: see "Follow-up run: 065" below. Migration 066 (delete guards and
+account deletion, found by click-testing on the local Supabase stack) was
+added after that: see "Follow-up run: 066" at the end of that section.
 
 ## Database shape: why two starting points were tested
 
@@ -280,6 +282,9 @@ body and touches no constraint or policy, so the shape of the database does
 not change what it does; the three preflight columns it adds
 (`payment_status`, `fee_cents`, `stripe_session_id`) all come from 017.
 
+(The 065 steps above were run against the bundle while it was named
+`apply-046-065.sql`, with 27 OK rows in its summary.)
+
 | # | Result | Test (065 guard) |
 |---|---|---|
 | G1 | PASS | member out_of_az with payment_status none, fee 0 and a session id is stored as unpaid / 15000 / NULL, status pending |
@@ -293,6 +298,61 @@ not change what it does; the three preflight columns it adds
 | G9 | PASS | service_role INSERT keeps what it sends (out_of_az, paid, 12345, session id, completed) |
 | G10 | PASS | service_role UPDATE (the Stripe webhook path) marks the member-filed request paid |
 | G11 | PASS | staff (is_admin) INSERT keeps what it sends (out_of_az, none, 0) |
+
+### Follow-up run: 066 (delete guards and account deletion)
+
+Click-testing on the local Supabase stack (`11-local-test-stack.md`) found
+that deleting a user fails with "Database error deleting user" once the member
+has a reviewed CEU record or reviewed document: the delete guards from 053
+also refused the foreign-key clean-up that follows the deleted profile, which
+runs with no request JWT. Migration 066 replaces `guard_ceu_delete` and
+`guard_document_delete` with the 053 bodies plus one rule: let the delete
+through when `pg_trigger_depth() > 1` (the DELETE comes from inside another
+trigger, i.e. the cascade) **and** the owning `profiles` row no longer exists.
+The bundle was renamed `apply-046-066.sql`, carries 066 after 065, and gained
+V10j and summary row 28 (the info rows moved to 29–35).
+
+Unlike the runs above, this one used the local Supabase stack (real Auth
+v2.199, PostgREST v16.7, PostgreSQL 17.12, database built from 001 → 065 by the
+Supabase CLI), on 2026-12-11. Nothing remote was contacted.
+
+Why that condition, measured on that database:
+
+- A probe trigger (created and rolled back in one transaction) showed a
+  member's own `DELETE` on `ceu_records` reaching the guard at
+  `pg_trigger_depth() = 1` with the profile present, and the cascade from
+  `DELETE FROM auth.users` / `DELETE FROM public.profiles` reaching it at
+  depth 2 with the profile already gone.
+- The only `ON DELETE CASCADE` foreign keys into `ceu_records` and `documents`
+  are `member_id → profiles(id)`. (`ceu_records.cert_id → certifications` is
+  NO ACTION, and members have no write policy on `certifications` anyway.)
+- Members cannot delete a profile: the only policies on `profiles` are
+  `members_select_own_profile`, `members_update_own_profile` and
+  `admin_all_profiles` (058). No function in the database deletes from
+  `profiles`, `ceu_records` or `documents`.
+- The "profile is gone" half means the rule does not rely on the list above
+  staying true: while the profile exists the foreign key guarantees the test is
+  false, whatever trigger or cascade the DELETE arrived through.
+
+| Step | What | Result |
+|---|---|---|
+| 1 | before 066: throw-away user with reviewed CEU records and a reviewed document, then `auth.admin.deleteUser` | 500 "Database error deleting user"; user and rows still there |
+| 2 | `psql -v ON_ERROR_STOP=1 -f supabase/migrations/066_delete_guards_allow_cascade.sql` | exit 0; both functions still `SECURITY DEFINER`, `search_path=public`, owner unchanged |
+| 3 | member (own JWT, through PostgREST) deletes own approved CEU, rejected CEU, accepted document | each 400 with the 053 message; 0 rows deleted |
+| 4 | member deletes own pending CEU and pending document | 200, 1 row each (as before) |
+| 5 | member `DELETE` on own profile | 200, 0 rows (no policy); profile and records intact |
+| 6 | service role deletes an approved CEU; staff admin (own JWT) deletes a rejected document | 200, 1 row each (as before) |
+| 7 | `auth.admin.deleteUser` on that user, with approved + rejected CEU records and an accepted document still present | OK; user gone, 0 CEU records and 0 documents left |
+| 8 | `psql -v ON_ERROR_STOP=1 -f docs/ship/apply-046-066.sql` on the same database, twice | exit 0 both times; SUMMARY 28 OK, 7 info, 0 PROBLEM; V10j both rows `t` / `t`; function bodies identical before and after |
+
+Steps 3–6 gave the same answers before 066 (run in step 1's session), so the
+only behaviour that changed is step 7. `tests/apply-bundle-sync.test.ts` checks
+that all 21 migration files 046–066 appear in the bundle byte-for-byte and in
+order, and that 066 differs from the 053 bodies only by the added rule.
+
+Not repeated for 066: the from-scratch PostgreSQL 16 runs (A–H) and the
+pre-repo-shaped database. 066 only replaces two function bodies; it adds no
+column, constraint, policy or preflight requirement.
 
 ### Behaviour tests (108, all pass on both shapes)
 

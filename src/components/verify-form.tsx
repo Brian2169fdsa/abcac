@@ -58,7 +58,7 @@ export function VerifyForm() {
 
   if (status === "ok") {
     return (
-      <div className="rounded-xl border border-success/40 bg-success/5 p-6 text-success">
+      <div role="status" className="rounded-xl border border-success/40 bg-success/5 p-6 text-success">
         <p className="font-semibold">Request received.</p>
         <p className="mt-1 text-sm">
           Thank you. We have received your verification request and emailed a confirmation. Our team
@@ -121,10 +121,17 @@ export function VerifyForm() {
         />
       </div>
 
-      {status === "error" && <p className="text-sm text-red-600">{errMsg}</p>}
+      {status === "error" && <p role="alert" className="text-sm text-red-700">{errMsg}</p>}
 
       <Button type="submit" disabled={status === "sending"} size="lg" className="w-full sm:w-auto">
-        {status === "sending" ? <Loader2 className="h-5 w-5 animate-spin" aria-hidden /> : "Submit Request"}
+        {status === "sending" ? (
+          <>
+            <Loader2 className="h-5 w-5 animate-spin" aria-hidden />
+            <span className="sr-only">Sending…</span>
+          </>
+        ) : (
+          "Submit Request"
+        )}
       </Button>
     </form>
   );

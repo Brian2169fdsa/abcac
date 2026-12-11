@@ -25,7 +25,8 @@ import { FAQS, TESTIMONIALS } from "@/lib/faqs";
 import { getPostSummaries } from "@/lib/blog";
 
 export const metadata: Metadata = {
-  title: "ABCAC — Arizona Board for Certification of Addiction Counselors",
+  // `absolute` so the root "%s | ABCAC" template does not append a second "ABCAC".
+  title: { absolute: "ABCAC — Arizona Board for Certification of Addiction Counselors" },
   description:
     "Setting the Standard for Addiction Counselor Certification in Arizona. Apply for initial certification, renew credentials, register for IC&RC exams, and explore reciprocity.",
   openGraph: {
@@ -142,7 +143,7 @@ export default function HomePage() {
               <span className="inline-flex items-center gap-2 rounded-full bg-brand px-4 py-1.5 text-xs font-bold uppercase tracking-[0.1em] text-white shadow-md">
                 Now Accepting Applications
               </span>
-              <h3 className="mt-4 text-2xl sm:text-3xl">Peer Recovery Associate (PR-A)</h3>
+              <h2 className="mt-4 text-2xl sm:text-3xl">Peer Recovery Associate (PR-A)</h2>
               <p className="mt-3 max-w-2xl text-base leading-relaxed text-muted">
                 ABCAC is now offering the Peer Recovery Associate credential in partnership with IC&amp;RC. If you have
                 lived experience and are working in peer support, apply today.

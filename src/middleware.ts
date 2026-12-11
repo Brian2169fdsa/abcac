@@ -33,7 +33,15 @@ export async function middleware(request: NextRequest) {
   let response = NextResponse.next({ request: { headers: requestHeaders } });
 
   const isGatedArea = path.startsWith("/account") || path.startsWith("/admin");
-  if (!isGatedArea) return response;
+  // The sign-in gateway. A visitor who is ALREADY signed in has no use for
+  // "Create an account or sign in": send them on to where they were going.
+  // This is what a member hits right after signing in from the gateway — the
+  // browser's router cache still holds "that page redirects to /portal" from
+  // before the sign-in, so the post-login navigation lands back here.
+  // Only checked when a Supabase session cookie is present, so an anonymous
+  // visitor's gateway view costs no auth round-trip.
+  const isGateway = path === "/portal" && request.cookies.getAll().some((cookie) => cookie.name.startsWith("sb-") && cookie.name.includes("-auth-token"));
+  if (!isGatedArea && !isGateway) return response;
 
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL ?? "";
   const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? "";
@@ -65,6 +73,16 @@ export async function middleware(request: NextRequest) {
     response.cookies.getAll().forEach((cookie) => redirect.cookies.set(cookie));
     return redirect;
   };
+
+  if (isGateway) {
+    if (!user) return response;
+    const destination = new URL(safeInternalPath(request.nextUrl.searchParams.get("next")), request.nextUrl.origin);
+    // Never bounce back to the gateway itself.
+    if (destination.pathname === "/portal") destination.pathname = "/account";
+    const redirect = NextResponse.redirect(destination);
+    response.cookies.getAll().forEach((cookie) => redirect.cookies.set(cookie));
+    return redirect;
+  }
 
   if (!user && path.startsWith("/admin")) {
     return redirectTo("/login", { next: requestedPath });

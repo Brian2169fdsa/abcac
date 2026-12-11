@@ -7,6 +7,7 @@ import { RenewalCertStatus } from "@/components/account/renewals-cert-status";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { computeCompliance, type ComplianceResult } from "@/lib/ceu-compliance";
 import { credentialReadiness } from "./readiness";
+import { noActiveCredentialState } from "./lapsed";
 import {
   type CertSchedule,
   findScheduleFor,
@@ -99,12 +100,13 @@ export default async function RenewalsPage() {
   const supabase = createSupabaseServerClient();
   const __authUserId = await requireUserId();
 
-  const [{ data: certsData }, { data: ceuData }, { data: scheduleData }] = await Promise.all([
+  const [{ data: allCertsData }, { data: ceuData }, { data: scheduleData }, { data: profileData }, { data: certAppData }] = await Promise.all([
+    // Every credential, not just active ones: a former holder is shown the
+    // credential that lapsed instead of being treated as never certified.
     supabase
       .from("certifications")
       .select("*")
-      .eq("member_id", __authUserId)
-      .eq("status", "active"),
+      .eq("member_id", __authUserId),
     supabase.from("ceu_records").select("*").eq("member_id", __authUserId),
     // Reference rules — read-only to any authenticated member. Degrade gracefully
     // if the table/rows are absent (falls back to the 90-day / 40-CEU defaults).
@@ -113,9 +115,26 @@ export default async function RenewalsPage() {
       .select(
         "credential_type, renewal_cycle_months, ceu_total_required, ceu_ethics_required, ceu_cultural_required, grace_period_days, notes",
       ),
+    supabase.from("profiles").select("cert_status").eq("id", __authUserId).maybeSingle(),
+    // Same "latest initial / renewal application" the dashboard reads.
+    supabase
+      .from("applications")
+      .select("status, app_type, submitted_at")
+      .eq("member_id", __authUserId)
+      .in("app_type", ["initial", "renewal"])
+      .order("submitted_at", { ascending: false })
+      .limit(1),
   ]);
 
-  const certs: Cert[] = (certsData ?? []).sort((a, b) => {
+  const allCerts: Cert[] = (allCertsData as Cert[] | null) ?? [];
+  // Shown only when there is no active credential (see the empty state below).
+  const noActive = noActiveCredentialState({
+    certs: allCerts,
+    profileCertStatus: (profileData as { cert_status?: string | null } | null)?.cert_status,
+    certApplicationStatus: (certAppData as { status?: string | null }[] | null)?.[0]?.status,
+  });
+
+  const certs: Cert[] = allCerts.filter((c) => c.status === "active").sort((a, b) => {
     const aDate = a.expiration_date ? new Date(a.expiration_date).getTime() : Infinity;
     const bDate = b.expiration_date ? new Date(b.expiration_date).getTime() : Infinity;
     return aDate - bDate;
@@ -154,7 +173,9 @@ export default async function RenewalsPage() {
           {readiness.length === 0 ? (
             <div className="mt-4">
               <p className="text-sm text-muted">
-                You have no active credential, so this shows your approved CEU hours against the standard renewal requirement.
+                {noActive.standing === "lapsed"
+                  ? "Your credential has expired, so this shows your approved CEU hours against the standard renewal requirement."
+                  : "You have no active credential, so this shows your approved CEU hours against the standard renewal requirement."}
               </p>
               <ReadinessStats compliance={standardCompliance} />
             </div>
@@ -194,13 +215,45 @@ export default async function RenewalsPage() {
 
         {/* Active Certifications Table */}
         <div className="mt-6">
-          <h2 className="mb-3 font-display text-lg font-bold">Active certifications</h2>
-          {certs.length === 0 ? (
+          <h2 className="mb-3 font-display text-lg font-bold">
+            {certs.length === 0 && noActive.standing === "lapsed" ? "Expired certification" : "Active certifications"}
+          </h2>
+          {certs.length === 0 && noActive.standing === "lapsed" && noActive.nextStep ? (
+            <div className="rounded-xl border border-red-200 bg-red-50/40 p-6">
+              {noActive.lapsed.length > 0 && (
+                <ul className="mb-4 space-y-2">
+                  {noActive.lapsed.map((c) => (
+                    <li key={c.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-surface px-4 py-3">
+                      <div>
+                        <span className="font-semibold text-ink">{c.cert_type ?? "Credential"}</span>
+                        {c.cert_number ? <span className="ml-2 text-sm text-muted">#{c.cert_number}</span> : null}
+                        <div className="mt-0.5 text-xs text-muted">
+                          {c.expiration_date ? `Expired ${fmt(c.expiration_date)}` : "Expired — no expiration date on file"}
+                        </div>
+                      </div>
+                      <RenewalCertStatus tone="expired" label="Expired" />
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <p className="text-sm text-ink">{noActive.nextStep.text}</p>
+              <div className="mt-4">
+                <CtaButton href={noActive.nextStep.href} size="sm">
+                  {noActive.nextStep.kind === "renew" ? "Start a renewal to reinstate it" : noActive.nextStep.cta}
+                </CtaButton>
+              </div>
+              {noActive.nextStep.kind === "renew" && (
+                <p className="mt-3 text-xs text-muted">
+                  Renewal and reinstatement both start from the Certification tab: choose Recertification, then your credential.
+                </p>
+              )}
+            </div>
+          ) : certs.length === 0 ? (
             <div className="rounded-xl border border-line bg-surface p-8 text-center">
               <p className="text-muted">You have no active certifications at this time.</p>
               <p className="mt-2 text-sm text-muted">
                 Ready to get certified?{" "}
-                <Link href="/account/apply" className="font-semibold text-brand hover:underline">
+                <Link href="/account/certification" className="font-semibold text-brand hover:underline">
                   Start an application
                 </Link>
                 .
@@ -257,20 +310,9 @@ export default async function RenewalsPage() {
                           )}
                         </td>
                         <td className="px-4 py-3">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <CtaButton
-                              href="/account/certification"
-                              size="sm"
-                            >
-                              Start Renewal
-                            </CtaButton>
-                            <Link
-                              href="/account/certification"
-                              className="text-xs font-semibold text-brand hover:underline"
-                            >
-                              Submit recertification
-                            </Link>
-                          </div>
+                          <CtaButton href="/account/certification" size="sm">
+                            Start Renewal
+                          </CtaButton>
                         </td>
                       </tr>
                     );
@@ -314,18 +356,9 @@ export default async function RenewalsPage() {
                       </Field>
                     </dl>
                     <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-line pt-3">
-                      <CtaButton
-                        href="/account/certification"
-                        size="sm"
-                      >
+                      <CtaButton href="/account/certification" size="sm">
                         Start Renewal
                       </CtaButton>
-                      <Link
-                        href="/account/certification"
-                        className="text-xs font-semibold text-brand hover:underline"
-                      >
-                        Submit recertification
-                      </Link>
                     </div>
                   </li>
                 );

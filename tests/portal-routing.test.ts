@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   applicationTypeForProduct,
   authHref,
+  feeSlugsForApplication,
   getProductPortalDestination,
   paymentOptionsForApplication,
   portalGatewayHref,
@@ -9,6 +10,7 @@ import {
   productRequiresDedicatedWorkflow,
   safeInternalPath,
 } from "@/lib/portal-routing";
+import { TESTING_PRODUCT_BY_MODE, isTestingMode } from "@/lib/testing-requests";
 
 describe("portal routing", () => {
   it("preserves safe internal destinations and rejects redirect attacks", () => {
@@ -29,7 +31,10 @@ describe("portal routing", () => {
     expect(getProductPortalDestination("certification-renewal-2-year-credential-renewal-fee")).toBe("/account/certification");
     expect(getProductPortalDestination("certification-sync")).toBe("/account/certification-sync");
     expect(getProductPortalDestination("icrc-reciprocity-transfer")).toBe("/account/requests");
-    expect(getProductPortalDestination("testing-for-licensure-with-azbbhe-remote-proctored-exam")).toBe("/account/testing");
+    expect(getProductPortalDestination("testing-for-licensure-with-azbbhe-remote-proctored-exam")).toBe("/account/testing?mode=remote");
+    expect(getProductPortalDestination("testing-for-licensure-with-azbbhe")).toBe("/account/testing?mode=in_person");
+    // A testing slug that is not one of the two catalog products names no mode.
+    expect(getProductPortalDestination("testing-for-licensure-something-else")).toBe("/account/testing");
     expect(getProductPortalDestination("printed-certificate-copy")).toBe("/account/payments?product=printed-certificate-copy");
   });
 
@@ -59,5 +64,34 @@ describe("portal routing", () => {
         href: "/account/payments?product=certification-renewal-2-year-credential-renewal-fee&application=renew-1",
       },
     ]);
+  });
+
+  it("opens the testing form on the mode each testing-fee product stands for", () => {
+    for (const mode of ["in_person", "remote"] as const) {
+      const destination = getProductPortalDestination(TESTING_PRODUCT_BY_MODE[mode]);
+      expect(destination).toBe(`/account/testing?mode=${mode}`);
+      expect(isTestingMode(new URL(destination, "http://portal.invalid").searchParams.get("mode") ?? "")).toBe(true);
+    }
+  });
+
+  it("lists an application's fee slugs directly, matching the pay links", () => {
+    expect(feeSlugsForApplication("initial")).toEqual([
+      "initial-certification-full-application-exam-fee",
+      "initial-certification-full-application-exam-fee-remote-proctored-exam",
+      "certification-certification-only-fee-already-passed-icrc-exam",
+    ]);
+    expect(feeSlugsForApplication("initial", "PRA")).toEqual(["peer-recovery-associate-application-fee"]);
+    expect(feeSlugsForApplication("renewal")).toEqual(["certification-renewal-2-year-credential-renewal-fee"]);
+    expect(feeSlugsForApplication("ceu_workshop")).toHaveLength(3);
+    expect(feeSlugsForApplication("")).toEqual([]);
+    expect(feeSlugsForApplication("name_change")).toEqual([]);
+
+    // Same slugs, same order, as the `product` param of every pay link.
+    for (const [appType, certType] of [["initial", null], ["initial", "PRA"], ["initial", "CAC"], ["renewal", null], ["ceu_workshop", null], ["other", null]] as const) {
+      const fromLinks = paymentOptionsForApplication(appType, "app 1", certType).map((option) =>
+        new URL(option.href, "http://portal.invalid").searchParams.get("product"),
+      );
+      expect(feeSlugsForApplication(appType, certType)).toEqual(fromLinks);
+    }
   });
 });

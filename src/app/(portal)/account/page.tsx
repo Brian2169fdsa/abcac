@@ -22,6 +22,7 @@ import { isAdminRole } from "@/lib/auth/roles";
 import { agentWorkspaceEnabled, paymentsEnabled } from "@/lib/feature-flags";
 import { buildDecisionActionItems, type DecisionDocument } from "./staff-decisions";
 import { examsAwaitingPayment, summarizeUnpaidInvoices, type OpenInvoiceRow } from "./money-owed";
+import { insightNextStep, lapsedExpiration, memberStanding, nextRenewalCard } from "./dashboard-standing";
 
 export const metadata = { title: "My Account" };
 export const dynamic = "force-dynamic";
@@ -287,6 +288,16 @@ export default async function AccountPage() {
           }
         : { value: "—", sub: "No active certification" };
 
+  // The "Next Renewal" card and the insights block follow the member's
+  // standing, so a former holder is pointed at renewal (as the banner below
+  // does) and only a holder of an active credential is shown CEU-cycle progress.
+  const standing = memberStanding(certifications, profile?.cert_status);
+  const renewalCard = nextRenewalCard({
+    standing,
+    primaryDue,
+    lapsedOn: lapsedExpiration(certifications),
+  });
+
   // Banner message mirrors the static portal's contextual copy.
   const bannerMessage =
     activeCerts.length === 0
@@ -331,6 +342,14 @@ export default async function AccountPage() {
     unpaidInvoices,
     examsAwaitingPayment: examsToPay,
     onlinePaymentsOpen: paymentsEnabled,
+  });
+
+  // Insights block: CEU-cycle progress for a holder of an active credential;
+  // for everyone else the one next step this page already knows about.
+  const insightStep = insightNextStep({
+    standing,
+    certApplicationStatus: latestCertApp?.status,
+    testingRequests: testingRows,
   });
 
   const quickActions = [
@@ -444,20 +463,9 @@ export default async function AccountPage() {
           />
           <KpiCard
             label="Next Renewal"
-            value={
-              primaryDue
-                ? new Date(primaryDue.date).toLocaleDateString("en-US", { month: "short", year: "numeric" })
-                : "—"
-            }
-            sub={
-              primaryDue
-                ? primaryDue.days !== null && primaryDue.days > 0
-                  ? `${primaryDue.days} days remaining`
-                  : "Past due"
-                : activeCerts.length > 0
-                  ? "No expiration set"
-                  : "Apply for certification first"
-            }
+            value={renewalCard.value}
+            sub={renewalCard.sub}
+            href={renewalCard.href}
           />
           <KpiCard label="IC&RC Status" value={statusKpi.value} sub={statusKpi.sub} />
         </div>
@@ -471,7 +479,7 @@ export default async function AccountPage() {
       {agentWorkspaceEnabled && (
         <Section title="Your Certification Insights" compact>
           <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_320px]">
-            <MemberAgentPanel ceu={ceuCompliance} tasks={openMemberTasks} />
+            <MemberAgentPanel ceu={ceuCompliance} tasks={openMemberTasks} nextStep={insightStep} />
             <TaskRail
               tasks={openMemberTasks.map((t) => ({
                 id: t.id,

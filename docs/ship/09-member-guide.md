@@ -21,7 +21,7 @@ ABCAC has already created an account for most current and past certificate holde
 1. Go to the portal and click **Sign in**.
 2. Click **Forgot password?**
 3. Enter the email address ABCAC has on file for you and click **Send Reset Link**.
-4. Open the email and click the link. **Open it on the same device and browser** you used in step 3. If a page with a **Continue** button opens, click **Continue**.
+4. Open the email and click the link. You can open it on any device (for example, the email on your phone even if you started on a computer). If a page with a **Continue** button opens, click **Continue**. If the link says it is invalid, go back to step 2 and request a new one.
 5. On **Set a new password**, type a password of at least 8 characters twice and click **Update Password**.
 6. You land in your portal. Check that your certification shows under **Certificate & Wallet Card**.
 
@@ -41,7 +41,7 @@ If ABCAC sent you an invitation email instead, click the link in it, click **Con
 5. Choose a **Password** (at least 8 characters) and type it again under **Confirm**.
 6. Tick the box to agree to the Code of Ethics, Terms of Use and Privacy Policy.
 7. Click **Create Account**.
-8. You see **Check your email**. Open the confirmation email and click the link, on the same device and browser. If a page with a **Continue** button opens, click it.
+8. You see **Check your email**. Open the confirmation email and click the link; any device works. If a page with a **Continue** button opens, click it. If the link says it is invalid, contact ABCAC and we will send you a new one.
 9. Sign in. You are taken to **Complete your registration**.
 10. Check your details, list each ABCAC credential you hold with its certificate number (**Add another certification** for more), and click **Submit for Approval**.
 11. You see **Your account is under review**. ABCAC staff check your registration. You get an email when you are approved, and then the full portal opens.
@@ -60,10 +60,10 @@ If staff need something changed, you will see **Your account needs changes** wit
 
 1. On the login page click **Forgot password?**
 2. Enter your email and click **Send Reset Link**.
-3. Open the email and click the link on the same device and browser. If a page with a **Continue** button opens, click it.
+3. Open the email and click the link; any device works. If a page with a **Continue** button opens, click it.
 4. Type your new password twice and click **Update Password**.
 
-If you see "That reset link is no longer valid", request a new one and open it straight away, in the same browser.
+If you see "That reset link is no longer valid", request a new one and open it straight away. Links can be used once and expire after a short time.
 
 **If you are signed in and just want to change it**
 
@@ -290,7 +290,7 @@ Staff usually reply within a few business days. Announcements from ABCAC also ar
 
 **I never got the email.** Check spam. Make sure you used the address ABCAC has for you. Request it again and wait a few minutes.
 
-**The link says it is invalid or expired.** Request a new one and open it right away, on the same device and browser where you asked for it.
+**The link says it is invalid or expired.** Links work on any device, but only once and only for a short time. Request a new one and open it right away.
 
 **I can only see "Complete Your Profile".** Your account is waiting for ABCAC approval. Make sure you clicked **Submit for Approval**.
 

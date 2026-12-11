@@ -18,8 +18,10 @@ export const siteConfig = {
   },
   icrcLine:
     "ABCAC is an independent member board of the International Certification & Reciprocity Consortium (IC&RC).",
-  legal:
-    "© 2026 Arizona Board for Certification of Addiction Counselors (ABCAC). All rights reserved. Unauthorized use of content, logos, or materials is strictly prohibited.",
+  /** Footer copyright line. A getter, so the year is the current one whenever it is rendered. */
+  get legal(): string {
+    return `© ${new Date().getFullYear()} Arizona Board for Certification of Addiction Counselors (ABCAC). All rights reserved. Unauthorized use of content, logos, or materials is strictly prohibited.`;
+  },
 } as const;
 
 export type SiteConfig = typeof siteConfig;

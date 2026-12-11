@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { siteConfig } from "@/lib/site-config";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import {
-  lookupCredentials,
+  lookupCredentialsResult,
   searchDirectory,
   isCurrentlyValid,
   publicStatus,
@@ -58,18 +58,24 @@ export default async function VerifyPage({
   let creds: PublicCredential[] = [];
   let nameRows: PublicCredential[] = [];
   let nameTotal = 0;
+  // The register could not be read (network/database error). Never report that
+  // as "not found" — it would read as "this person is not certified".
+  let unavailable = false;
 
   if (mode === "cert") {
     const sb = createSupabaseServerClient();
-    creds = await lookupCredentials(sb, query.cert, query.type);
+    const result = await lookupCredentialsResult(sb, query.cert, query.type);
+    creds = result.rows;
+    unavailable = result.unavailable === true;
   } else if (mode === "name") {
     const sb = createSupabaseServerClient();
-    const { rows, total } = await searchDirectory(sb, {
+    const { rows, total, unavailable: failed } = await searchDirectory(sb, {
       name: query.name,
       limit: clampLimit(10),
     });
     nameRows = rows;
     nameTotal = total;
+    unavailable = failed === true;
   }
 
   return (
@@ -157,8 +163,25 @@ export default async function VerifyPage({
               </div>
             )}
 
-            {mode === "cert" && creds.length === 0 && <CertResult cred={null} certInput={query.cert} />}
-            {mode === "cert" && creds.length > 0 && (
+            {unavailable && (
+              <div className="rounded-xl border border-line bg-surface p-6 sm:p-7" role="alert">
+                <p className="text-lg font-semibold">The lookup is temporarily unavailable</p>
+                <p className="mt-2 text-sm text-muted">
+                  We could not check the register just now, so this is not a result either way. Please
+                  try again in a few minutes, or request an{" "}
+                  <a href="#official" className="font-medium text-brand hover:underline">
+                    official written verification
+                  </a>{" "}
+                  below. You can also reach us at{" "}
+                  <a href={c.emailHref} className="font-medium text-brand hover:underline">{c.email}</a>{" "}
+                  or{" "}
+                  <a href={c.phoneHref} className="font-medium text-brand hover:underline">{c.phone}</a>.
+                </p>
+              </div>
+            )}
+
+            {mode === "cert" && !unavailable && creds.length === 0 && <CertResult cred={null} certInput={query.cert} />}
+            {mode === "cert" && !unavailable && creds.length > 0 && (
               <div className="space-y-4">
                 {creds.length > 1 && (
                   <p className="text-sm text-muted">
@@ -173,7 +196,7 @@ export default async function VerifyPage({
               </div>
             )}
 
-            {mode === "name" && (
+            {mode === "name" && !unavailable && (
               <NameResults rows={nameRows} total={nameTotal} nameInput={query.name} />
             )}
           </div>

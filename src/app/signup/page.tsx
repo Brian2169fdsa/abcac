@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { Loader2, CheckCircle2 } from "lucide-react";
@@ -8,6 +8,8 @@ import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
 import { siteConfig } from "@/lib/site-config";
 import { safeInternalPath } from "@/lib/portal-routing";
+import { scrubCredentialsFromUrl } from "@/lib/auth/credential-url";
+import { friendlyAuthError } from "@/lib/auth/friendly-error";
 
 const field = "h-11 w-full rounded-lg border border-line bg-bg px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";
 const labelCls = "mb-1.5 block text-sm font-semibold";
@@ -32,6 +34,15 @@ function SignupForm() {
   const [done, setDone] = useState(false);
   const [certStatus, setCertStatus] = useState("applying");
   const [certEntries, setCertEntries] = useState<CertEntry[]>([{ number: "", type: "" }]);
+
+  // The form stays disabled until React has taken it over, so an early click
+  // can never fall through to a native browser submit; a password already in
+  // the address bar (from an older build) is removed from it.
+  const [hydrated, setHydrated] = useState(false);
+  useEffect(() => {
+    scrubCredentialsFromUrl();
+    setHydrated(true);
+  }, []);
 
   const showCertNumbers = NEEDS_CERT_NUMBERS.has(certStatus);
 
@@ -88,10 +99,10 @@ function SignupForm() {
           emailRedirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(nextPath)}`,
         },
       });
-      if (error) { setError(error.message); setLoading(false); return; }
+      if (error) { setError(friendlyAuthError(error)); setLoading(false); return; }
       setDone(true);
-    } catch {
-      setError("Something went wrong. Please try again.");
+    } catch (err) {
+      setError(friendlyAuthError(err));
       setLoading(false);
     }
   }
@@ -111,7 +122,7 @@ function SignupForm() {
     <div className="mx-auto w-full max-w-lg px-5 py-16">
       <h1 className="text-center">Create your account</h1>
       <p className="mt-2 text-center text-muted">Join the {siteConfig.shortName} member portal.</p>
-      <form onSubmit={onSubmit} className="mt-8 space-y-4 rounded-xl border border-line bg-surface p-7">
+      <form method="post" onSubmit={onSubmit} className="mt-8 space-y-4 rounded-xl border border-line bg-surface p-7">
         <div className="grid gap-4 sm:grid-cols-2">
           <label className="block"><span className={labelCls}>First name *</span><input name="first" className={field} required /></label>
           <label className="block"><span className={labelCls}>Last name *</span><input name="last" className={field} required /></label>
@@ -175,7 +186,7 @@ function SignupForm() {
           </span>
         </label>
         {error && <p className="text-sm text-red-600">{error}</p>}
-        <Button type="submit" disabled={loading} className="w-full" size="lg">
+        <Button type="submit" disabled={loading || !hydrated} className="w-full" size="lg">
           {loading ? <Loader2 className="h-5 w-5 animate-spin" aria-hidden /> : "Create Account"}
         </Button>
       </form>

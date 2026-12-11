@@ -8,7 +8,7 @@ import { TESTING_PRODUCT_BY_MODE, isTestingMode } from "@/lib/testing-requests";
 import { normalizePaymentIntake, type PaymentIntakeInput } from "@/lib/payment-submissions";
 import {
   applicationTypeForProduct,
-  paymentOptionsForApplication,
+  feeSlugsForApplication,
   productRequiresApplication,
   productRequiresDedicatedWorkflow,
 } from "@/lib/portal-routing";
@@ -72,13 +72,11 @@ async function applicationFeePaid(admin: AdminClient, applicationId: string): Pr
 
 /**
  * The fee products the portal offers for this application — the slugs behind
- * the "pay" choices on Application Status (`paymentOptionsForApplication`, the
- * one mapping from an application's type + credential to its fees).
+ * the "pay" choices on Application Status (`feeSlugsForApplication`, the same
+ * mapping from an application's type + credential that builds those links).
  */
 function feeProductsForApplication(application: { id: string; app_type?: string | null; cert_type?: string | null }): string[] {
-  return paymentOptionsForApplication(String(application.app_type ?? ""), application.id, application.cert_type)
-    .map((option) => new URL(option.href, "http://portal.invalid").searchParams.get("product"))
-    .filter((product): product is string => Boolean(product));
+  return feeSlugsForApplication(String(application.app_type ?? ""), application.cert_type);
 }
 
 export async function POST(req: Request) {

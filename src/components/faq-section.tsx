@@ -8,6 +8,8 @@ interface FaqSectionProps {
   intro?: string;
   items: readonly Faq[];
   actions?: ReactNode;
+  /** Render the title as the page's <h1> (the standalone /faq page has no hero). */
+  as?: "h1" | "h2";
 }
 
 export function FaqSection({
@@ -16,6 +18,7 @@ export function FaqSection({
   intro,
   items,
   actions,
+  as: Heading = "h2",
 }: FaqSectionProps) {
   return (
     <section className="relative isolate overflow-hidden bg-info text-white">
@@ -26,11 +29,11 @@ export function FaqSection({
         <div className="lg:sticky lg:top-28 lg:self-start">
           <div className="flex items-center gap-3">
             <span className="h-px w-8 bg-white/35" aria-hidden />
-            <p className="text-xs font-bold uppercase tracking-[0.18em] text-white/55">{eyebrow}</p>
+            <p className="text-xs font-bold uppercase tracking-[0.18em] text-white/70">{eyebrow}</p>
           </div>
-          <h2 className="mt-5 max-w-lg text-3xl text-white sm:text-4xl">{title}</h2>
+          <Heading className="mt-5 max-w-lg text-3xl text-white sm:text-4xl">{title}</Heading>
           {intro && <p className="mt-5 max-w-lg text-base leading-relaxed text-white/65 sm:text-lg">{intro}</p>}
-          <p className="mt-6 max-w-md text-sm leading-relaxed text-white/45">
+          <p className="mt-6 max-w-md text-sm leading-relaxed text-white/70">
             Still need help? The ABCAC team can guide you to the right certification, testing, or renewal pathway.
           </p>
           {actions && <div className="mt-7 flex flex-col items-start gap-3 sm:flex-row">{actions}</div>}

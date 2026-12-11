@@ -142,3 +142,35 @@ describe("middleware matcher", () => {
     expect(runs(path)).toBe(false);
   });
 });
+
+describe("middleware: the /portal sign-in gateway", () => {
+  const SESSION_COOKIE = { cookie: "sb-127-auth-token=base64-abc" };
+
+  it("shows the gateway to a signed-out visitor without an auth round-trip", async () => {
+    const res = await middleware(request("/portal?next=%2Faccount%2Fceus"));
+    expect(res.headers.get("location")).toBeNull();
+  });
+
+  it("shows the gateway when the session cookie is stale (no valid user)", async () => {
+    const res = await middleware(request("/portal?next=%2Faccount%2Fceus", SESSION_COOKIE));
+    expect(res.headers.get("location")).toBeNull();
+  });
+
+  it("sends a signed-in visitor on to the destination they were going to", async () => {
+    sessionUser = { id: "user-1" };
+    const res = await middleware(request("/portal?next=%2Faccount%2Ftesting%3Fmode%3Din_person", SESSION_COOKIE));
+    expect(res.status).toBe(307);
+    const location = new URL(res.headers.get("location")!);
+    expect(location.pathname + location.search).toBe("/account/testing?mode=in_person");
+  });
+
+  it("falls back to the portal home for a missing, external or self-referencing next", async () => {
+    sessionUser = { id: "user-1" };
+    for (const path of ["/portal", "/portal?next=https%3A%2F%2Fevil.example%2Fx", "/portal?next=%2F%2Fevil.example", "/portal?next=%2Fportal%3Fnext%3D%252Fportal"]) {
+      const res = await middleware(request(path, SESSION_COOKIE));
+      const location = new URL(res.headers.get("location")!);
+      expect(location.origin, path).toBe("http://localhost");
+      expect(location.pathname, path).toBe("/account");
+    }
+  });
+});

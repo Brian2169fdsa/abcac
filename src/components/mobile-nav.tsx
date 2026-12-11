@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { usePathname } from "next/navigation";
@@ -24,6 +24,42 @@ export function MobileNav({ open, onClose }: MobileNavProps) {
   const pathname = usePathname();
   // First group expanded by default; keeps the drawer feeling alive but tidy.
   const [expanded, setExpanded] = useState<number | null>(0);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+
+  // Modal focus handling: move focus into the drawer when it opens, keep Tab
+  // inside it while it is open, and hand focus back to whatever opened it
+  // (the header's menu button) when it closes.
+  useEffect(() => {
+    if (!open) return;
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    closeRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Tab" || !panelRef.current) return;
+      const items = Array.from(
+        panelRef.current.querySelectorAll<HTMLElement>("a[href], button:not([disabled])"),
+      ).filter((el) => el.offsetParent !== null);
+      if (items.length === 0) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      const active = document.activeElement;
+      if (!panelRef.current.contains(active)) {
+        e.preventDefault();
+        first.focus();
+      } else if (e.shiftKey && active === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && active === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      if (opener && opener.isConnected) opener.focus();
+    };
+  }, [open]);
 
   // Lock body scroll while the drawer is open.
   useEffect(() => {
@@ -57,9 +93,9 @@ export function MobileNav({ open, onClose }: MobileNavProps) {
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-[60] xl:hidden">
+    <div className="fixed inset-0 z-[60] xl:hidden" role="dialog" aria-modal="true" aria-label="Site menu">
       <div className="absolute inset-0 bg-ink/45 backdrop-blur-sm" onClick={onClose} aria-hidden />
-      <div className="absolute right-0 top-0 flex h-full w-[90%] max-w-md flex-col overflow-hidden rounded-l-[2rem] bg-surface shadow-[0_0_90px_-28px_rgba(13,34,63,0.75)]">
+      <div ref={panelRef} className="absolute right-0 top-0 flex h-full w-[90%] max-w-md flex-col overflow-hidden rounded-l-[2rem] bg-surface shadow-[0_0_90px_-28px_rgba(13,34,63,0.75)]">
         {/* Header */}
         <div className="relative flex items-center justify-between border-b border-line bg-bg/70 px-5 py-5">
           <div className="absolute inset-x-0 top-0 h-0.5 bg-gradient-to-r from-brand to-transparent" aria-hidden />
@@ -68,6 +104,7 @@ export function MobileNav({ open, onClose }: MobileNavProps) {
             type="button"
             className="inline-flex h-11 w-11 items-center justify-center rounded-xl border border-line bg-surface text-ink shadow-sm hover:border-brand/20 hover:text-brand"
             aria-label="Close menu"
+            ref={closeRef}
             onClick={onClose}
           >
             <X className="h-6 w-6" aria-hidden />

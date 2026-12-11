@@ -6,6 +6,8 @@ import Link from "next/link";
 import { Loader2 } from "lucide-react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
+import { scrubCredentialsFromUrl } from "@/lib/auth/credential-url";
+import { friendlyAuthError } from "@/lib/auth/friendly-error";
 
 const field = "h-11 w-full rounded-lg border border-line bg-bg px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";
 
@@ -18,6 +20,7 @@ export default function ResetPasswordPage() {
   const [done, setDone] = useState(false);
 
   useEffect(() => {
+    scrubCredentialsFromUrl();
     // /auth/confirm (and /auth/callback) verify the password-reset or invitation
     // link into a session cookie before redirecting here, so the person should
     // be signed in. Invited members choose their first password on this page.
@@ -41,11 +44,11 @@ export default function ResetPasswordPage() {
     try {
       const supabase = createSupabaseBrowserClient();
       const { error } = await supabase.auth.updateUser({ password: pw });
-      if (error) { setError(error.message); setLoading(false); return; }
+      if (error) { setError(friendlyAuthError(error)); setLoading(false); return; }
       setDone(true);
       setTimeout(() => { router.push("/account"); router.refresh(); }, 1500);
-    } catch {
-      setError("Something went wrong. Please try again.");
+    } catch (err) {
+      setError(friendlyAuthError(err));
       setLoading(false);
     }
   }
@@ -58,7 +61,7 @@ export default function ResetPasswordPage() {
       {done ? (
         <p className="mt-4 text-center text-success">Password updated. Redirecting to your account…</p>
       ) : hasSession ? (
-        <form onSubmit={onSubmit} className="mt-8 space-y-4 rounded-xl border border-line bg-surface p-7">
+        <form method="post" onSubmit={onSubmit} className="mt-8 space-y-4 rounded-xl border border-line bg-surface p-7">
           <label className="block"><span className="mb-1.5 block text-sm font-semibold">New password</span><input name="pw" type="password" className={field} required autoComplete="new-password" /></label>
           <label className="block"><span className="mb-1.5 block text-sm font-semibold">Confirm password</span><input name="pw2" type="password" className={field} required autoComplete="new-password" /></label>
           {error && <p className="text-sm text-red-600">{error}</p>}

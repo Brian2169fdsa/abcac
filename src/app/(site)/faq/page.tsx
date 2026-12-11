@@ -11,6 +11,7 @@ export default function FaqPage() {
   const all = [...FAQS, ...EXTRA_FAQS];
   return (
     <FaqSection
+      as="h1"
       eyebrow="ABCAC Help Center"
       intro="Clear guidance for certification, renewal, testing, reciprocity, continuing education, and account access."
       items={all}

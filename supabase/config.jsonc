@@ -1,0 +1,58 @@
+{
+  "$schema": "https://supabase.com/schemas/config/v1.json",
+  // LOCAL TEST STACK ONLY (see docs/ship/11-local-test-stack.md, scripts/local-stack/up.sh).
+  // Nothing here points at, or is linked to, the hosted ABCAC project. Keys not listed use CLI defaults.
+  "project_id": "abcac-local",
+
+  "api": { "enabled": true, "port": 54321, "schemas": ["public", "graphql_public"], "extra_search_path": ["public", "extensions"], "max_rows": 1000 },
+
+  "db": {
+    "port": 54322,
+    "shadow_port": 54320,
+    "major_version": 17,
+    "migrations": { "enabled": true },
+    // Test accounts are created by scripts/seed-test-data.mjs (through the admin API), not by seed.sql.
+    "seed": { "enabled": false }
+  },
+
+  "realtime": { "enabled": false },
+  "studio": { "enabled": false },
+  "analytics": { "enabled": false },
+  "edge_runtime": { "enabled": false },
+
+  // Mail catcher (Mailpit). Every email Supabase Auth sends locally lands here: http://127.0.0.1:54324
+  "local_smtp": { "enabled": true, "port": 54324 },
+
+  "storage": { "enabled": true, "file_size_limit": "50MiB" },
+
+  "auth": {
+    "enabled": true,
+    "site_url": "http://localhost:3000",
+    "additional_redirect_urls": [
+      "http://localhost:3000/auth/callback",
+      "http://localhost:3000/auth/confirm",
+      "http://localhost:3000/**",
+      "http://127.0.0.1:3000/**"
+    ],
+    "jwt_expiry": 3600,
+    "enable_signup": true,
+    "minimum_password_length": 8,
+    // Local testing signs in and signs up far more often than the defaults allow.
+    "rate_limit": { "email_sent": 1000, "sign_in_sign_ups": 1000, "token_refresh": 1000, "token_verifications": 1000 },
+    "email": {
+      "enabled": true,
+      "double_confirm_changes": true,
+      // Same as production: a sign-up must confirm its email (the link is read from Mailpit).
+      "enable_confirmations": true,
+      "max_frequency": "1s",
+      "otp_expiry": 86400,
+      // The bodies docs/ship/email-templates.md section 4 tells the owner to paste into the dashboard.
+      "template": {
+        "confirmation": { "subject": "Confirm your ABCAC member portal account", "content_path": "./scripts/local-stack/templates/confirmation.html" },
+        "invite": { "subject": "You have been invited to the ABCAC member portal", "content_path": "./scripts/local-stack/templates/invite.html" },
+        "recovery": { "subject": "Reset your ABCAC member portal password", "content_path": "./scripts/local-stack/templates/recovery.html" },
+        "email_change": { "subject": "Confirm your new email address for the ABCAC member portal", "content_path": "./scripts/local-stack/templates/email_change.html" }
+      }
+    }
+  }
+}

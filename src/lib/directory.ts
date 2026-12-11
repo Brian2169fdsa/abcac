@@ -85,15 +85,39 @@ export async function lookupCredentials(
   certNumber: string,
   certType?: string,
 ): Promise<PublicCredential[]> {
+  return (await lookupCredentialsResult(sb, certNumber, certType)).rows;
+}
+
+export interface CredentialLookup {
+  rows: PublicCredential[];
+  /**
+   * Set (to true) only when the register could not be read at all — a network
+   * or database error. The public pages must say "temporarily unavailable" in
+   * that case: "not found" would wrongly read as "this person is not certified".
+   */
+  unavailable?: true;
+}
+
+/** `lookupCredentials`, but tells a failed read apart from "no match". */
+export async function lookupCredentialsResult(
+  sb: SupabaseClient,
+  certNumber: string,
+  certType?: string,
+): Promise<CredentialLookup> {
   const pattern = certLookupPattern(certNumber);
-  if (!pattern) return [];
-  let q = sb.from(VIEW).select(SELECT).ilike("cert_number", pattern); // exact value, ilike for case-insensitivity
-  const type = certType?.trim();
-  if (type) q = q.eq("cert_type", type);
-  const { data } = await q
-    .order("cert_type", { ascending: true })
-    .limit(MAX_CERT_MATCHES);
-  return (data as PublicCredential[] | null) ?? [];
+  if (!pattern) return { rows: [] };
+  try {
+    let q = sb.from(VIEW).select(SELECT).ilike("cert_number", pattern); // exact value, ilike for case-insensitivity
+    const type = certType?.trim();
+    if (type) q = q.eq("cert_type", type);
+    const { data, error } = await q
+      .order("cert_type", { ascending: true })
+      .limit(MAX_CERT_MATCHES);
+    if (error) return { rows: [], unavailable: true };
+    return { rows: (data as PublicCredential[] | null) ?? [] };
+  } catch {
+    return { rows: [], unavailable: true };
+  }
 }
 
 export interface DirectoryQuery {
@@ -106,6 +130,8 @@ export interface DirectoryQuery {
 export interface DirectoryPage {
   rows: PublicCredential[];
   total: number;
+  /** Set (to true) only when the register could not be read; see CredentialLookup. */
+  unavailable?: true;
 }
 
 /** Search the public directory by name and/or credential type, paginated. */
@@ -116,19 +142,26 @@ export async function searchDirectory(
   const limit = Math.min(Math.max(query.limit ?? 25, 1), 100);
   const offset = Math.max(query.offset ?? 0, 0);
 
-  let q = sb.from(VIEW).select(SELECT, { count: "exact" });
-  const name = cleanNameQuery(query.name ?? "");
-  if (name) q = q.ilike("full_name", `%${escapeLike(name)}%`);
-  const certType = query.certType?.trim();
-  if (certType && certType.toLowerCase() !== "all") q = q.eq("cert_type", certType);
+  try {
+    let q = sb.from(VIEW).select(SELECT, { count: "exact" });
+    const name = cleanNameQuery(query.name ?? "");
+    if (name) q = q.ilike("full_name", `%${escapeLike(name)}%`);
+    const certType = query.certType?.trim();
+    if (certType && certType.toLowerCase() !== "all") q = q.eq("cert_type", certType);
 
-  const { data, count } = await q
-    .order("last_name", { ascending: true })
-    .order("full_name", { ascending: true })
-    .order("cert_number", { ascending: true }) // stable pages when names tie
-    .range(offset, offset + limit - 1);
+    const { data, count, error, status } = await q
+      .order("last_name", { ascending: true })
+      .order("full_name", { ascending: true })
+      .order("cert_number", { ascending: true }) // stable pages when names tie
+      .range(offset, offset + limit - 1);
 
-  return { rows: (data as PublicCredential[] | null) ?? [], total: count ?? 0 };
+    // 416 / PGRST103 = a page past the last row (someone typed ?page=9999).
+    // That is an empty page of a working register, not an outage.
+    if (error && status !== 416 && error.code !== "PGRST103") return { rows: [], total: 0, unavailable: true };
+    return { rows: (data as PublicCredential[] | null) ?? [], total: count ?? 0 };
+  } catch {
+    return { rows: [], total: 0, unavailable: true };
+  }
 }
 
 /** Distinct credential types offered (for the directory filter + display). */

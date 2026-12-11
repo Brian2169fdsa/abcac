@@ -24,6 +24,9 @@ const staticSecondaryRoutes = [
   "directory",
   "verify",
   "board-application",
+  "code-of-ethics",
+  "privacy",
+  "terms",
 ];
 
 export default function sitemap(): MetadataRoute.Sitemap {

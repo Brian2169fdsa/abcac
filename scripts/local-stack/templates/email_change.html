@@ -1,0 +1,6 @@
+<h2>Confirm your new email address</h2>
+<p>We received a request to change the email address on your ABCAC member portal account from {{ .Email }} to {{ .NewEmail }}.</p>
+<p><a href="{{ .SiteURL }}/auth/confirm?token_hash={{ .TokenHash }}&type=email_change&next=/account/settings">Confirm my new email address</a></p>
+<p>If the button does not work, copy this address into your browser:<br>{{ .SiteURL }}/auth/confirm?token_hash={{ .TokenHash }}&type=email_change&next=/account/settings</p>
+<p>This link can be used once and expires after 24 hours. If you did not ask for this change, do not use the link and contact ABCAC.</p>
+<p>ABCAC — Arizona Board for Certification of Addiction Counselors<br>abcac@abcac.org | 480-980-1770</p>

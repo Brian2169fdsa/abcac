@@ -26,7 +26,7 @@ export function SiteFooter() {
       <div className="mx-auto w-full max-w-[90rem] px-5 pt-14 sm:px-8 sm:pt-16 lg:px-12">
         <div className="grid gap-8 rounded-[2rem] border border-white/10 bg-white/[0.06] p-7 shadow-[0_28px_80px_-48px_rgba(0,0,0,0.8)] backdrop-blur sm:p-9 lg:grid-cols-[1fr_auto] lg:items-center">
           <div>
-            <p className="text-xs font-bold uppercase tracking-[0.18em] text-white/50">Move your career forward</p>
+            <p className="text-xs font-bold uppercase tracking-[0.18em] text-white/70">Move your career forward</p>
             <h2 className="mt-3 max-w-2xl text-3xl text-white sm:text-4xl">Ready for your next ABCAC credential step?</h2>
             <p className="mt-4 max-w-2xl text-white/60">Applications, renewals, exam registration, documents, and payments are all handled in the Member Portal. Sign in or create an account to get started.</p>
           </div>
@@ -62,7 +62,7 @@ export function SiteFooter() {
         </div>
 
         <div className="lg:col-span-3 lg:col-start-6">
-          <h4 className="text-xs font-bold uppercase tracking-[0.18em] text-white/45">Quick links</h4>
+          <h2 className="text-xs font-bold uppercase tracking-[0.18em] text-white/70">Quick links</h2>
           <ul className="mt-5 grid grid-cols-2 gap-x-6 gap-y-1 text-sm text-white/65 sm:grid-cols-1">
             {quickLinks.map((l) => (
               <li key={l.href}>

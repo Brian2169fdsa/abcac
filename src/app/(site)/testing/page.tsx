@@ -383,8 +383,8 @@ export default function TestingPage() {
           <div className="rounded-3xl border border-white/10 bg-white/[0.06] p-7 sm:p-8">
             <h3 className="text-2xl text-white">Technical + accommodation support</h3>
             <ul className="mt-5 space-y-3 text-sm leading-relaxed text-white/80">
-              <li><span className="font-semibold text-white">Prometric accommodations:</span> <a href="tel:1-800-789-9947" className="underline decoration-white/40 underline-offset-2 hover:text-white">1-800-789-9947</a> (Option 3)</li>
-              <li><span className="font-semibold text-white">Schedule / reschedule (U.S. &amp; Canada):</span> <a href="tel:1-800-813-6779" className="underline decoration-white/40 underline-offset-2 hover:text-white">1-800-813-6779</a></li>
+              <li><span className="font-semibold text-white">Prometric accommodations:</span> <a href="tel:+18007899947" className="underline decoration-white/40 underline-offset-2 hover:text-white">1-800-789-9947</a> (Option 3)</li>
+              <li><span className="font-semibold text-white">Schedule / reschedule (U.S. &amp; Canada):</span> <a href="tel:+18008136779" className="underline decoration-white/40 underline-offset-2 hover:text-white">1-800-813-6779</a></li>
               <li><span className="font-semibold text-white">International:</span> <a href="tel:+14434556299" className="underline decoration-white/40 underline-offset-2 hover:text-white">+1-443-455-6299</a></li>
               <li><span className="font-semibold text-white">Email:</span> <a href="mailto:pro-proctor@prometric.com" className="underline decoration-white/40 underline-offset-2 hover:text-white">pro-proctor@prometric.com</a></li>
               <li><span className="font-semibold text-white">Technical support:</span> <a href={prometricSupport} className="underline decoration-white/40 underline-offset-2 hover:text-white">Prometric support page</a></li>

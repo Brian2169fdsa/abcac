@@ -154,14 +154,23 @@ export function DigitalApplicationWorkspace({
 
   async function uploadPaper() {
     if (!paperFile) return;
-    setBusy("upload"); setError(null);
+    setBusy("upload"); setError(null); setMessage(null);
     const supabase = createSupabaseBrowserClient();
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) { setError("Please sign in again."); setBusy(null); return; }
     const path = `${user.id}/applications/${Date.now()}_${paperFile.name.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
     const { error: uploadError } = await supabase.storage.from("member-documents").upload(path, paperFile);
     if (uploadError) { setError(uploadError.message); setBusy(null); return; }
-    await supabase.from("documents").insert({ member_id: user.id, document_type: `${workflowTitle} Paper Packet`, related_cert: certType, file_name: paperFile.name, file_path: path, file_size_kb: Math.round(paperFile.size / 1024), status: "pending" });
+    const { error: recordError } = await supabase.from("documents").insert({ member_id: user.id, document_type: `${workflowTitle} Paper Packet`, related_cert: certType, file_name: paperFile.name, file_path: path, file_size_kb: Math.round(paperFile.size / 1024), status: "pending" });
+    if (recordError) {
+      // The file reached storage but ABCAC has no record of it, so staff would
+      // never see it. Take the stray file back out (best effort) and say so —
+      // never report a packet as uploaded when it is not on file.
+      await supabase.storage.from("member-documents").remove([path]).catch(() => null);
+      setError("Your paper packet was not uploaded: we could not add it to your documents. Nothing was saved — please try again, and contact ABCAC if this keeps happening.");
+      setBusy(null);
+      return;
+    }
     setPaperPath(path); setPaperName(paperFile.name); setMessage("Paper packet uploaded. Save or submit when ready."); setBusy(null);
   }
 
@@ -225,7 +234,7 @@ export function DigitalApplicationWorkspace({
       <div className="rounded-2xl border border-line bg-surface p-5 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div><p className="text-sm font-semibold uppercase tracking-[0.14em] text-brand">{workflowTitle}</p><h2 className="mt-1 text-2xl">Choose how you want to complete your packet</h2></div>
-          <div className="flex rounded-full border border-line bg-bg p-1"><button type="button" disabled={locked} onClick={() => setMode("digital")} className={`rounded-full px-4 py-2 text-sm font-semibold disabled:cursor-not-allowed ${mode === "digital" ? "bg-brand text-white" : "text-muted"}`}>Digital form</button><button type="button" disabled={locked} onClick={() => setMode("paper")} className={`rounded-full px-4 py-2 text-sm font-semibold disabled:cursor-not-allowed ${mode === "paper" ? "bg-brand text-white" : "text-muted"}`}>Paper upload</button></div>
+          <div role="group" aria-label="How to complete your packet" className="flex rounded-full border border-line bg-bg p-1"><button type="button" aria-pressed={mode === "digital"} disabled={locked} onClick={() => setMode("digital")} className={`rounded-full px-4 py-2 text-sm font-semibold disabled:cursor-not-allowed ${mode === "digital" ? "bg-brand text-white" : "text-muted"}`}>Digital form</button><button type="button" aria-pressed={mode === "paper"} disabled={locked} onClick={() => setMode("paper")} className={`rounded-full px-4 py-2 text-sm font-semibold disabled:cursor-not-allowed ${mode === "paper" ? "bg-brand text-white" : "text-muted"}`}>Paper upload</button></div>
         </div>
       </div>
 
@@ -322,7 +331,7 @@ export function DigitalApplicationWorkspace({
           </div>}
         </>
       ) : (
-        <div className="rounded-2xl border border-line bg-surface p-6"><h2>Complete the original packet on paper</h2><p className="mt-2 text-muted">Download every required packet below, complete all pages, gather signatures, then upload the finished documents as one PDF.</p><div className="mt-5 flex flex-wrap gap-3">{packet.map((form) => <Link key={form.key} href={form.href} target="_blank" className={buttonVariants({ variant: "outline" })}><FileDown className="h-4 w-4" />{form.shortTitle}</Link>)}</div>{!locked && <div className="mt-6 rounded-xl border border-dashed border-brand/30 bg-brand/[0.03] p-5"><input type="file" accept="application/pdf,image/png,image/jpeg" onChange={(event) => setPaperFile(event.target.files?.[0] ?? null)} /><Button type="button" className="mt-4" onClick={uploadPaper} disabled={!paperFile || busy !== null}>{busy === "upload" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}Upload completed packet</Button>{paperName && <p className="mt-3 text-sm font-semibold text-success">Uploaded: {paperName}</p>}</div>}</div>
+        <div className="rounded-2xl border border-line bg-surface p-6"><h2>Complete the original packet on paper</h2><p className="mt-2 text-muted">Download every required packet below, complete all pages, gather signatures, then upload the finished documents as one PDF.</p><div className="mt-5 flex flex-wrap gap-3">{packet.map((form) => <Link key={form.key} href={form.href} target="_blank" className={buttonVariants({ variant: "outline" })}><FileDown className="h-4 w-4" />{form.shortTitle}</Link>)}</div>{!locked && <div className="mt-6 rounded-xl border border-dashed border-brand/30 bg-brand/[0.03] p-5"><label htmlFor="paper-packet-file" className="mb-2 block text-sm font-semibold text-ink">Completed paper packet (PDF, PNG or JPEG)</label><input id="paper-packet-file" type="file" accept="application/pdf,image/png,image/jpeg" onChange={(event) => setPaperFile(event.target.files?.[0] ?? null)} /><Button type="button" className="mt-4" onClick={uploadPaper} disabled={!paperFile || busy !== null}>{busy === "upload" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}Upload completed packet</Button>{paperName && <p className="mt-3 text-sm font-semibold text-success">Uploaded: {paperName}</p>}</div>}</div>
       )}
 
       {error && <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm font-semibold text-red-800">{error}</div>}
@@ -341,7 +350,8 @@ export function DigitalApplicationWorkspace({
           </div>
         </div>
       )}
-      {locked ? <div className={`sticky bottom-4 z-20 rounded-2xl border p-4 text-center text-sm font-semibold shadow-lg backdrop-blur ${status === "rejected" ? "border-red-200 bg-red-600/95 text-white" : "border-success/20 bg-success/95 text-white"}`}>{status === "submitted" ? (feePaid ? "Submitted and fee received — ABCAC will begin review shortly." : "This packet has been submitted and is locked for ABCAC review. Outside signers may still complete invited sections.") : status === "under_review" ? "ABCAC is reviewing this packet. It is read-only." : status === "approved" ? "This application was approved." : "This application was not approved. See the note above."}</div> : <div className="sticky bottom-4 z-20 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line bg-surface/95 p-4 shadow-lg backdrop-blur"><div className="text-sm"><p className="font-semibold">{mode === "paper" || digitalPacketComplete ? "Your packet is ready to submit." : `${completedForms} of ${packet.length} required forms confirmed`}</p>{mode === "digital" && !digitalPacketComplete && <p className="mt-1 text-xs text-muted">Complete and confirm every form before submitting.</p>}</div><div className="flex flex-wrap gap-3"><Button type="button" variant="outline" size="lg" onClick={() => save("draft")} disabled={busy !== null}>{busy === "save" ? <Loader2 className="h-5 w-5 animate-spin" /> : "Save draft"}</Button><Button type="button" size="lg" onClick={() => save("submitted")} disabled={busy !== null || (mode === "digital" && !digitalPacketComplete)}>{busy === "submit" ? <Loader2 className="h-5 w-5 animate-spin" /> : "Submit complete packet"}</Button></div></div>}
+      {/* pr-20 on both bars: the assistant launcher (chat-widget.tsx, fixed bottom-5 right-5, 56px) sits over this corner. */}
+      {locked ? <div className={`sticky bottom-4 z-20 rounded-2xl border p-4 pr-20 text-center sm:pl-20 text-sm font-semibold shadow-lg backdrop-blur ${status === "rejected" ? "border-red-200 bg-red-600/95 text-white" : "border-success/20 bg-success/95 text-white"}`}>{status === "submitted" ? (feePaid ? "Submitted and fee received — ABCAC will begin review shortly." : "This packet has been submitted and is locked for ABCAC review. Outside signers may still complete invited sections.") : status === "under_review" ? "ABCAC is reviewing this packet. It is read-only." : status === "approved" ? "This application was approved." : "This application was not approved. See the note above."}</div> : <div className="sticky bottom-4 z-20 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line bg-surface/95 p-4 pr-20 shadow-lg backdrop-blur"><div className="text-sm"><p className="font-semibold">{mode === "paper" || digitalPacketComplete ? "Your packet is ready to submit." : `${completedForms} of ${packet.length} required forms confirmed`}</p>{mode === "digital" && !digitalPacketComplete && <p className="mt-1 text-xs text-muted">Complete and confirm every form before submitting.</p>}</div><div className="flex flex-wrap gap-3"><Button type="button" variant="outline" size="lg" onClick={() => save("draft")} disabled={busy !== null}>{busy === "save" ? <Loader2 className="h-5 w-5 animate-spin" /> : "Save draft"}</Button><Button type="button" size="lg" onClick={() => save("submitted")} disabled={busy !== null || (mode === "digital" && !digitalPacketComplete)}>{busy === "submit" ? <Loader2 className="h-5 w-5 animate-spin" /> : "Submit complete packet"}</Button></div></div>}
     </div>
   );
 }

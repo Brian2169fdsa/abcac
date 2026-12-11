@@ -118,8 +118,7 @@ export default async function ApplicationsPage() {
           <div className="rounded-xl border border-line bg-surface p-8 text-center">
             <p className="text-muted">You haven&apos;t submitted an application yet.</p>
             <div className="mt-4 flex justify-center gap-3">
-              <CtaButton href="/account/apply">Apply for Certification</CtaButton>
-              <CtaButton href="/account/certification" variant="outline">Submit Recertification</CtaButton>
+              <CtaButton href="/account/certification">Apply or Recertify</CtaButton>
             </div>
           </div>
         ) : (

@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { Loader2 } from "lucide-react";
@@ -8,6 +8,8 @@ import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
 import { siteConfig } from "@/lib/site-config";
 import { safeInternalPath } from "@/lib/portal-routing";
+import { scrubCredentialsFromUrl } from "@/lib/auth/credential-url";
+import { friendlyAuthError } from "@/lib/auth/friendly-error";
 
 const field = "h-11 w-full rounded-lg border border-line bg-bg px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";
 
@@ -17,15 +19,24 @@ function LoginInner() {
   const next = safeInternalPath(params.get("next"));
   const [loading, setLoading] = useState(false);
   // /auth/callback redirects here with ?error=… when an email link could not be
-  // exchanged for a session (expired, already used, or opened on another device).
+  // exchanged for a session (invalid, expired or already used). Links from the
+  // current email templates go through /auth/confirm and work on any device.
   const linkError = params.get("error");
   const linkMessage =
     linkError === "link_invalid"
-      ? "That sign-in link is invalid, has expired, or was opened in a different browser than the one you signed up in. Sign in below, or request a new link."
+      ? "That sign-in link is invalid, has expired, or has already been used. Sign in below, or request a new link."
       : linkError === "auth"
         ? "We couldn't complete that sign-in link. Please sign in with your email and password."
         : null;
   const [error, setError] = useState<string | null>(linkMessage);
+  // The form stays disabled until React has taken it over, so an early click
+  // can never fall through to a native browser submit; a password already in
+  // the address bar (from an older build) is removed from it.
+  const [hydrated, setHydrated] = useState(false);
+  useEffect(() => {
+    scrubCredentialsFromUrl();
+    setHydrated(true);
+  }, []);
 
   async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -38,14 +49,14 @@ function LoginInner() {
       const supabase = createSupabaseBrowserClient();
       const { error } = await supabase.auth.signInWithPassword({ email, password });
       if (error) {
-        setError(error.message);
+        setError(friendlyAuthError(error));
         setLoading(false);
         return;
       }
       router.push(next);
       router.refresh();
-    } catch {
-      setError("Something went wrong. Please try again.");
+    } catch (err) {
+      setError(friendlyAuthError(err));
       setLoading(false);
     }
   }
@@ -54,7 +65,7 @@ function LoginInner() {
     <div className="mx-auto w-full max-w-md px-5 py-20">
       <h1 className="text-center">Member Login</h1>
       <p className="mt-2 text-center text-muted">Sign in to manage your {siteConfig.shortName} credentials.</p>
-      <form onSubmit={onSubmit} className="mt-8 space-y-4 rounded-xl border border-line bg-surface p-7">
+      <form method="post" onSubmit={onSubmit} className="mt-8 space-y-4 rounded-xl border border-line bg-surface p-7">
         <div>
           <label htmlFor="email" className="mb-1.5 block text-sm font-semibold">Email</label>
           <input id="email" name="email" type="email" className={field} required autoComplete="email" />
@@ -67,7 +78,7 @@ function LoginInner() {
           <input id="password" name="password" type="password" className={field} required autoComplete="current-password" />
         </div>
         {error && <p className="text-sm text-red-600">{error}</p>}
-        <Button type="submit" disabled={loading} className="w-full" size="lg">
+        <Button type="submit" disabled={loading || !hydrated} className="w-full" size="lg">
           {loading ? <Loader2 className="h-5 w-5 animate-spin" aria-hidden /> : "Sign In"}
         </Button>
       </form>

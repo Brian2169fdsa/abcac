@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { MessageCircle, X, Loader2, Send, Sparkles, Paperclip } from "lucide-react";
 import { Markdown } from "@/components/assistant/markdown";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
@@ -82,6 +82,32 @@ export function ChatWidget({ surface }: { surface: Surface }) {
   const [uploading, setUploading] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const launcherRef = useRef<HTMLButtonElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  // Set when the panel is closed, so focus goes back to the launcher once it
+  // is on the page again (the launcher is not rendered while the panel is open).
+  const restoreFocus = useRef(false);
+
+  useEffect(() => {
+    if (open) {
+      inputRef.current?.focus();
+    } else if (restoreFocus.current) {
+      restoreFocus.current = false;
+      launcherRef.current?.focus();
+    }
+  }, [open]);
+
+  function closePanel() {
+    restoreFocus.current = true;
+    setOpen(false);
+  }
+
+  function onPanelKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
+    if (e.key === "Escape") {
+      e.stopPropagation();
+      closePanel();
+    }
+  }
 
   const isAdmin = surface === "admin";
   const isWebsite = surface === "website";
@@ -225,9 +251,11 @@ export function ChatWidget({ surface }: { surface: Surface }) {
           </button>
         )}
         <button
+          ref={launcherRef}
           type="button"
           onClick={() => setOpen(true)}
           aria-label="Open AI assistant"
+          aria-haspopup="dialog"
           className="flex h-14 w-14 items-center justify-center rounded-full bg-brand text-white shadow-lg transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2"
         >
           <MessageCircle className="h-6 w-6" aria-hidden />
@@ -239,7 +267,12 @@ export function ChatWidget({ surface }: { surface: Surface }) {
   const suggestions = SUGGESTIONS[surface];
 
   return (
-    <div className="fixed bottom-5 right-5 z-50 flex h-[40rem] max-h-[calc(100vh-2.5rem)] w-[28rem] max-w-[calc(100vw-1.5rem)] flex-col overflow-hidden rounded-2xl border border-line bg-bg shadow-2xl">
+    <div
+      role="dialog"
+      aria-label={title}
+      onKeyDown={onPanelKeyDown}
+      className="fixed bottom-5 right-5 z-50 flex h-[40rem] max-h-[calc(100vh-2.5rem)] w-[28rem] max-w-[calc(100vw-1.5rem)] flex-col overflow-hidden rounded-2xl border border-line bg-bg shadow-2xl"
+    >
       {/* Header */}
       <div className="flex items-center justify-between bg-brand px-4 py-3 text-white">
         <div className="flex items-center gap-2.5">
@@ -256,7 +289,7 @@ export function ChatWidget({ surface }: { surface: Surface }) {
         </div>
         <button
           type="button"
-          onClick={() => setOpen(false)}
+          onClick={closePanel}
           aria-label="Close assistant"
           className="rounded-md p-1 hover:bg-white/10"
         >
@@ -376,6 +409,7 @@ export function ChatWidget({ surface }: { surface: Surface }) {
             </>
           )}
           <textarea
+            ref={inputRef}
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={onKeyDown}
