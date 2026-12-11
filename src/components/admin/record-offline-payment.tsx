@@ -60,6 +60,7 @@ export function RecordOfflinePayment({
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
   const [done, setDone] = useState(false);
+  const [warning, setWarning] = useState("");
 
   function submit(event: React.FormEvent) {
     event.preventDefault();
@@ -94,13 +95,25 @@ export function RecordOfflinePayment({
         );
         return;
       }
+      setWarning(result.warning ?? "");
       setDone(true);
       setOpen(false);
       router.refresh();
     });
   }
 
-  if (done) return <span className="text-sm font-semibold text-success">Offline payment recorded.</span>;
+  if (done) {
+    return (
+      <span className="block text-sm">
+        <span className="font-semibold text-success">Offline payment recorded.</span>
+        {warning && (
+          <span role="alert" className="mt-1 block text-amber-700">
+            {warning}
+          </span>
+        )}
+      </span>
+    );
+  }
 
   if (!open) {
     return (

@@ -12,7 +12,7 @@ import { recordOfflinePayment, type OfflinePaymentInput } from "@/lib/offline-pa
 // transition live in src/lib/offline-payments.ts.
 
 export type RecordOfflinePaymentResult =
-  | { ok: true; paymentId: string | null; duplicate: boolean }
+  | { ok: true; paymentId: string | null; duplicate: boolean; warning?: string }
   | { ok: false; error: string };
 
 /** Re-read the caller from the cookie session. Returns the user id + role. */
@@ -83,5 +83,10 @@ export async function recordOfflinePaymentAction(input: OfflinePaymentInput): Pr
     revalidatePath("/admin/requests");
     revalidatePath("/account/requests");
   }
-  return { ok: true, paymentId: result.paymentId, duplicate: result.duplicate };
+  return {
+    ok: true,
+    paymentId: result.paymentId,
+    duplicate: result.duplicate,
+    ...(result.warning ? { warning: result.warning } : {}),
+  };
 }
