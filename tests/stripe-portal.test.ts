@@ -96,6 +96,16 @@ describe("GET /api/stripe/portal", () => {
     expect(portalCreate).not.toHaveBeenCalled();
   });
 
+  it("falls back to the email lookup when the stored customer id does not exist for this Stripe key", async () => {
+    portalCreate
+      .mockRejectedValueOnce(Object.assign(new Error("No such customer"), { code: "resource_missing", param: "customer" }))
+      .mockResolvedValueOnce({ url: "https://stripe.test/portal-live" });
+    customersList.mockResolvedValue({ data: [{ id: "cus_live" }] });
+    const res = await GET(req());
+    expect(res.headers.get("location")).toBe("https://stripe.test/portal-live");
+    expect(portalCreate.mock.calls[1][0]).toMatchObject({ customer: "cus_live" });
+  });
+
   it("redirects to /account when Stripe throws", async () => {
     portalCreate.mockRejectedValue(new Error("stripe down"));
     const res = await GET(req());

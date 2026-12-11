@@ -238,7 +238,7 @@ export default async function AdminFinancePage() {
                     <td className="px-5 py-3">{payment.product_name || payment.slug || "Payment"}</td>
                     <td className="px-5 py-3 text-muted">{submission?.form_type || "Missing"}</td>
                     <td className="px-5 py-3 tabular-nums">{money(payment.amount_cents ?? 0)}</td>
-                    <td className="px-5 py-3 capitalize">{payment.status || "unknown"}</td>
+                    <td className="px-5 py-3 capitalize">{(payment.status || "unknown").replace(/_/g, " ")}</td>
                     <td className="px-5 py-3">
                       <Link className="font-semibold text-brand hover:underline" href={`/admin/finance/payments/${payment.id}`}>View</Link>
                     </td>

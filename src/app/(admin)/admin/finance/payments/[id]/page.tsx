@@ -46,7 +46,7 @@ export default async function AdminPaymentDetailPage({ params }: { params: { id:
       <section className="grid gap-4 sm:grid-cols-3">
         <div className="rounded-xl border border-line bg-surface p-5"><div className="text-xs uppercase text-muted">Amount</div><div className="mt-1 text-2xl font-bold text-brand">{money(payment.amount_cents, payment.currency)}</div></div>
         <div className="rounded-xl border border-line bg-surface p-5"><div className="text-xs uppercase text-muted">Product</div><div className="mt-1 font-bold">{payment.product_name || payment.slug || "Payment"}</div></div>
-        <div className="rounded-xl border border-line bg-surface p-5"><div className="text-xs uppercase text-muted">Status</div><div className="mt-1 font-bold capitalize">{payment.status}</div></div>
+        <div className="rounded-xl border border-line bg-surface p-5"><div className="text-xs uppercase text-muted">Status</div><div className="mt-1 font-bold capitalize">{String(payment.status ?? "unknown").replace(/_/g, " ")}</div>{(payment.refunded_cents ?? 0) > 0 && <div className="mt-1 text-sm text-muted">Refunded {money(payment.refunded_cents, payment.currency)} of {money(payment.amount_cents, payment.currency)}</div>}</div>
       </section>
 
       <section className="rounded-xl border border-line bg-surface p-5 sm:p-6">

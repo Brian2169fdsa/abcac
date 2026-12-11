@@ -5,6 +5,7 @@ import { PayInvoiceButton } from "@/components/pay-invoice-button";
 import { ReceiptDownload } from "@/components/receipt-download";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { InvoicesStatusChip } from "@/components/account/invoices-status-chip";
+import { paymentsEnabled } from "@/lib/feature-flags";
 
 export const metadata = { title: "Invoices" };
 export const dynamic = "force-dynamic";
@@ -12,10 +13,12 @@ export const dynamic = "force-dynamic";
 interface Invoice {
   id: string; invoice_number: string | null; description: string | null;
   amount_cents: number | null; status: string | null; paid_at: string | null; created_at: string | null;
+  refunded_cents?: number | null;
 }
 interface Payment {
   id: string; product_name: string | null; amount_cents: number | null;
   status: string | null; created_at: string | null; stripe_session_id: string | null; mode: string | null;
+  refunded_cents?: number | null;
 }
 function fmt(d: string | null) {
   return d ? new Date(d).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" }) : "—";
@@ -26,6 +29,19 @@ function isPaid(status: string | null) { return status === "paid"; }
 function isVoid(status: string | null) {
   return ["void", "voided", "canceled", "cancelled"].includes(status ?? "");
 }
+/** Paid once, then refunded or disputed (recorded by the Stripe webhook) — never payable again from here. */
+function isReversed(status: string | null) {
+  return ["refunded", "partially_refunded", "disputed", "dispute_lost"].includes(status ?? "");
+}
+/** Status values are stored snake_case; show them as words. */
+function statusLabel(status: string | null) {
+  return status ? status.replace(/_/g, " ") : status;
+}
+function reversedNote(status: string | null, refundedCents: number | null | undefined) {
+  if (status === "disputed") return "Under review with the card issuer";
+  if (status === "dispute_lost") return "Returned to the cardholder";
+  return (refundedCents ?? 0) > 0 ? `Refunded ${money(refundedCents ?? 0)}` : "Refunded";
+}
 
 export default async function InvoicesPage({ searchParams }: { searchParams?: { paid?: string } }) {
   const supabase = createSupabaseServerClient();
@@ -34,22 +50,25 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: { 
 
   const [{ data: invData }, { data: payData }, { data: profData }] = await Promise.all([
     supabase.from("invoices").select("*").eq("member_id", __authUserId).order("created_at", { ascending: false }),
-    supabase.from("payments").select("id,product_name,amount_cents,status,created_at,stripe_session_id,mode").eq("member_id", __authUserId).order("created_at", { ascending: false }),
-    supabase.from("profiles").select("first_name,last_name,email").eq("id", __authUserId).maybeSingle(),
+    // select("*"): refunded_cents arrives with migration 057; naming it here would
+    // blank the whole list on a database that does not have the column yet.
+    supabase.from("payments").select("*").eq("member_id", __authUserId).order("created_at", { ascending: false }),
+    supabase.from("profiles").select("first_name,last_name,email,stripe_customer_id").eq("id", __authUserId).maybeSingle(),
   ]);
 
   const invoices = (invData as Invoice[]) ?? [];
   const payments = (payData as Payment[]) ?? [];
-  const prof = (profData as { first_name: string | null; last_name: string | null; email: string | null } | null) ?? null;
+  const prof = (profData as { first_name: string | null; last_name: string | null; email: string | null; stripe_customer_id?: string | null } | null) ?? null;
   const billedTo = prof
     ? ([prof.first_name, prof.last_name].filter(Boolean).join(" ") || prof.email || "")
     : "";
 
-  // A recurring product on file (Certification Sync, annual CEU-provider fee)
-  // means the member has a Stripe subscription to manage — surface the
-  // Billing Portal so they can update the card, view invoices, or cancel.
-  const hasSubscription = payments.some((p) => p.mode === "subscription");
-  const openInvoices = invoices.filter((inv) => !isPaid(inv.status) && !isVoid(inv.status));
+  // A Stripe customer on file (stored by the webhook when a checkout completes)
+  // means there is something to manage — surface the Billing Portal so the
+  // member can update the card, view Stripe's billing history, or cancel a
+  // recurring subscription. Hidden while online payments are switched off.
+  const canManageBilling = paymentsEnabled && Boolean(prof?.stripe_customer_id);
+  const openInvoices = invoices.filter((inv) => !isPaid(inv.status) && !isVoid(inv.status) && !isReversed(inv.status));
   const amountDue = openInvoices.reduce((s, inv) => s + (inv.amount_cents ?? 0), 0);
   const totalPaid =
     invoices.filter((inv) => isPaid(inv.status)).reduce((s, inv) => s + (inv.amount_cents ?? 0), 0) +
@@ -59,14 +78,14 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: { 
     <>
       <PageHero eyebrow="Member Portal" title="Invoices & Receipts" intro="View and pay invoices issued by ABCAC, and download receipts for completed payments." />
       <Section compact>
-        {hasSubscription && (
+        {canManageBilling && (
           <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-brand/15 bg-brand/[0.04] p-4">
             <p className="text-sm text-ink">
               Manage the card on file, view Stripe&apos;s billing history, or cancel a recurring subscription
-              (Certification Sync, or the annual CEU-provider credential fee).
+              (the annual CEU-provider credential fee).
             </p>
             <a href="/api/stripe/portal" className="shrink-0 rounded-lg border border-brand px-4 py-2 text-sm font-semibold text-brand hover:bg-brand/10">
-              Manage billing &amp; subscriptions
+              Manage billing / subscription
             </a>
           </div>
         )}
@@ -115,7 +134,7 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: { 
                     <td className="px-4 py-3 text-muted">{inv.description ?? "—"}</td>
                     <td className="px-4 py-3 text-muted">{fmt(inv.created_at)}</td>
                     <td className="px-4 py-3 font-semibold text-ink">{money(inv.amount_cents)}</td>
-                    <td className="px-4 py-3"><InvoicesStatusChip status={inv.status} /></td>
+                    <td className="px-4 py-3"><InvoicesStatusChip status={statusLabel(inv.status)} /></td>
                     <td className="px-4 py-3">
                       {isPaid(inv.status) ? (
                         <div className="flex items-center justify-end gap-3">
@@ -134,6 +153,10 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: { 
                       ) : isVoid(inv.status) ? (
                         <div className="flex justify-end">
                           <span className="text-xs text-muted">Closed — no payment due</span>
+                        </div>
+                      ) : isReversed(inv.status) ? (
+                        <div className="flex justify-end">
+                          <span className="text-xs text-muted">{reversedNote(inv.status, inv.refunded_cents)}</span>
                         </div>
                       ) : (
                         <div className="flex justify-end">
@@ -165,7 +188,7 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: { 
                       <td className="px-4 py-3 font-semibold text-ink">{p.product_name ?? "Payment"}</td>
                       <td className="px-4 py-3 text-muted">{fmt(p.created_at)}</td>
                       <td className="px-4 py-3 font-semibold text-ink">{money(p.amount_cents)}</td>
-                      <td className="px-4 py-3"><InvoicesStatusChip status={p.status} /></td>
+                      <td className="px-4 py-3"><InvoicesStatusChip status={statusLabel(p.status)} /></td>
                       <td className="px-4 py-3">
                         {isPaid(p.status) ? (
                           <div className="flex justify-end">
@@ -179,6 +202,10 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: { 
                                 billedTo,
                               }}
                             />
+                          </div>
+                        ) : isReversed(p.status) ? (
+                          <div className="flex justify-end">
+                            <span className="text-xs text-muted">{reversedNote(p.status, p.refunded_cents)}</span>
                           </div>
                         ) : (
                           <div className="flex justify-end text-muted">—</div>

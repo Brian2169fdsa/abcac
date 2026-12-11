@@ -300,14 +300,14 @@ export async function POST(req: Request) {
             ? "/account/applications"
             : "/account/payments";
   checkoutMetadata.portal_return_path = portalReturnPath;
-  try {
-    const session = await stripe.checkout.sessions.create({
+  const createSession = (customer: string | null) =>
+    stripe.checkout.sessions.create({
       mode: product.mode,
       line_items: lineItems,
       success_url: `${siteUrl}/checkout/success?session_id={CHECKOUT_SESSION_ID}`,
       cancel_url: `${siteUrl}${portalReturnPath}`,
-      ...(existingStripeCustomerId
-        ? { customer: existingStripeCustomerId }
+      ...(customer
+        ? { customer }
         // Guest one-time checkout does not create a Stripe Customer object by
         // default, which would leave stripe_customer_id permanently unset and
         // break the Billing Portal link (/api/stripe/portal) for a member
@@ -319,10 +319,26 @@ export async function POST(req: Request) {
       metadata: checkoutMetadata,
       ...(product.mode === "subscription" ? { subscription_data: { metadata: checkoutMetadata } } : {}),
     });
+  try {
+    let session;
+    try {
+      session = await createSession(existingStripeCustomerId);
+    } catch (error) {
+      // A stored customer id from Stripe test mode (or one deleted in Stripe)
+      // does not exist for the current key. Fall back to a fresh customer; the
+      // webhook then stores the new id on the profile.
+      if (!existingStripeCustomerId || !isMissingCustomerError(error)) throw error;
+      session = await createSession(null);
+    }
     await admin.from("payment_submissions").update({ status: "checkout_created", stripe_session_id: session.id }).eq("id", paymentSubmission.id);
     return NextResponse.json({ url: session.url });
   } catch (error) {
     console.error("checkout error", error);
     return NextResponse.json({ error: "checkout_failed" }, { status: 500 });
   }
+}
+
+function isMissingCustomerError(err: unknown) {
+  const e = err as { code?: string; param?: string } | null;
+  return e?.code === "resource_missing" && e?.param === "customer";
 }

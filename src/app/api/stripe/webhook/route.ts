@@ -47,12 +47,22 @@ export async function POST(req: Request) {
       await handleCheckoutClosed(admin, event);
     } else if (event.type === "invoice.paid") {
       await handleInvoicePaid(admin, event);
+    } else if (event.type === "charge.refunded") {
+      await handleChargeRefunded(admin, event);
+    } else if (event.type === "charge.dispute.created" || event.type === "charge.dispute.closed") {
+      await handleChargeDispute(admin, event);
+    } else if (event.type === "customer.subscription.deleted") {
+      const outcome = await handleSubscriptionDeleted(admin, event);
+      if (outcome === "duplicate") return NextResponse.json({ received: true, duplicate: true });
+    } else if (event.type === "invoice.payment_failed") {
+      const outcome = await handleInvoicePaymentFailed(admin, event);
+      if (outcome === "duplicate") return NextResponse.json({ received: true, duplicate: true });
     }
   } catch (err) {
     if (err instanceof PaymentRecordError) {
       // The payment row IS the record. If we could not write it, tell Stripe so
       // it retries the delivery instead of silently losing the payment.
-      console.error("payments insert failed — asking Stripe to retry:", err.message);
+      console.error("payment record write failed — asking Stripe to retry:", err.message);
       return NextResponse.json({ error: "payment_record_failed" }, { status: 500 });
     }
     console.error("webhook side-effect error", err);
@@ -64,7 +74,11 @@ export async function POST(req: Request) {
 
 type Admin = ReturnType<typeof createSupabaseAdminClient>;
 
-/** Thrown when the `payments` insert fails for a reason other than a duplicate. */
+/**
+ * Thrown when the payment record could not be written (or the row it belongs to
+ * could not be looked up) for a reason other than a duplicate. The route answers
+ * 5xx so Stripe redelivers the event.
+ */
 class PaymentRecordError extends Error {}
 
 async function handleCheckoutCompleted(admin: Admin, event: Stripe.Event): Promise<"recorded" | "duplicate" | "skipped"> {
@@ -311,6 +325,477 @@ async function handleInvoicePaid(admin: Admin, event: Stripe.Event) {
     currency: invoice.currency ?? "usd",
     stripeReference: String(invoice.id),
   });
+}
+
+// ── Refunds and disputes ─────────────────────────────────────────────────────
+//
+// These events arrive long after checkout and describe a Stripe Charge, not a
+// Checkout Session, so the first job is finding the `payments` row the charge
+// settled. Nothing here revokes a credential, an application or an exam
+// registration: the row is corrected so Admin → Finance shows the truth, and a
+// staff task asks a person to decide what (if anything) follows.
+
+/** Statuses of a row that represents money that actually arrived at some point. */
+const SETTLED_PAYMENT_STATUSES = ["paid", "partially_refunded", "refunded", "disputed", "dispute_lost"];
+const DISPUTE_STATUSES = ["disputed", "dispute_lost"];
+
+interface SettledPayment {
+  id: string;
+  member_id: string | null;
+  payment_submission_id: string | null;
+  stripe_session_id: string | null;
+  product_name: string | null;
+  amount_cents: number | null;
+  currency: string | null;
+  status: string | null;
+  refunded_cents: number | null;
+}
+
+function stripeId(value: unknown): string | null {
+  if (typeof value === "string") return value || null;
+  if (value && typeof value === "object" && typeof (value as { id?: unknown }).id === "string") {
+    return (value as { id: string }).id;
+  }
+  return null;
+}
+
+/** The settled `payments` row recorded under a Checkout Session id or a Stripe Invoice id. */
+async function findSettledPayment(admin: Admin, reference: string): Promise<SettledPayment | null> {
+  const { data, error } = await admin.from("payments")
+    .select("id,member_id,payment_submission_id,stripe_session_id,product_name,amount_cents,currency,status,refunded_cents")
+    .eq("stripe_session_id", reference)
+    .in("status", SETTLED_PAYMENT_STATUSES)
+    .order("created_at", { ascending: true })
+    .limit(1)
+    .maybeSingle();
+  // A failed read must not be mistaken for "not one of ours" — retry instead.
+  if (error) throw new PaymentRecordError(`payments lookup failed: ${error.message ?? "unknown error"}`);
+  return (data as SettledPayment | null) ?? null;
+}
+
+/**
+ * Resolve a Stripe charge to the `payments` row it settled. `payments` stores
+ * the Checkout Session id (one-time payments and the first subscription charge)
+ * or the Stripe Invoice id (subscription renewals), so the charge's
+ * payment_intent / invoice is walked back to one of those. Returns null when the
+ * charge does not belong to any payment this portal recorded.
+ */
+async function findPaymentForCharge(
+  admin: Admin,
+  ref: { paymentIntentId: string | null; invoiceId: string | null },
+): Promise<SettledPayment | null> {
+  try {
+    let invoiceId = ref.invoiceId;
+
+    // Subscription renewal: recorded by invoice.paid under the invoice id.
+    if (invoiceId) {
+      const renewal = await findSettledPayment(admin, invoiceId);
+      if (renewal) return renewal;
+    }
+
+    if (ref.paymentIntentId) {
+      // One-time payment: the Checkout Session that created this payment intent.
+      const sessions = await stripe.checkout.sessions.list({ payment_intent: ref.paymentIntentId, limit: 1 });
+      const sessionId = sessions.data[0]?.id;
+      if (sessionId) return await findSettledPayment(admin, sessionId);
+
+      // No session and no invoice on the event (newer API versions drop
+      // charge.invoice): ask Stripe which invoice the payment intent paid.
+      if (!invoiceId) {
+        const intent = await stripe.paymentIntents.retrieve(ref.paymentIntentId);
+        invoiceId = stripeId((intent as unknown as { invoice?: unknown }).invoice);
+        if (invoiceId) {
+          const renewal = await findSettledPayment(admin, invoiceId);
+          if (renewal) return renewal;
+        }
+      }
+    }
+
+    // First charge of a subscription: recorded under the subscription's Checkout Session.
+    if (invoiceId) {
+      const invoice = await stripe.invoices.retrieve(invoiceId) as unknown as {
+        subscription?: unknown;
+        parent?: { subscription_details?: { subscription?: unknown } | null } | null;
+      };
+      const subscriptionId = stripeId(invoice.subscription) ?? stripeId(invoice.parent?.subscription_details?.subscription);
+      if (subscriptionId) {
+        const sessions = await stripe.checkout.sessions.list({ subscription: subscriptionId, limit: 1 });
+        const sessionId = sessions.data[0]?.id;
+        if (sessionId) return await findSettledPayment(admin, sessionId);
+      }
+    }
+    return null;
+  } catch (err) {
+    if (err instanceof PaymentRecordError) throw err;
+    // Stripe lookup failed (network, rate limit): retry rather than drop the event.
+    throw new PaymentRecordError(`charge lookup failed: ${String(err)}`);
+  }
+}
+
+function formatMoney(cents: number, currency: string | null | undefined) {
+  return new Intl.NumberFormat("en-US", { style: "currency", currency: (currency || "usd").toUpperCase() }).format(cents / 100);
+}
+
+/**
+ * Staff-facing alert: an internal task (never shown to the member), the same
+ * ClickUp push other staff tasks use, and an email to the ABCAC inbox. Every
+ * step is best-effort — the corrected payment row is the record.
+ */
+async function alertStaff(
+  admin: Admin,
+  alert: { memberId: string | null; title: string; detail: string; priority: "normal" | "high"; adminPath: string },
+) {
+  try {
+    const { error } = await admin.from("member_tasks").insert({
+      member_id: alert.memberId,
+      title: alert.title,
+      detail: alert.detail,
+      status: "open",
+      priority: alert.priority,
+      visible_to_member: false,
+    });
+    if (error) console.error("staff task for payment event skipped:", error.message);
+    void pushTaskToClickUp({
+      title: alert.title,
+      detail: alert.detail,
+      priority: alert.priority,
+      adminUrl: `${process.env.NEXT_PUBLIC_SITE_URL ?? ""}${alert.adminPath}`,
+    });
+    await sendEmail({
+      to: siteConfig.contact.email,
+      subject: alert.title,
+      html: `
+<div style="font-family:sans-serif;max-width:620px;margin:0 auto;color:#111">
+  <h2 style="color:#861f24">${escapeHtml(alert.title)}</h2>
+  <p>${escapeHtml(alert.detail)}</p>
+  <p><a href="${escapeHtml(process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000")}${escapeHtml(alert.adminPath)}">Open in the Finance dashboard</a></p>
+</div>`.trim(),
+    });
+  } catch (err) {
+    console.error("staff alert for payment event skipped:", err);
+  }
+}
+
+async function notifyMemberBilling(admin: Admin, memberId: string | null, title: string, body: string) {
+  if (!memberId) return;
+  try {
+    const { error } = await admin.from("notifications").insert({
+      member_id: memberId,
+      category: "billing",
+      title,
+      body,
+      link: "/account/invoices",
+    });
+    if (error) console.error("billing notification skipped:", error.message);
+  } catch (err) {
+    console.error("billing notification skipped:", err);
+  }
+}
+
+/**
+ * Mirror a refund / dispute onto the admin-issued invoice this charge paid, if
+ * any. The invoice is matched by the payment intent the webhook stored when it
+ * marked the invoice paid, and scoped to the paying member.
+ */
+async function updateLinkedInvoice(
+  admin: Admin,
+  payment: SettledPayment,
+  paymentIntentId: string | null,
+  patch: { status: string; refunded_cents?: number },
+) {
+  if (!paymentIntentId || !payment.member_id) return;
+  let query = admin.from("invoices").update(patch)
+    .eq("stripe_payment_intent", paymentIntentId)
+    .eq("member_id", payment.member_id);
+  // Stripe reports refunds cumulatively; never let a late event lower the figure.
+  if (typeof patch.refunded_cents === "number") query = query.lt("refunded_cents", patch.refunded_cents);
+  const { error } = await query;
+  if (error) throw new PaymentRecordError(`invoice update failed: ${error.message ?? "unknown error"}`);
+}
+
+/**
+ * charge.refunded — full or partial. `amount_refunded` is the running total for
+ * the charge, so the handler is idempotent by value: a redelivered (or older)
+ * event carries a total the row already has and changes nothing.
+ */
+async function handleChargeRefunded(admin: Admin, event: Stripe.Event) {
+  const charge = event.data.object as Stripe.Charge;
+  const paymentIntentId = stripeId(charge.payment_intent);
+  const payment = await findPaymentForCharge(admin, {
+    paymentIntentId,
+    invoiceId: stripeId((charge as unknown as { invoice?: unknown }).invoice),
+  });
+  if (!payment) {
+    console.warn("charge.refunded for a charge with no recorded payment — ignored", charge.id);
+    return;
+  }
+
+  const refundedCents = charge.amount_refunded ?? 0;
+  if (refundedCents <= (payment.refunded_cents ?? 0)) return; // already recorded
+
+  const chargedCents = charge.amount ?? payment.amount_cents ?? 0;
+  const fullyRefunded = charge.refunded === true || refundedCents >= chargedCents;
+  const refundStatus = fullyRefunded ? "refunded" : "partially_refunded";
+  // A dispute outranks a refund: keep the dispute status, still record the amount.
+  const status = DISPUTE_STATUSES.includes(payment.status ?? "") ? String(payment.status) : refundStatus;
+
+  // Invoice first (re-runnable), then the payment row, which is the idempotency
+  // point: if anything before it fails the retry starts again from the top.
+  await updateLinkedInvoice(admin, payment, paymentIntentId, { status, refunded_cents: refundedCents });
+
+  const { data: changed, error } = await admin.from("payments")
+    .update({ status, refunded_cents: refundedCents })
+    .eq("id", payment.id)
+    .lt("refunded_cents", refundedCents)
+    .select("id");
+  if (error) throw new PaymentRecordError(`payment refund update failed: ${error.message ?? "unknown error"}`);
+  if (!changed || changed.length === 0) return; // a concurrent delivery got there first
+
+  if (fullyRefunded && payment.payment_submission_id) {
+    try {
+      await admin.from("payment_submissions").update({ status: "refunded" }).eq("id", payment.payment_submission_id);
+    } catch (err) {
+      console.error("payment submission refund mark skipped:", err);
+    }
+  }
+
+  const productName = payment.product_name || "ABCAC payment";
+  const refunded = formatMoney(refundedCents, payment.currency ?? charge.currency);
+  const charged = formatMoney(chargedCents, payment.currency ?? charge.currency);
+  await alertStaff(admin, {
+    memberId: payment.member_id,
+    title: `${fullyRefunded ? "Refund" : "Partial refund"} recorded: ${productName}`,
+    detail: `Stripe refunded ${refunded} of ${charged} for "${productName}" (Stripe reference ${payment.stripe_session_id ?? charge.id}). The payment now shows as ${status.replace(/_/g, " ")} in Finance. Nothing else was changed: review whether the related application, credential or registration needs follow-up.`,
+    priority: "normal",
+    adminPath: `/admin/finance/payments/${payment.id}`,
+  });
+  await notifyMemberBilling(
+    admin,
+    payment.member_id,
+    fullyRefunded ? "Refund issued" : "Partial refund issued",
+    `ABCAC refunded ${refunded} for ${productName}. It can take 5 to 10 business days to appear on your statement.`,
+  );
+}
+
+/**
+ * charge.dispute.created / charge.dispute.closed — a cardholder chargeback.
+ * Opened: the payment reads "disputed". Closed and lost: "dispute_lost". Closed
+ * in ABCAC's favour: back to what it was (paid, or its refund status).
+ */
+async function handleChargeDispute(admin: Admin, event: Stripe.Event) {
+  const dispute = event.data.object as Stripe.Dispute;
+  let paymentIntentId = stripeId(dispute.payment_intent);
+  let invoiceId: string | null = null;
+  const chargeId = stripeId(dispute.charge);
+  if (!paymentIntentId && chargeId) {
+    try {
+      const charge = await stripe.charges.retrieve(chargeId);
+      paymentIntentId = stripeId(charge.payment_intent);
+      invoiceId = stripeId((charge as unknown as { invoice?: unknown }).invoice);
+    } catch (err) {
+      throw new PaymentRecordError(`dispute charge lookup failed: ${String(err)}`);
+    }
+  }
+  const payment = await findPaymentForCharge(admin, { paymentIntentId, invoiceId });
+  if (!payment) {
+    console.warn(`${event.type} for a charge with no recorded payment — ignored`, dispute.id);
+    return;
+  }
+
+  const current = payment.status ?? "";
+  let next: string;
+  if (event.type === "charge.dispute.created") {
+    if (current === "dispute_lost") return; // the close already arrived
+    next = "disputed";
+  } else if (dispute.status === "lost") {
+    next = "dispute_lost";
+  } else if (dispute.status === "won" || dispute.status === "warning_closed") {
+    if (current !== "disputed") return; // nothing to restore
+    const refundedCents = payment.refunded_cents ?? 0;
+    next = refundedCents <= 0 ? "paid" : refundedCents >= (payment.amount_cents ?? 0) ? "refunded" : "partially_refunded";
+  } else {
+    return; // closed with a status that does not settle the dispute
+  }
+  if (next === current) return; // already recorded
+
+  await updateLinkedInvoice(admin, payment, paymentIntentId, { status: next });
+
+  // Compare-and-set on the status we read, so a redelivery cannot alert twice.
+  const { data: changed, error } = await admin.from("payments")
+    .update({ status: next })
+    .eq("id", payment.id)
+    .eq("status", current)
+    .select("id");
+  if (error) throw new PaymentRecordError(`payment dispute update failed: ${error.message ?? "unknown error"}`);
+  if (!changed || changed.length === 0) return;
+
+  const productName = payment.product_name || "ABCAC payment";
+  const amount = formatMoney(dispute.amount ?? payment.amount_cents ?? 0, payment.currency ?? dispute.currency);
+  const reference = `Stripe dispute ${dispute.id}, payment reference ${payment.stripe_session_id ?? chargeId ?? "unknown"}`;
+  if (next === "disputed") {
+    const dueBy = dispute.evidence_details?.due_by
+      ? new Date(dispute.evidence_details.due_by * 1000).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" })
+      : null;
+    await alertStaff(admin, {
+      memberId: payment.member_id,
+      title: `Payment disputed: ${productName}`,
+      detail: `The cardholder's bank opened a dispute (chargeback) for ${amount} on "${productName}". Reason given: ${dispute.reason || "not stated"}. ${dueBy ? `Evidence is due in the Stripe dashboard by ${dueBy}. ` : "Respond in the Stripe dashboard before the evidence deadline. "}${reference}. Nothing was changed on the member's record.`,
+      priority: "high",
+      adminPath: `/admin/finance/payments/${payment.id}`,
+    });
+  } else {
+    await alertStaff(admin, {
+      memberId: payment.member_id,
+      title: `Dispute ${next === "dispute_lost" ? "lost" : "closed in ABCAC's favour"}: ${productName}`,
+      detail: next === "dispute_lost"
+        ? `The dispute for ${amount} on "${productName}" was decided for the cardholder and the funds were returned to them. ${reference}. Nothing was changed on the member's record: review whether the related application, credential or registration needs follow-up.`
+        : `The dispute for ${amount} on "${productName}" was closed in ABCAC's favour. The payment shows as ${next.replace(/_/g, " ")} again. ${reference}.`,
+      priority: next === "dispute_lost" ? "high" : "normal",
+      adminPath: `/admin/finance/payments/${payment.id}`,
+    });
+  }
+}
+
+// ── Subscription lifecycle (annual CEU-provider fee) ─────────────────────────
+//
+// There is no subscriptions table: a subscription is the `payments` rows its
+// charges produced. Its end, and a declined renewal, are recorded the same way
+// — a row keyed by stripe_event_id, so UNIQUE(stripe_event_id) is the
+// idempotency point exactly as it is for a payment. Neither status is "paid",
+// so revenue totals and the paid-payment automations never count these rows.
+
+/** Member who owns a Stripe customer: the stored customer id, else our own subscription metadata. */
+async function resolveSubscriptionMember(admin: Admin, customer: unknown, metadataMemberId?: string | null): Promise<string | null> {
+  const customerId = stripeId(customer);
+  if (customerId) {
+    const { data, error } = await admin.from("profiles").select("id").eq("stripe_customer_id", customerId).maybeSingle();
+    if (error) throw new PaymentRecordError(`profile lookup failed: ${error.message ?? "unknown error"}`);
+    if (data?.id) return data.id as string;
+  }
+  if (metadataMemberId) {
+    const { data, error } = await admin.from("profiles").select("id").eq("id", metadataMemberId).maybeSingle();
+    if (error) throw new PaymentRecordError(`profile lookup failed: ${error.message ?? "unknown error"}`);
+    if (data?.id) return data.id as string;
+  }
+  return null;
+}
+
+async function handleSubscriptionDeleted(admin: Admin, event: Stripe.Event): Promise<"recorded" | "duplicate" | "ignored"> {
+  const subscription = event.data.object as Stripe.Subscription;
+  const meta = subscription.metadata ?? {};
+  const memberId = await resolveSubscriptionMember(admin, subscription.customer, meta.member_id);
+  if (!memberId) {
+    console.warn("customer.subscription.deleted for an unknown customer — ignored", subscription.id);
+    return "ignored";
+  }
+
+  const productName = meta.product_name || "Subscription";
+  const recorded = await writePayment(admin, {
+    member_id: memberId,
+    payment_submission_id: meta.payment_submission_id || null,
+    stripe_session_id: subscription.id,
+    stripe_event_id: event.id,
+    slug: meta.slug ?? "",
+    product_name: productName,
+    amount_cents: 0,
+    currency: subscription.currency ?? "usd",
+    mode: "subscription",
+    credential_level: null,
+    exam_mode: null,
+    status: "subscription_cancelled",
+  });
+  if (recorded === "duplicate") return "duplicate";
+
+  const reason = subscription.cancellation_details?.reason;
+  const why = reason === "payment_failed"
+    ? "Stripe ended it after the renewal charge kept failing."
+    : reason === "payment_disputed"
+      ? "Stripe ended it because a payment was disputed."
+      : "It was cancelled by the member in the billing portal or by staff in Stripe.";
+  await alertStaff(admin, {
+    memberId,
+    title: `Subscription ended: ${productName}`,
+    detail: `The recurring subscription for "${productName}" has ended and will not renew (Stripe subscription ${subscription.id}). ${why} Nothing was changed on the member's record: review their approved-provider standing.`,
+    priority: "high",
+    adminPath: `/admin/members/${memberId}`,
+  });
+  await notifyMemberBilling(
+    admin,
+    memberId,
+    "Subscription ended",
+    `Your recurring payment for ${productName} has ended and will not renew. Contact ABCAC if this was not intended.`,
+  );
+  return "recorded";
+}
+
+/**
+ * invoice.payment_failed — a subscription renewal charge was declined. Stripe
+ * retries the same invoice several times; the first failure is recorded and the
+ * later attempts are skipped so staff get one task per missed renewal.
+ */
+async function handleInvoicePaymentFailed(admin: Admin, event: Stripe.Event): Promise<"recorded" | "duplicate" | "ignored"> {
+  const invoice = event.data.object as Stripe.Invoice;
+  const billingReason = String(invoice.billing_reason ?? "");
+  // Only renewals. The first invoice of a subscription fails inside Checkout,
+  // where the member sees the decline and no payment was ever recorded.
+  if (!billingReason.startsWith("subscription") || billingReason === "subscription_create") return "ignored";
+  if (!invoice.id) return "ignored";
+
+  const invoiceWithMetadata = invoice as Stripe.Invoice & {
+    subscription_details?: { metadata?: Record<string, string> | null } | null;
+    parent?: { subscription_details?: { metadata?: Record<string, string> | null } | null } | null;
+  };
+  const meta = invoiceWithMetadata.subscription_details?.metadata
+    ?? invoiceWithMetadata.parent?.subscription_details?.metadata
+    ?? {};
+  const memberId = await resolveSubscriptionMember(admin, invoice.customer, meta.member_id);
+  if (!memberId) {
+    console.warn("invoice.payment_failed for an unknown customer — ignored", invoice.id);
+    return "ignored";
+  }
+
+  const { data: earlier, error: earlierError } = await admin.from("payments")
+    .select("id")
+    .eq("stripe_session_id", invoice.id)
+    .eq("status", "failed")
+    .limit(1)
+    .maybeSingle();
+  if (earlierError) throw new PaymentRecordError(`payments lookup failed: ${earlierError.message ?? "unknown error"}`);
+  if (earlier) return "duplicate";
+
+  const productName = meta.product_name || invoice.lines?.data?.[0]?.description || "Subscription renewal";
+  const amountCents = invoice.amount_due ?? 0;
+  const recorded = await writePayment(admin, {
+    member_id: memberId,
+    payment_submission_id: meta.payment_submission_id || null,
+    stripe_session_id: invoice.id,
+    stripe_event_id: event.id,
+    slug: meta.slug ?? "",
+    product_name: productName,
+    amount_cents: amountCents,
+    currency: invoice.currency ?? "usd",
+    mode: "subscription",
+    credential_level: null,
+    exam_mode: null,
+    status: "failed",
+  });
+  if (recorded === "duplicate") return "duplicate";
+
+  const amount = formatMoney(amountCents, invoice.currency);
+  await alertStaff(admin, {
+    memberId,
+    title: `Renewal payment failed: ${productName}`,
+    detail: `The renewal charge of ${amount} for "${productName}" was declined (Stripe invoice ${invoice.id}). Stripe will retry automatically and the member has been asked to update their card. Nothing was changed on the member's record.`,
+    priority: "normal",
+    adminPath: `/admin/members/${memberId}`,
+  });
+  await notifyMemberBilling(
+    admin,
+    memberId,
+    "Renewal payment failed",
+    `We could not charge your card ${amount} for ${productName}. Open Invoices & Receipts and choose "Manage billing" to update your card.`,
+  );
+  return "recorded";
 }
 
 interface PaymentRow {

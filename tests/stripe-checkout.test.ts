@@ -344,6 +344,35 @@ describe("POST /api/stripe/checkout", () => {
     expect(arg.metadata.exam_mode).toBe("remote");
   });
 
+  it("falls back to a fresh customer when the stored id does not exist for this Stripe key", async () => {
+    serverClient = fakeProfileClient({
+      user: { id: "member-1", email: "jamie@example.com" },
+      profile: { stripe_customer_id: "cus_test_mode" },
+    });
+    sessionsCreate
+      .mockRejectedValueOnce(Object.assign(new Error("No such customer"), { code: "resource_missing", param: "customer" }))
+      .mockResolvedValueOnce({ id: "cs_test", url: "https://stripe.test/session" });
+    const res = await POST(req({ slug: "initial-cert" }));
+    expect(res.status).toBe(200);
+    expect(sessionsCreate).toHaveBeenCalledTimes(2);
+    expect(sessionsCreate.mock.calls[0][0].customer).toBe("cus_test_mode");
+    const retry = sessionsCreate.mock.calls[1][0];
+    expect(retry.customer).toBeUndefined();
+    expect(retry.customer_email).toBe("jamie@example.com");
+    expect(retry.customer_creation).toBe("always");
+  });
+
+  it("does not retry a checkout that failed for any other reason", async () => {
+    serverClient = fakeProfileClient({
+      user: { id: "member-1", email: "jamie@example.com" },
+      profile: { stripe_customer_id: "cus_existing" },
+    });
+    sessionsCreate.mockRejectedValue(new Error("card network down"));
+    const res = await POST(req({ slug: "initial-cert" }));
+    expect(res.status).toBe(500);
+    expect(sessionsCreate).toHaveBeenCalledTimes(1);
+  });
+
   it("falls back to customer_email for a member without a stored customer id", async () => {
     serverClient = fakeProfileClient({
       user: { id: "user-2", email: "m2@example.com" },

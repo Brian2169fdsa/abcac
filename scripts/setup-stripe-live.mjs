@@ -3,7 +3,9 @@
 // product that doesn't have one yet, write the results into
 // src/data/stripe-price-map.live.json, and create the live webhook endpoint
 // this app needs (checkout.session.completed/async_payment_succeeded/expired/
-// async_payment_failed, invoice.paid) pointed at /api/stripe/webhook.
+// async_payment_failed, invoice.paid, invoice.payment_failed, charge.refunded,
+// charge.dispute.created/closed, customer.subscription.deleted) pointed at
+// /api/stripe/webhook.
 //
 // This CANNOT be run from the Claude Code sandbox — that session's network
 // policy blocks api.stripe.com. Run it yourself, anywhere with real internet
@@ -79,6 +81,11 @@ const neededEvents = [
   "checkout.session.expired",
   "checkout.session.async_payment_failed",
   "invoice.paid",
+  "invoice.payment_failed",
+  "charge.refunded",
+  "charge.dispute.created",
+  "charge.dispute.closed",
+  "customer.subscription.deleted",
 ];
 
 const existing = await stripe.webhookEndpoints.list({ limit: 100 });
@@ -88,6 +95,17 @@ if (match) {
   console.log(`\nA webhook endpoint for ${webhookUrl} already exists (${match.id}).`);
   console.log("Its signing secret can't be retrieved again — if you don't already have it saved,");
   console.log("delete and recreate this endpoint in the Stripe Dashboard, or roll its secret there.");
+  // An endpoint created before the refund / dispute / subscription events were
+  // handled is not subscribed to them. Add the missing ones (the signing secret
+  // is unchanged). "*" already receives everything.
+  const subscribed = match.enabled_events ?? [];
+  const missing = subscribed.includes("*") ? [] : neededEvents.filter((e) => !subscribed.includes(e));
+  if (missing.length > 0) {
+    await stripe.webhookEndpoints.update(match.id, { enabled_events: [...subscribed, ...missing] });
+    console.log(`Subscribed it to ${missing.length} missing event type(s): ${missing.join(", ")}`);
+  } else {
+    console.log("It is already subscribed to every event type this app handles.");
+  }
 } else {
   const endpoint = await stripe.webhookEndpoints.create({
     url: webhookUrl,

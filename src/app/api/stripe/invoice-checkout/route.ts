@@ -36,6 +36,11 @@ export async function POST(req: Request) {
   if (["void", "voided", "canceled", "cancelled"].includes(String(invoice.status ?? ""))) {
     return NextResponse.json({ error: "invoice_not_payable" }, { status: 409 });
   }
+  // Already settled once and then refunded or disputed (set by the Stripe
+  // webhook). Charging it again is a staff decision — they issue a new invoice.
+  if (["refunded", "partially_refunded", "disputed", "dispute_lost"].includes(String(invoice.status ?? ""))) {
+    return NextResponse.json({ error: "invoice_not_payable" }, { status: 409 });
+  }
 
   const firstName = String(user.user_metadata?.first_name || user.user_metadata?.given_name || "Member").trim();
   const lastName = String(user.user_metadata?.last_name || user.user_metadata?.family_name || "Account holder").trim();
@@ -61,9 +66,19 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "payment_form_save_failed" }, { status: 500 });
   }
 
-  const siteUrl = requestOrigin(req);
+  // Reuse the member's Stripe customer when one is on file; otherwise have
+  // Checkout create one. A one-time payment creates no Customer by default,
+  // which would leave profiles.stripe_customer_id unset (the webhook stores it
+  // from the completed session) and the Billing Portal link with nothing to open.
+  let existingStripeCustomerId: string | null = null;
   try {
-    const session = await stripe.checkout.sessions.create({
+    const { data: profile } = await admin.from("profiles").select("stripe_customer_id").eq("id", user.id).maybeSingle();
+    existingStripeCustomerId = profile?.stripe_customer_id ?? null;
+  } catch { /* no stored customer — Checkout creates one */ }
+
+  const siteUrl = requestOrigin(req);
+  const createSession = (customer: string | null) =>
+    stripe.checkout.sessions.create({
       mode: "payment",
       line_items: [{
         quantity: 1,
@@ -73,7 +88,9 @@ export async function POST(req: Request) {
           product_data: { name: invoice.description, description: `Invoice ${invoice.invoice_number}` },
         },
       }],
-      customer_email: payerEmail,
+      ...(customer
+        ? { customer }
+        : { customer_email: payerEmail, customer_creation: "always" as const }),
       client_reference_id: user.id,
       metadata: {
         invoice_id: invoice.id,
@@ -88,10 +105,25 @@ export async function POST(req: Request) {
       success_url: `${siteUrl}/account/invoices?paid=1`,
       cancel_url: `${siteUrl}/account/invoices`,
     });
+  try {
+    let session;
+    try {
+      session = await createSession(existingStripeCustomerId);
+    } catch (err) {
+      // A stored customer id from Stripe test mode (or one deleted in Stripe)
+      // does not exist for the current key. Fall back to a fresh customer.
+      if (!existingStripeCustomerId || !isMissingCustomerError(err)) throw err;
+      session = await createSession(null);
+    }
     await admin.from("payment_submissions").update({ status: "checkout_created", stripe_session_id: session.id }).eq("id", paymentSubmission.id);
     return NextResponse.json({ url: session.url });
   } catch (err) {
     console.error("invoice checkout error", err);
     return NextResponse.json({ error: "checkout_failed" }, { status: 500 });
   }
+}
+
+function isMissingCustomerError(err: unknown) {
+  const e = err as { code?: string; param?: string } | null;
+  return e?.code === "resource_missing" && e?.param === "customer";
 }

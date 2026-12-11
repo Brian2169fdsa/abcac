@@ -31,7 +31,8 @@ export async function GET(req: Request) {
       .eq("id", user.id)
       .maybeSingle();
 
-    customerId = profile?.stripe_customer_id ?? null;
+    const storedCustomerId: string | null = profile?.stripe_customer_id ?? null;
+    customerId = storedCustomerId;
 
     if (!customerId) {
       // Fall back to the email-based lookup for members who checked out before
@@ -44,10 +45,22 @@ export async function GET(req: Request) {
       return NextResponse.redirect(new URL("/account", siteUrl));
     }
 
-    const session = await stripe.billingPortal.sessions.create({
-      customer: customerId,
-      return_url: `${siteUrl}/account`,
-    });
+    const openPortal = (customer: string) =>
+      stripe.billingPortal.sessions.create({ customer, return_url: `${siteUrl}/account/invoices` });
+
+    let session;
+    try {
+      session = await openPortal(customerId);
+    } catch (err) {
+      // The stored id can be a Stripe test-mode customer (or one deleted in
+      // Stripe) that the current key cannot see. Try the member's email once.
+      const e = err as { code?: string; param?: string } | null;
+      if (!storedCustomerId || e?.code !== "resource_missing" || e?.param !== "customer") throw err;
+      const customers = await stripe.customers.list({ email: user.email, limit: 1 });
+      const fallbackId = customers.data[0]?.id;
+      if (!fallbackId || fallbackId === storedCustomerId) throw err;
+      session = await openPortal(fallbackId);
+    }
     return NextResponse.redirect(session.url);
   } catch (err) {
     console.error("billing portal error", err);

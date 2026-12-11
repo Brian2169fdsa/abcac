@@ -33,7 +33,7 @@ function fakeServer(user: { id: string; email?: string } | null) {
 }
 
 // Admin client whose .from("invoices").select().eq().single() resolves to `invoice`.
-function fakeAdmin(invoice: Record<string, unknown> | null) {
+function fakeAdmin(invoice: Record<string, unknown> | null, profile: { stripe_customer_id?: string | null } | null = null) {
   const calls: { table: string; op: string; payload: unknown }[] = [];
   return {
     calls,
@@ -44,6 +44,7 @@ function fakeAdmin(invoice: Record<string, unknown> | null) {
       b.select = () => b;
       b.eq = () => b;
       b.single = async () => ({ data: table === "payment_submissions" ? { id: "ps-invoice" } : invoice, error: null });
+      b.maybeSingle = async () => ({ data: table === "profiles" ? profile : null, error: null });
       return b;
     },
   };
@@ -148,6 +149,45 @@ describe("POST /api/stripe/invoice-checkout", () => {
     await POST(req({ invoice_id: "inv-1" }));
     const arg = sessionsCreate.mock.calls[0][0];
     expect(arg.line_items[0].price_data.currency).toBe("usd");
+  });
+
+  it("returns 409 for an invoice that was refunded or disputed after payment", async () => {
+    for (const status of ["refunded", "partially_refunded", "disputed", "dispute_lost"]) {
+      adminClient = fakeAdmin({ ...INVOICE, status });
+      const res = await POST(req({ invoice_id: "inv-1" }));
+      expect(res.status).toBe(409);
+      expect(await res.json()).toEqual({ error: "invoice_not_payable" });
+    }
+    expect(sessionsCreate).not.toHaveBeenCalled();
+  });
+
+  it("has Checkout create a Stripe customer for a member with none on file", async () => {
+    await POST(req({ invoice_id: "inv-1" }));
+    const arg = sessionsCreate.mock.calls[0][0];
+    expect(arg.customer).toBeUndefined();
+    expect(arg.customer_email).toBe("m@example.com");
+    expect(arg.customer_creation).toBe("always");
+  });
+
+  it("reuses the member's stored Stripe customer id", async () => {
+    adminClient = fakeAdmin(INVOICE, { stripe_customer_id: "cus_existing" });
+    await POST(req({ invoice_id: "inv-1" }));
+    const arg = sessionsCreate.mock.calls[0][0];
+    expect(arg.customer).toBe("cus_existing");
+    expect(arg.customer_email).toBeUndefined();
+    expect(arg.customer_creation).toBeUndefined();
+  });
+
+  it("falls back to a fresh customer when the stored id does not exist for this Stripe key", async () => {
+    adminClient = fakeAdmin(INVOICE, { stripe_customer_id: "cus_test_mode" });
+    sessionsCreate
+      .mockRejectedValueOnce(Object.assign(new Error("No such customer"), { code: "resource_missing", param: "customer" }))
+      .mockResolvedValueOnce({ id: "cs_invoice", url: "https://stripe.test/inv-session" });
+    const res = await POST(req({ invoice_id: "inv-1" }));
+    expect(res.status).toBe(200);
+    expect(sessionsCreate).toHaveBeenCalledTimes(2);
+    expect(sessionsCreate.mock.calls[1][0].customer).toBeUndefined();
+    expect(sessionsCreate.mock.calls[1][0].customer_creation).toBe("always");
   });
 
   it("returns 500 checkout_failed when Stripe throws", async () => {
