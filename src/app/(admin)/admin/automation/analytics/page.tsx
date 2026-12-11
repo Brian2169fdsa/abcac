@@ -8,6 +8,7 @@
 // Automation console page; the admin layout already enforces the admin role.
 // All aggregation + tunables come from src/lib/automation/{analytics,catalog}.
 
+import { requireStaff } from "@/lib/auth/current-user";
 import Link from "next/link";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { getAutomationAnalytics } from "@/lib/automation/analytics";
@@ -63,6 +64,8 @@ export default async function AutomationAnalyticsPage({
 }: {
   searchParams: { days?: string | string[] };
 }) {
+  // Staff gate in the page itself (not only middleware/layout).
+  await requireStaff();
   const days = clampDays(searchParams.days);
   const sb = createSupabaseServerClient();
   const analytics = await getAutomationAnalytics(sb, { days });

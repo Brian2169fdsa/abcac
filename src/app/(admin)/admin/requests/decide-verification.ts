@@ -1,30 +1,26 @@
 "use server";
 
+import { revalidatePath } from "next/cache";
 import { createSupabaseServerClient, createSupabaseAdminClient } from "@/lib/supabase/server";
 import { siteConfig } from "@/lib/site-config";
 import { isAdminRole } from "@/lib/auth/roles";
 import { generateVerificationLetterPdf } from "@/lib/verification-letter-pdf";
 
-type DecisionResult = { ok: true } | { ok: false; error: string };
+// `noteSaved: false` means the decision was recorded but the staff note could
+// not be stored because migration 059 (verification_requests.admin_notes) has
+// not been applied yet. The UI tells staff so the reason is not silently lost.
+type DecisionResult = { ok: true; noteSaved?: boolean } | { ok: false; error: string };
 
-// Admin one-click Verified / Not Verified decision for a verification_requests
-// row. ADMIN-GATED: re-checks portal_role='admin' on the cookie-bound session
-// (never trusts the client). Writes verification_result + verified_at + status,
-// generates a downloadable letter PDF (stored for the member when the request
-// came from the portal), emails the requester the outcome with the letter
-// attached, and — when the request has a member — separately notifies that
-// member directly (previously only the third-party requester/recipient was
-// ever emailed).
-export async function decideVerification(
-  id: string,
-  result: "verified" | "not_verified",
-): Promise<DecisionResult> {
-  if (!id || (result !== "verified" && result !== "not_verified")) {
-    return { ok: false, error: "bad_request" };
-  }
+const MAX_NOTE = 2000;
 
-  // 1. Admin gate — the cookie-bound client respects RLS; confirm the caller is
-  //    an admin before doing anything with the service role.
+/** True when a PostgREST/Postgres error is "that column does not exist". */
+function isMissingNoteColumn(error: { message?: string; code?: string } | null | undefined): boolean {
+  if (!error) return false;
+  if (error.code === "PGRST204" || error.code === "42703") return true;
+  return /admin_notes/.test(error.message ?? "");
+}
+
+async function requireStaff(): Promise<{ ok: true; userId: string } | { ok: false; error: string }> {
   const sb = createSupabaseServerClient();
   const {
     data: { user },
@@ -36,25 +32,78 @@ export async function decideVerification(
     .eq("id", user.id)
     .maybeSingle();
   if (!isAdminRole(profile?.portal_role)) return { ok: false, error: "forbidden" };
+  return { ok: true, userId: user.id };
+}
+
+// Admin Verified / Not Verified decision for a verification_requests row.
+// ADMIN-GATED: re-checks the staff role on the cookie-bound session (never
+// trusts the client). Writes verification_result + verified_at + status and the
+// optional staff note (admin_notes, migration 059 — shown to the member as
+// "Note from ABCAC"), generates a downloadable letter PDF (stored for the
+// member when the request came from the portal), emails the requester the
+// outcome with the letter attached, and — when the request has a member —
+// separately notifies that member directly.
+export async function decideVerification(
+  id: string,
+  result: "verified" | "not_verified",
+  note?: string,
+): Promise<DecisionResult> {
+  if (!id || (result !== "verified" && result !== "not_verified")) {
+    return { ok: false, error: "bad_request" };
+  }
+  const staffNote = typeof note === "string" ? note.trim().slice(0, MAX_NOTE) : "";
+
+  // 1. Admin gate — confirm the caller is staff before using the service role.
+  const gate = await requireStaff();
+  if (!gate.ok) return gate;
+  const user = { id: gate.userId };
+
+  const admin = createSupabaseAdminClient();
+
+  // 1b. The request must exist and still be pending. Deciding it twice (double
+  //     click, two staff on the same queue) would regenerate the letter and
+  //     email everyone again.
+  const { data: current, error: loadError } = await admin
+    .from("verification_requests")
+    .select("*")
+    .eq("id", id)
+    .maybeSingle();
+  if (loadError) return { ok: false, error: loadError.message };
+  if (!current) return { ok: false, error: "not_found" };
+  if (current.status && current.status !== "pending") return { ok: false, error: "already_decided" };
 
   // 2. Write the decision. Map onto the request status so existing queues stay
   //    consistent: verified -> completed, not_verified -> rejected.
   const status = result === "verified" ? "completed" : "rejected";
   const decidedAt = new Date().toISOString();
-  const admin = createSupabaseAdminClient();
-  const { data: row, error } = await admin
+  const patch = {
+    verification_result: result,
+    verified_at: decidedAt,
+    completed_at: decidedAt,
+    status,
+  };
+  const returning =
+    "member_id,requester_email,recipient_email,requester_name,recipient_name,subject_name,subject_cert_number,purpose";
+
+  // admin_notes is written on every decision (null clears a note left by an
+  // earlier, reopened decision). If the column does not exist yet (migration
+  // 059 not applied) the decision is retried without it.
+  let noteSaved = true;
+  let { data: row, error } = await admin
     .from("verification_requests")
-    .update({
-      verification_result: result,
-      verified_at: decidedAt,
-      completed_at: decidedAt,
-      status,
-    })
+    .update({ ...patch, admin_notes: staffNote || null })
     .eq("id", id)
-    .select(
-      "member_id,requester_email,recipient_email,requester_name,recipient_name,subject_name,subject_cert_number,purpose",
-    )
+    .select(returning)
     .maybeSingle();
+  if (error && isMissingNoteColumn(error)) {
+    noteSaved = !staffNote;
+    ({ data: row, error } = await admin
+      .from("verification_requests")
+      .update(patch)
+      .eq("id", id)
+      .select(returning)
+      .maybeSingle());
+  }
 
   if (error) return { ok: false, error: error.message };
 
@@ -65,7 +114,7 @@ export async function decideVerification(
       action: `verification_requests_${result}`,
       target_table: "verification_requests",
       target_id: id,
-      details: null,
+      details: staffNote ? { note: staffNote } : null,
     });
   } catch {
     /* best-effort */
@@ -174,6 +223,7 @@ export async function decideVerification(
   <h2 style="color:#1a3c5e">Your verification request has been decided</h2>
   <p>Hi ${escapeHtml(memberName)},</p>
   <p>Your ${escapeHtml(siteConfig.shortName)} verification request${row?.recipient_name ? ` for ${escapeHtml(row.recipient_name)}` : ""} has been reviewed. Result: <strong>${verified ? "Verified" : "Not Verified"}</strong>.</p>
+  ${staffNote ? `<p><strong>Note from ${escapeHtml(siteConfig.shortName)}:</strong> ${escapeHtml(staffNote).replace(/\n/g, "<br/>")}</p>` : ""}
   <p style="color:#6b7280">A copy of the verification letter is attached, and you can also download it any time from the Requests page in your member portal.</p>
   <p style="color:#6b7280;font-size:14px">If you have questions, contact us at
      <a href="${escapeHtml(siteConfig.contact.emailHref)}">${escapeHtml(siteConfig.contact.email)}</a>.</p>
@@ -198,6 +248,44 @@ export async function decideVerification(
     }
   }
 
+  revalidatePath("/admin/requests");
+  revalidatePath("/account/requests");
+  return noteSaved ? { ok: true } : { ok: true, noteSaved: false };
+}
+
+// Reopen a decided verification request (back to the pending queue). ADMIN-
+// GATED and audited. The stored letter and staff note are left in place: the
+// member page only shows the note on a decided request, and the next decision
+// overwrites both.
+export async function reopenVerification(id: string): Promise<DecisionResult> {
+  if (!id) return { ok: false, error: "bad_request" };
+  const gate = await requireStaff();
+  if (!gate.ok) return gate;
+
+  const admin = createSupabaseAdminClient();
+  const { data: row, error } = await admin
+    .from("verification_requests")
+    .update({ status: "pending", completed_at: null, verification_result: null, verified_at: null })
+    .eq("id", id)
+    .select("id")
+    .maybeSingle();
+  if (error) return { ok: false, error: error.message };
+  if (!row) return { ok: false, error: "not_found" };
+
+  try {
+    await admin.from("admin_audit_log").insert({
+      admin_id: gate.userId,
+      action: "verification_requests_reopened",
+      target_table: "verification_requests",
+      target_id: id,
+      details: null,
+    });
+  } catch {
+    /* best-effort */
+  }
+
+  revalidatePath("/admin/requests");
+  revalidatePath("/account/requests");
   return { ok: true };
 }
 

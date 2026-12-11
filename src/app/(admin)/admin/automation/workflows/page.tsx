@@ -1,3 +1,4 @@
+import { requireStaff } from "@/lib/auth/current-user";
 import Link from "next/link";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { WORKFLOW_CATALOG } from "@/lib/automation/catalog";
@@ -25,6 +26,8 @@ export const dynamic = "force-dynamic";
 const WINDOW_DAYS = 30;
 
 export default async function WorkflowsIndexPage() {
+  // Staff gate in the page itself (not only middleware/layout).
+  await requireStaff();
   const sb = createSupabaseServerClient();
 
   const [{ data: configData }, analytics] = await Promise.all([

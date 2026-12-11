@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useRef } from "react";
+import Link from "next/link";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
 
@@ -12,6 +13,8 @@ interface Result {
   account_status: string | null;
   portal_role: string | null;
 }
+
+const RESULT_LIMIT = 50;
 
 type SearchState = "idle" | "loading" | "done" | "error";
 
@@ -33,14 +36,26 @@ export function AdminSearch() {
     setErrorMsg(null);
     setResults([]);
 
+    // The term goes into a PostgREST `or=(...)` filter, where , ( ) and quotes
+    // are syntax and % _ * are wildcards: strip them. Every remaining word must
+    // match the first name, last name or email, so a full name ("Jane Smith")
+    // or "Smith, Jane" finds the member instead of matching nothing.
+    const words = trimmed.replace(/[,()"'\\%_*]/g, " ").split(/\s+/).filter(Boolean).slice(0, 5);
+    if (words.length === 0) {
+      setState("done");
+      return;
+    }
+
     const supabase = createSupabaseBrowserClient();
-    const { data, error } = await supabase
+    let request = supabase
       .from("profiles")
       .select("id,first_name,last_name,email,account_status,portal_role")
-      .or(
-        `first_name.ilike.%${trimmed}%,last_name.ilike.%${trimmed}%,email.ilike.%${trimmed}%`
-      )
-      .limit(25);
+      .order("last_name", { ascending: true })
+      .limit(RESULT_LIMIT);
+    for (const word of words) {
+      request = request.or(`first_name.ilike.%${word}%,last_name.ilike.%${word}%,email.ilike.%${word}%`);
+    }
+    const { data, error } = await request;
 
     if (error) {
       setState("error");
@@ -124,7 +139,11 @@ export function AdminSearch() {
             <tbody>
               {results.map((r) => (
                 <tr key={r.id} className="border-b border-line last:border-0">
-                  <td className="px-5 py-3 font-semibold">{displayName(r)}</td>
+                  <td className="px-5 py-3 font-semibold">
+                    <Link href={`/admin/members/${r.id}`} className="text-brand hover:underline">
+                      {displayName(r) === "—" ? "View member" : displayName(r)}
+                    </Link>
+                  </td>
                   <td className="px-5 py-3 text-muted">{r.email ?? "—"}</td>
                   <td className="px-5 py-3 capitalize text-muted">
                     {(r.account_status ?? "—").replace(/_/g, " ")}
@@ -136,6 +155,11 @@ export function AdminSearch() {
               ))}
             </tbody>
           </table>
+          {results.length >= RESULT_LIMIT && (
+            <p className="border-t border-line px-5 py-3 text-xs text-muted">
+              Showing the first {RESULT_LIMIT} matches. Add more of the name or the email address to narrow the search.
+            </p>
+          )}
         </div>
       )}
     </div>

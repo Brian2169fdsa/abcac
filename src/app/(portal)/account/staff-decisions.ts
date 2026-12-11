@@ -11,7 +11,8 @@
  *     told is "shared with the member" and that migration 048 already copies
  *     into the member's notification.
  *   • `verification_result` on verification_requests — the outcome the member
- *     also receives as a letter.
+ *     also receives as a letter — and its `admin_notes` (migration 059), the
+ *     reason staff may record with the decision.
  *   • testing_requests `admin_notes` — a mixed "staff or member-facing" field,
  *     so it is only surfaced in the two states where the same text has already
  *     been sent to the member (see testingMemberNote).
@@ -54,6 +55,31 @@ export function verificationOutcomeLabel(result: unknown): string | null {
   if (result === "verified") return "Verified";
   if (result === "not_verified") return "Not verified";
   return null;
+}
+
+export interface VerificationDecision {
+  /** "Verified" / "Not verified", or null while the request is undecided. */
+  outcome: string | null;
+  /** Staff note recorded with the decision ("Note from ABCAC"), if any. */
+  note: string | null;
+}
+
+/**
+ * What a member is shown under a verification request. The staff note
+ * (verification_requests.admin_notes, migration 059) is only surfaced once the
+ * request is decided: a reopened request can still carry the note from the
+ * earlier decision, and that would read as the current answer. Works on rows
+ * from a database without the column (admin_notes is simply undefined).
+ */
+export function verificationDecision(record: {
+  status?: string | null;
+  verification_result?: unknown;
+  admin_notes?: unknown;
+}): VerificationDecision {
+  const status = (record.status ?? "").toLowerCase();
+  const decided = status === "completed" || status === "rejected";
+  if (!decided) return { outcome: null, note: null };
+  return { outcome: verificationOutcomeLabel(record.verification_result), note: staffNote(record.admin_notes) };
 }
 
 // ── Exam pre-registration (testing_requests) ────────────────────────────────

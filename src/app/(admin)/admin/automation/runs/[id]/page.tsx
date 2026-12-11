@@ -1,3 +1,4 @@
+import { requireStaff } from "@/lib/auth/current-user";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
@@ -66,6 +67,8 @@ function JsonBlock({ value }: { value: unknown }) {
 }
 
 export default async function AutomationRunDetail({ params }: { params: { id: string } }) {
+  // Staff gate in the page itself (not only middleware/layout).
+  await requireStaff();
   const sb = createSupabaseServerClient();
 
   const [{ data: runData }, { data: auditData }] = await Promise.all([

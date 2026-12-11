@@ -172,6 +172,66 @@ describe("updateInvoice", () => {
     const audit = adminRef.current!.callsFor("admin_audit_log", "insert")[0];
     expect(audit.payload).toMatchObject({ action: "invoice_updated" });
   });
+
+  /** Admin-client results for an invoice in `status` worth `amount_cents`. */
+  function invoiceRow(status: string | null, amount_cents: number, updated: unknown[] = [{ id: "i1" }]): ResultFor {
+    return (table, op): QueryResult => {
+      if (table === "invoices" && op === "select") return { data: { status, amount_cents } };
+      if (table === "invoices" && op === "update") return { data: updated };
+      return { data: null };
+    };
+  }
+
+  it.each(["paid", "refunded", "partially_refunded", "disputed", "dispute_lost"])(
+    "refuses to change the amount of a %s invoice",
+    async (locked) => {
+      setup({ user: { id: "admin1" }, callerRole: "admin", adminResult: invoiceRow(locked, 15000) });
+      const res = await updateInvoice("m1", "i1", { amount: 100, description: "Renewal" });
+      expect(res.ok).toBe(false);
+      if (res.ok) return;
+      expect(res.error).toBe("invoice_locked");
+      expect(res.message).toMatch(/amount cannot be changed/);
+      expect(res.message).not.toContain("_"); // human label, not the raw status
+      const read = adminRef.current!.callsFor("invoices", "select")[0];
+      expect(read.filters).toContainEqual({ col: "id", val: "i1" });
+      expect(read.filters).toContainEqual({ col: "member_id", val: "m1" });
+      // Nothing was written, audited or revalidated.
+      expect(adminRef.current!.callsFor("invoices", "update")).toHaveLength(0);
+      expect(adminRef.current!.callsFor("admin_audit_log", "insert")).toHaveLength(0);
+      expect(revalidatePath).not.toHaveBeenCalled();
+    },
+  );
+
+  it("still lets the description of a paid invoice change (amount left alone)", async () => {
+    setup({ user: { id: "admin1" }, callerRole: "admin", adminResult: invoiceRow("paid", 15000) });
+    expect(await updateInvoice("m1", "i1", { description: "Renewal 2026" })).toEqual({ ok: true });
+    expect(adminRef.current!.callsFor("invoices", "update")[0].payload).toEqual({ description: "Renewal 2026" });
+    // Same amount re-sent with a new description is not an amount change.
+    setup({ user: { id: "admin1" }, callerRole: "admin", adminResult: invoiceRow("paid", 15000) });
+    expect(await updateInvoice("m1", "i1", { amount: 150, description: "Renewal 2026" })).toEqual({ ok: true });
+    expect(adminRef.current!.callsFor("invoices", "update")[0].payload).toEqual({ description: "Renewal 2026" });
+  });
+
+  it("changes the amount of an unpaid invoice, guarded on the status it read", async () => {
+    setup({ user: { id: "admin1" }, callerRole: "admin", adminResult: invoiceRow("unpaid", 15000) });
+    expect(await updateInvoice("m1", "i1", { amount: 100 })).toEqual({ ok: true });
+    const upd = adminRef.current!.callsFor("invoices", "update")[0];
+    expect(upd.payload).toEqual({ amount_cents: 10000 });
+    expect(upd.filters).toContainEqual({ col: "status", val: "unpaid" });
+  });
+
+  it("reports invoice_changed when the invoice was paid between the read and the write", async () => {
+    setup({ user: { id: "admin1" }, callerRole: "admin", adminResult: invoiceRow("unpaid", 15000, []) });
+    const res = await updateInvoice("m1", "i1", { amount: 100 });
+    expect(res).toMatchObject({ ok: false, error: "invoice_changed" });
+    expect(adminRef.current!.callsFor("admin_audit_log", "insert")).toHaveLength(0);
+  });
+
+  it("returns not_found when the invoice does not belong to the member", async () => {
+    setup({ user: { id: "admin1" }, callerRole: "admin", adminResult: () => ({ data: null }) });
+    expect(await updateInvoice("m1", "i1", { amount: 100 })).toEqual({ ok: false, error: "not_found" });
+    expect(adminRef.current!.callsFor("invoices", "update")).toHaveLength(0);
+  });
 });
 
 describe("setApplicationReview", () => {

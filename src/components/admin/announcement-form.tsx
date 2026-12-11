@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
@@ -21,6 +22,7 @@ const AUDIENCES = [
 ] as const;
 
 export function AnnouncementForm() {
+  const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -37,6 +39,9 @@ export function AnnouncementForm() {
       setErr("Pick an audience and enter a subject and message.");
       return;
     }
+    // A broadcast cannot be recalled once it is in members' inboxes and email.
+    const audienceLabel = AUDIENCES.find((a) => a.value === audience)?.label ?? audience;
+    if (!window.confirm(`Send "${subject}" to every member opted in to ${audienceLabel}? This cannot be undone.`)) return;
     setBusy(true);
     try {
       const res = await fetch("/api/admin/announcements", {
@@ -61,6 +66,7 @@ export function AnnouncementForm() {
           ? "No members are opted in to that audience yet — nothing was sent."
           : `Announcement delivered to ${data.recipients} member${data.recipients === 1 ? "" : "s"}' inbox.${emailedNote}`,
       );
+      router.refresh(); // show it under "Recently sent"
     } catch {
       setErr("Network error. Please try again.");
     } finally {

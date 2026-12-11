@@ -6,6 +6,8 @@ import { ReceiptDownload } from "@/components/receipt-download";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { InvoicesStatusChip } from "@/components/account/invoices-status-chip";
 import { paymentsEnabled } from "@/lib/feature-flags";
+import { invoicesNotOnPayments, sumPaymentAmounts } from "@/lib/payment-amounts";
+import { isOfflinePayment, offlineDetailsFromSubmission, offlineEventKey, offlinePaymentSummary } from "@/lib/offline-payments";
 
 export const metadata = { title: "Invoices" };
 export const dynamic = "force-dynamic";
@@ -14,12 +16,18 @@ interface Invoice {
   id: string; invoice_number: string | null; description: string | null;
   amount_cents: number | null; status: string | null; paid_at: string | null; created_at: string | null;
   refunded_cents?: number | null;
+  stripe_payment_intent?: string | null;
 }
 interface Payment {
   id: string; product_name: string | null; amount_cents: number | null;
   status: string | null; created_at: string | null; stripe_session_id: string | null; mode: string | null;
   refunded_cents?: number | null;
+  stripe_event_id?: string | null;
+  payment_submission_id?: string | null;
 }
+/** How an offline payment was made, in the member's words: "check #1042", "cash". */
+interface OfflineNote { summary: string; receivedOn: string | null }
+function lowerFirst(text: string) { return text.charAt(0).toLowerCase() + text.slice(1); }
 function fmt(d: string | null) {
   return d ? new Date(d).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" }) : "—";
 }
@@ -48,12 +56,16 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: { 
   const __authUserId = await requireUserId();
   const justPaid = searchParams?.paid === "1";
 
-  const [{ data: invData }, { data: payData }, { data: profData }] = await Promise.all([
+  const [{ data: invData }, { data: payData }, { data: profData }, { data: subData }] = await Promise.all([
     supabase.from("invoices").select("*").eq("member_id", __authUserId).order("created_at", { ascending: false }),
     // select("*"): refunded_cents arrives with migration 057; naming it here would
     // blank the whole list on a database that does not have the column yet.
     supabase.from("payments").select("*").eq("member_id", __authUserId).order("created_at", { ascending: false }),
     supabase.from("profiles").select("first_name,last_name,email,stripe_customer_id").eq("id", __authUserId).maybeSingle(),
+    // The attached form of each payment. For a payment made by check, money
+    // order or cash it holds the method and reference. Only those two fields
+    // are read here; the staff-only note is never stored on this row.
+    supabase.from("payment_submissions").select("id,form_payload,reference_number").eq("member_id", __authUserId),
   ]);
 
   const invoices = (invData as Invoice[]) ?? [];
@@ -67,12 +79,34 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: { 
   // means there is something to manage — surface the Billing Portal so the
   // member can update the card, view Stripe's billing history, or cancel a
   // recurring subscription. Hidden while online payments are switched off.
+  // Payments staff recorded by hand (check, money order, cash): say how each was
+  // paid instead of showing an internal id.
+  const submissionById = new Map(
+    ((subData as Array<{ id: string; form_payload?: unknown; reference_number?: string | null }> | null) ?? []).map((sub) => [sub.id, sub]),
+  );
+  const offlineNoteByPaymentId = new Map<string, OfflineNote>();
+  const offlineNoteByInvoiceId = new Map<string, OfflineNote>();
+  for (const p of payments) {
+    if (!isOfflinePayment(p)) continue;
+    const details = offlineDetailsFromSubmission(p.payment_submission_id ? submissionById.get(p.payment_submission_id) : null);
+    const note: OfflineNote = {
+      summary: details.method || details.reference ? offlinePaymentSummary(details.method, details.reference) : "Offline payment",
+      receivedOn: details.receivedOn,
+    };
+    offlineNoteByPaymentId.set(p.id, note);
+    for (const inv of invoices) if (p.stripe_event_id === offlineEventKey("invoice", inv.id)) offlineNoteByInvoiceId.set(inv.id, note);
+  }
+
   const canManageBilling = paymentsEnabled && Boolean(prof?.stripe_customer_id);
   const openInvoices = invoices.filter((inv) => !isPaid(inv.status) && !isVoid(inv.status) && !isReversed(inv.status));
   const amountDue = openInvoices.reduce((s, inv) => s + (inv.amount_cents ?? 0), 0);
+  // One rule for money (src/lib/payment-amounts.ts): paid minus refunded;
+  // refunded, disputed and failed rows count 0; an invoice whose money is
+  // already a payment below (paid by card, or by a check staff recorded) is not
+  // added a second time.
   const totalPaid =
-    invoices.filter((inv) => isPaid(inv.status)).reduce((s, inv) => s + (inv.amount_cents ?? 0), 0) +
-    payments.filter((p) => isPaid(p.status)).reduce((s, p) => s + (p.amount_cents ?? 0), 0);
+    sumPaymentAmounts(payments).collectedCents +
+    sumPaymentAmounts(invoicesNotOnPayments(invoices, payments)).collectedCents;
 
   return (
     <>
@@ -104,7 +138,7 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: { 
           <div className="rounded-xl border border-line bg-surface p-6 shadow-sm">
             <div className="text-xs font-semibold uppercase tracking-wide text-muted">Total paid</div>
             <div className="mt-1 font-display text-3xl font-bold text-brand">{money(totalPaid)}</div>
-            <div className="mt-2 text-sm text-muted">across invoices &amp; payments</div>
+            <div className="mt-2 text-sm text-muted">across invoices &amp; payments, after refunds</div>
           </div>
           <div className="rounded-xl border border-line bg-surface p-6 shadow-sm">
             <div className="text-xs font-semibold uppercase tracking-wide text-muted">Invoices on file</div>
@@ -138,11 +172,16 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: { 
                     <td className="px-4 py-3">
                       {isPaid(inv.status) ? (
                         <div className="flex items-center justify-end gap-3">
-                          <span className="text-xs text-muted">Paid {fmt(inv.paid_at)}</span>
+                          <span className="text-xs text-muted">
+                            Paid {fmt(inv.paid_at)}
+                            {offlineNoteByInvoiceId.has(inv.id) ? ` · by ${lowerFirst(offlineNoteByInvoiceId.get(inv.id)!.summary)}` : ""}
+                          </span>
                           <ReceiptDownload
                             receipt={{
                               invoiceNumber: inv.invoice_number,
-                              description: inv.description,
+                              description: offlineNoteByInvoiceId.has(inv.id)
+                                ? `${inv.description ?? "Invoice"} (paid by ${lowerFirst(offlineNoteByInvoiceId.get(inv.id)!.summary)})`
+                                : inv.description,
                               amountCents: inv.amount_cents,
                               paidAt: inv.paid_at ?? inv.created_at,
                               id: inv.id,
@@ -183,9 +222,14 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: { 
                   </tr>
                 </thead>
                 <tbody>
-                  {payments.map((p) => (
+                  {payments.map((p) => {
+                    const offline = offlineNoteByPaymentId.get(p.id);
+                    return (
                     <tr key={p.id} className="border-b border-line last:border-0">
-                      <td className="px-4 py-3 font-semibold text-ink">{p.product_name ?? "Payment"}</td>
+                      <td className="px-4 py-3 font-semibold text-ink">
+                        {p.product_name ?? "Payment"}
+                        {offline && <div className="mt-0.5 text-xs font-normal text-muted">Paid by {lowerFirst(offline.summary)}</div>}
+                      </td>
                       <td className="px-4 py-3 text-muted">{fmt(p.created_at)}</td>
                       <td className="px-4 py-3 font-semibold text-ink">{money(p.amount_cents)}</td>
                       <td className="px-4 py-3"><InvoicesStatusChip status={statusLabel(p.status)} /></td>
@@ -194,10 +238,12 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: { 
                           <div className="flex justify-end">
                             <ReceiptDownload
                               receipt={{
-                                invoiceNumber: p.stripe_session_id,
-                                description: p.product_name,
+                                // An offline payment has no Stripe reference: the
+                                // receipt shows the check / money-order details.
+                                invoiceNumber: offline ? offline.summary : p.stripe_session_id,
+                                description: offline ? `${p.product_name ?? "Payment"} (paid by ${lowerFirst(offline.summary)})` : p.product_name,
                                 amountCents: p.amount_cents,
-                                paidAt: p.created_at,
+                                paidAt: offline?.receivedOn ? `${offline.receivedOn}T12:00:00.000Z` : p.created_at,
                                 id: p.id,
                                 billedTo,
                               }}
@@ -212,7 +258,8 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: { 
                         )}
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

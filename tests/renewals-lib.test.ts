@@ -100,6 +100,22 @@ describe("buildRenewalPipeline", () => {
     expect(p.collectedCents).toBe(15000);
   });
 
+  it("counts collected renewal revenue net of refunds", () => {
+    const far = { expiration_date: inDays(700) };
+    const certs = ["m1", "m2", "m3", "m4"].map((member_id) => cert({ member_id, ...far }));
+    const invoices = [
+      renewalInv("paid", { member_id: "m1", amount_cents: 15000 }),
+      // Partially refunded: counts what was kept, and the renewal is still paid.
+      { ...renewalInv("partially_refunded", { member_id: "m2", amount_cents: 15000 }), refunded_cents: 5000 },
+      { ...renewalInv("refunded", { member_id: "m3", amount_cents: 15000 }), refunded_cents: 15000 },
+      renewalInv("disputed", { member_id: "m4", amount_cents: 15000 }),
+    ];
+    const p = buildRenewalPipeline(certs, invoices, profiles, NOW);
+    expect(p.collectedCents).toBe(15000 + 10000);
+    expect(p.outstandingCents).toBe(0);
+    expect(p.byStage.renewed.map((r) => r.memberId).sort()).toEqual(["m1", "m2"]);
+  });
+
   it("is empty-safe", () => {
     const p = buildRenewalPipeline([], [], [], NOW);
     expect(p.rows).toEqual([]);

@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { useRouter } from "next/navigation";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
 
@@ -9,6 +10,7 @@ const field = "h-11 w-full rounded-lg border border-line bg-bg px-3 text-sm focu
 export interface MemberOption { id: string; label: string; }
 
 export function SendMessageForm({ members, defaultMemberId }: { members: MemberOption[]; defaultMemberId?: string }) {
+  const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
 
@@ -37,6 +39,8 @@ export function SendMessageForm({ members, defaultMemberId }: { members: MemberO
       } catch { /* best-effort */ }
       f.reset();
       setMsg("Message sent.");
+      // Show the new message in the thread list on the page hosting this form.
+      router.refresh();
     } finally {
       setBusy(false);
     }

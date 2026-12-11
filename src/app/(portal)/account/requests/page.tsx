@@ -5,7 +5,7 @@ import { NameChangeForm, VerificationForm, ReciprocityForm, type VerifyCertOptio
 import { ViewFileButton } from "@/components/view-file-button";
 import { RequestsHistoryList, type RequestHistoryRow } from "@/components/account/requests-history-list";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { staffNote, verificationOutcomeLabel } from "../staff-decisions";
+import { staffNote, verificationDecision } from "../staff-decisions";
 
 export const metadata = { title: "Requests" };
 export const dynamic = "force-dynamic";
@@ -51,19 +51,33 @@ export default async function RequestsPage() {
     note: staffNote(r.admin_notes),
   }));
 
-  const verificationRows: RequestHistoryRow[] = (ver ?? []).map((r) => ({
-    id: r.id,
-    label: `${r.purpose} → ${r.recipient_name}`,
-    status: r.status,
-    submittedAt: r.submitted_at,
-    trailing: r.letter_path ? (
-      <ViewFileButton bucket="member-documents" path={r.letter_path} label="View Letter" />
-    ) : undefined,
-    // verification_requests has no staff-note column; the decision staff record
-    // is the outcome (verification_result), which is what the letter states.
-    note: verificationOutcomeLabel(r.verification_result),
-    noteLabel: "Outcome",
-  }));
+  // `select("*")` above on purpose: verification_requests.admin_notes arrives
+  // with migration 059 and the page must keep working before it is applied.
+  const verificationRows: RequestHistoryRow[] = (ver ?? []).map((r) => {
+    const decision = verificationDecision(r);
+    return {
+      id: r.id,
+      // With a staff note the note line is taken, so the outcome moves up here.
+      label:
+        decision.note && decision.outcome ? (
+          <>
+            {r.purpose} → {r.recipient_name}
+            <span className="ml-2 text-xs font-semibold text-muted">Outcome: {decision.outcome}</span>
+          </>
+        ) : (
+          `${r.purpose} → ${r.recipient_name}`
+        ),
+      status: r.status,
+      submittedAt: r.submitted_at,
+      trailing: r.letter_path ? (
+        <ViewFileButton bucket="member-documents" path={r.letter_path} label="View Letter" />
+      ) : undefined,
+      // Staff note (admin_notes) when one was recorded — shown under the default
+      // "Note from ABCAC" heading; otherwise the outcome the letter states.
+      note: decision.note ?? decision.outcome,
+      noteLabel: decision.note ? undefined : "Outcome",
+    };
+  });
 
   const reciprocityRows: RequestHistoryRow[] = (rec ?? []).map((r) => {
     const dir =

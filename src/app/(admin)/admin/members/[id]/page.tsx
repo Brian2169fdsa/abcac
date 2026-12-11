@@ -32,6 +32,8 @@ import { MemberEmploymentManage } from "@/components/admin/member-employment-man
 import { MemberOtherCertManage } from "@/components/admin/member-othercert-manage";
 import { MemberCertManage } from "@/components/admin/member-cert-manage";
 import { MemberApplicationReview } from "@/components/admin/member-application-review";
+import { InvoicesStatusChip } from "@/components/account/invoices-status-chip";
+import { isOfflinePayment } from "@/lib/offline-payments";
 import { MemberInvoiceManage } from "@/components/admin/member-invoice-manage";
 import { MemberSupervisionManage } from "@/components/admin/member-supervision-manage";
 import { MemberAuthorizationManage } from "@/components/admin/member-authorization-manage";
@@ -746,7 +748,7 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
             money(inv.amount_cents),
             fmt(inv.created_at),
             inv.paid_at ? fmt(inv.paid_at) : "—",
-            <StatusBadge key="s" status={inv.status} />,
+            <InvoicesStatusChip key="s" status={inv.status ?? "unpaid"} />,
           ])}
           empty="No invoices."
         />
@@ -762,12 +764,12 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
 
       <MemberDetailSection title="Payments">
         <DataTable
-          head={["Product", "Amount", "Mode", "Status", "Date"]}
+          head={["Product", "Amount", "Paid by", "Status", "Date"]}
           rows={(payments as any[]).map((p) => [
             p.product_name ?? p.slug ?? "—",
             money(p.amount_cents),
-            cap(p.mode),
-            <StatusBadge key="s" status={p.status} />,
+            isOfflinePayment(p) ? "Offline" : p.mode === "subscription" ? "Card (subscription)" : "Card",
+            <InvoicesStatusChip key="s" status={p.status ?? "unknown"} />,
             fmt(p.created_at),
           ])}
           empty="No payments recorded."

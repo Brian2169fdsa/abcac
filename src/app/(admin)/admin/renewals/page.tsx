@@ -9,6 +9,7 @@ import {
   type ProfileInput,
   type RenewalStage,
 } from "@/lib/renewals";
+import { paymentStatusLabel } from "@/lib/payment-status";
 import {
   parseStageFilter,
   rowsForStage,
@@ -56,16 +57,17 @@ export default async function AdminRenewalsPage({
       .select("member_id,cert_type,cert_number,status,expiration_date"),
     sb
       .from("invoices")
-      .select("member_id,invoice_number,description,amount_cents,status,created_at"),
+      // "*" so refunded_cents (migration 057) is read when the column exists.
+      .select("*"),
     sb.from("profiles").select("id,first_name,last_name,email"),
     // Self-serve renewal fees paid via portal checkout (webhook-written) — fold
     // them into the pipeline as paid renewal "invoices" so members who paid
     // online advance to paid-processing without a manually issued invoice.
     sb
       .from("payments")
-      .select("member_id,product_name,amount_cents,status,created_at,mode")
+      .select("*")
       .eq("slug", "certification-renewal-2-year-credential-renewal-fee")
-      .eq("status", "paid"),
+      .in("status", ["paid", "partially_refunded"]),
   ]);
 
   const certs = (certsData.data ?? []) as CertInput[];
@@ -75,7 +77,8 @@ export default async function AdminRenewalsPage({
     invoice_number: payment.mode === "offline" ? "Offline payment" : "Stripe checkout",
     description: payment.product_name ?? "Certification renewal fee",
     amount_cents: payment.amount_cents,
-    status: "paid",
+    status: payment.status ?? "paid",
+    refunded_cents: payment.refunded_cents ?? null,
     created_at: payment.created_at,
   }));
   const invoices = [...((invoicesData.data ?? []) as InvoiceInput[]), ...selfServeRenewals];
@@ -109,7 +112,7 @@ export default async function AdminRenewalsPage({
           <StatCard label="Paid — processing" value={counts.paid_processing} />
           <StatCard label="Renewed" value={counts.renewed} />
           <StatCard label="Outstanding renewal revenue" value={formatCents(outstandingCents)} />
-          <StatCard label="Collected renewal revenue" value={formatCents(collectedCents)} />
+          <StatCard label="Collected renewal revenue (net of refunds)" value={formatCents(collectedCents)} />
         </div>
       </section>
 
@@ -201,7 +204,7 @@ export default async function AdminRenewalsPage({
                         <>
                           <div className="tabular-nums">{r.invoiceNumber}</div>
                           {r.invoiceStatus ? (
-                            <div className="text-xs text-muted capitalize">{r.invoiceStatus}</div>
+                            <div className="text-xs text-muted">{paymentStatusLabel(r.invoiceStatus)}</div>
                           ) : null}
                         </>
                       ) : (

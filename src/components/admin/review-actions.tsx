@@ -12,16 +12,27 @@ export function ReviewActions({ table, id, status }: { table: "documents" | "ceu
   const [busy, setBusy] = useState(false);
 
   async function set(next: string) {
+    // Reopening returns the record to the queue, so it is no longer "reviewed".
+    const patch: Record<string, unknown> = { status: next, reviewed_at: next === "pending" ? null : new Date().toISOString() };
+    if (next === "rejected") {
+      const note = window.prompt("Reason (optional, shared with the member). Cancel to go back:");
+      if (note === null) return; // Cancel must not reject the record.
+      patch.admin_notes = note.trim() || null;
+    }
     setBusy(true);
     try {
       const supabase = createSupabaseBrowserClient();
-      const patch: Record<string, unknown> = { status: next, reviewed_at: new Date().toISOString() };
-      if (next === "rejected") {
-        const note = window.prompt("Reason (optional, shared with the member):") ?? "";
-        patch.admin_notes = note || null;
-      }
-      const { error } = await supabase.from(table).update(patch).eq("id", id);
+      // Only act on the status staff were looking at: a stale page (or a second
+      // reviewer) must not silently overwrite a decision already made.
+      let q = supabase.from(table).update(patch).eq("id", id);
+      q = status == null ? q.is("status", null) : q.eq("status", status);
+      const { data: changed, error } = await q.select("id");
       if (error) { alert("Update failed: " + error.message); return; }
+      if (!changed || changed.length === 0) {
+        alert("This record was already updated by someone else. The list has been refreshed.");
+        router.refresh();
+        return;
+      }
       try {
         const { data: { user } } = await supabase.auth.getUser();
         await supabase.from("admin_audit_log").insert({

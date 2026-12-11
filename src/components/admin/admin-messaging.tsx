@@ -51,6 +51,12 @@ export function AdminMessaging({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  // Pick up server data after a router.refresh() (e.g. a message composed with
+  // the form above this list) instead of keeping the first render's snapshot.
+  useEffect(() => {
+    setMessages(initialMessages);
+  }, [initialMessages]);
+
   const memberMap = useMemo(() => {
     const m = new Map<string, ThreadMember>();
     for (const x of members) m.set(x.id, x);
@@ -84,7 +90,11 @@ export function AdminMessaging({
       .map((m) => m.id);
     if (unreadIds.length === 0) return;
     const supabase = createSupabaseBrowserClient();
-    await supabase.from("messages").update({ is_read: true }).in("id", unreadIds);
+    const { error: readErr } = await supabase.from("messages").update({ is_read: true }).in("id", unreadIds);
+    if (readErr) {
+      setError("Could not mark the thread as read: " + readErr.message);
+      return;
+    }
     setMessages((prev) =>
       prev.map((m) => (unreadIds.includes(m.id) ? { ...m, is_read: true } : m)),
     );

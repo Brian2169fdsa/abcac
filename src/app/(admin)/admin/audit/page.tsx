@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 export const dynamic = "force-dynamic";
@@ -57,22 +58,61 @@ function detailsLabel(details: Record<string, unknown> | null): string {
   return str.length > 120 ? str.slice(0, 117) + "…" : str;
 }
 
-export default async function AdminAuditPage() {
+const PAGE_SIZE = 100;
+
+/** The member a row is about, when the row says so (for a link to their record). */
+function memberIdOf(row: AuditRow): string | null {
+  if (row.target_table === "profiles" && row.target_id) return row.target_id;
+  const fromDetails = row.details?.member_id;
+  return typeof fromDetails === "string" && fromDetails ? fromDetails : null;
+}
+
+function pageHref(page: number, action: string) {
+  const params = new URLSearchParams();
+  if (action) params.set("action", action);
+  if (page > 1) params.set("page", String(page));
+  const qs = params.toString();
+  return qs ? `/admin/audit?${qs}` : "/admin/audit";
+}
+
+export default async function AdminAuditPage({ searchParams }: { searchParams?: { page?: string; action?: string } }) {
   const sb = createSupabaseServerClient();
-  const { data, error } = await sb
+  const page = Math.max(1, Math.floor(Number(searchParams?.page)) || 1);
+  // Letters, digits, _ and - only: the term is used in an ilike pattern.
+  const action = (searchParams?.action ?? "").trim().replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 60);
+  const from = (page - 1) * PAGE_SIZE;
+
+  let query = sb
     .from("admin_audit_log")
-    .select("*, profiles(first_name,last_name,email)")
+    // `!admin_id`: the table also references profiles via approved_by
+    // (migration 032), so an un-hinted embed is ambiguous to PostgREST.
+    .select("*, profiles!admin_id(first_name,last_name,email)", { count: "exact" })
     .order("created_at", { ascending: false })
-    .limit(200);
+    .range(from, from + PAGE_SIZE - 1);
+  if (action) query = query.ilike("action", `%${action}%`);
+  const { data, error, count } = await query;
 
   const rows: AuditRow[] = (data as AuditRow[] | null) ?? [];
+  const total = count ?? rows.length;
+  const lastPage = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
   return (
     <>
       <h1 className="text-2xl font-bold">Audit Log</h1>
-      <p className="mb-6 text-muted">
-        Latest 200 admin actions. Written automatically on every admin mutation.
+      <p className="mb-4 text-muted">
+        Staff and automation actions, newest first. {total.toLocaleString()} {action ? "matching " : ""}
+        {total === 1 ? "entry" : "entries"}.
       </p>
+      <form action="/admin/audit" method="get" className="mb-4 flex flex-wrap gap-2">
+        <input
+          name="action"
+          defaultValue={action}
+          placeholder="Filter by action, e.g. verification, message_sent…"
+          className="h-11 w-full max-w-md rounded-lg border border-line bg-surface px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+        />
+        <button type="submit" className="h-11 rounded-lg bg-brand px-4 text-sm font-semibold text-white hover:bg-brand-600">Filter</button>
+        {action && <Link href="/admin/audit" className="flex h-11 items-center px-2 text-sm font-semibold text-brand">Clear</Link>}
+      </form>
       {error && (
         <p className="mb-4 rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700">
           Error loading audit log: {error.message}
@@ -93,7 +133,7 @@ export default async function AdminAuditPage() {
             {rows.length === 0 ? (
               <tr>
                 <td colSpan={5} className="px-5 py-8 text-center text-muted">
-                  No audit entries yet.
+                  {action ? "No audit entries match that filter." : "No audit entries yet."}
                 </td>
               </tr>
             ) : (
@@ -102,8 +142,13 @@ export default async function AdminAuditPage() {
                   <td className="whitespace-nowrap px-5 py-3 text-muted">{fmt(row.created_at)}</td>
                   <td className="px-5 py-3">{adminLabel(row.profiles)}</td>
                   <td className="px-5 py-3 font-semibold">{row.action ?? "—"}</td>
-                  <td className="whitespace-nowrap px-5 py-3 text-muted">{targetLabel(row)}</td>
-                  <td className="max-w-xs truncate px-5 py-3 font-mono text-xs text-muted">
+                  <td className="whitespace-nowrap px-5 py-3 text-muted">
+                    {targetLabel(row)}
+                    {memberIdOf(row) && (
+                      <Link href={`/admin/members/${memberIdOf(row)}`} className="ml-2 font-semibold text-brand hover:underline">Member →</Link>
+                    )}
+                  </td>
+                  <td className="max-w-xs truncate px-5 py-3 font-mono text-xs text-muted" title={row.details ? JSON.stringify(row.details) : undefined}>
                     {detailsLabel(row.details)}
                   </td>
                 </tr>
@@ -112,6 +157,13 @@ export default async function AdminAuditPage() {
           </tbody>
         </table>
       </div>
+      {lastPage > 1 && (
+        <div className="mt-4 flex items-center justify-between text-sm">
+          {page > 1 ? <Link href={pageHref(page - 1, action)} className="font-semibold text-brand">← Newer</Link> : <span />}
+          <span className="text-muted">Page {page} of {lastPage}</span>
+          {page < lastPage ? <Link href={pageHref(page + 1, action)} className="font-semibold text-brand">Older →</Link> : <span />}
+        </div>
+      )}
     </>
   );
 }

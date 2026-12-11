@@ -22,9 +22,26 @@ export async function updateTestingRequest(id: string, status: TestingDecision, 
   if (!id || !["processing", "pre_registered", "on_hold", "cancelled"].includes(status)) return { ok: false, error: "Invalid request." };
   if (status === "pre_registered" && !smtCandidateId.trim()) return { ok: false, error: "Enter the SMT candidate or registration reference." };
 
+  // "Request information" sends the note to the candidate as the thing they
+  // must supply, so an empty one leaves them with nothing to act on.
+  if (status === "on_hold" && !note.trim()) return { ok: false, error: "Enter a note telling the candidate what information is needed." };
+
   const admin = createSupabaseAdminClient();
-  const { data: request } = await admin.from("testing_requests").select("*").eq("id", id).maybeSingle();
+  const { data: request, error: loadError } = await admin.from("testing_requests").select("*").eq("id", id).maybeSingle();
+  if (loadError) return { ok: false, error: loadError.message };
   if (!request) return { ok: false, error: "Testing request not found." };
+
+  // Pre-registration work only starts once the fee is recorded (card via
+  // Stripe, or a check / money order recorded on this page). Moving an unpaid
+  // request forward would also hide the "record offline payment" panel, which
+  // is only offered while the request is awaiting payment.
+  if ((status === "processing" || status === "pre_registered") && request.payment_status !== "paid") {
+    return { ok: false, error: "Payment has not been recorded for this request yet. Record the check or money order first, or wait for the card payment to clear." };
+  }
+  // Repeating the same step would notify and email the candidate again.
+  if (status === request.status && status !== "on_hold") {
+    return { ok: false, error: "This request is already in that status." };
+  }
 
   const patch: Record<string, unknown> = { status, admin_notes: note.trim() || null };
   if (smtCandidateId.trim()) patch.smt_candidate_id = smtCandidateId.trim();
@@ -44,13 +61,19 @@ export async function updateTestingRequest(id: string, status: TestingDecision, 
         ? { title: "ABCAC started your exam pre-registration", body: "Your paid request is now being processed by the ABCAC testing team.", subject: "Your ABCAC exam registration is being processed" }
         : { title: "Your exam registration was cancelled", body: note.trim() || "Your ABCAC exam registration request was cancelled.", subject: "ABCAC exam registration update" };
 
-  await Promise.all([
+  // The status is saved; telling the candidate is best-effort but a failure is
+  // logged rather than swallowed (supabase-js reports errors, it does not throw).
+  const [notified, messaged] = await Promise.all([
     admin.from("notifications").insert({ member_id: request.member_id, category: "application", title: statusContent.title, body: statusContent.body, link: "/account/testing" }),
     admin.from("messages").insert({ member_id: request.member_id, from_name: "ABCAC Testing Team", sender_role: "admin", subject: statusContent.title, body: statusContent.body }),
   ]);
+  if (notified?.error) console.error("testing request notification failed:", notified.error);
+  if (messaged?.error) console.error("testing request message failed:", messaged.error);
 
-  if (status === "pre_registered") {
-    await admin.from("member_tasks").update({ status: "done" }).eq("member_id", request.member_id).eq("title", `Pre-register ${request.exam_code} exam candidate with SMT`).in("status", ["open", "in_progress"]);
+  // Close the staff to-do the payment created: done once pre-registered,
+  // cancelled if the request itself is cancelled.
+  if (status === "pre_registered" || status === "cancelled") {
+    await admin.from("member_tasks").update({ status: status === "pre_registered" ? "done" : "cancelled" }).eq("member_id", request.member_id).eq("title", `Pre-register ${request.exam_code} exam candidate with SMT`).in("status", ["open", "in_progress"]);
   }
 
   const portalUrl = `${(process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000").replace(/\/$/, "")}/account/testing`;

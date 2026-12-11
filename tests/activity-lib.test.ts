@@ -67,3 +67,35 @@ describe("activityMeta", () => {
     expect(activityMeta("certification").label).toBe("Certification");
   });
 });
+
+describe("buildActivityFeed — payment and invoice wording", () => {
+  it("uses the shared status labels, never the raw snake_case value", () => {
+    const feed = buildActivityFeed({
+      payments: [
+        { id: "p1", amount_cents: 15000, product_name: "Renewal", status: "partially_refunded", created_at: "2026-06-05T10:00:00Z" },
+        { id: "p2", amount_cents: 15000, product_name: "Renewal", status: "disputed", created_at: "2026-06-04T10:00:00Z" },
+      ],
+      invoices: [{ id: "i1", invoice_number: "INV-1", amount_cents: 15000, description: "Renewal", status: "dispute_lost", created_at: "2026-06-03T10:00:00Z" }],
+    });
+    expect(feed.find((e) => e.id === "payment:p1")?.detail).toBe("Renewal · Partially refunded");
+    expect(feed.find((e) => e.id === "payment:p2")?.detail).toBe("Renewal · In dispute");
+    expect(feed.find((e) => e.id === "invoice:i1")?.detail).toBe("Renewal · Dispute lost");
+  });
+
+  it("says a payment was made offline (by mode or by its offline key)", () => {
+    const feed = buildActivityFeed({
+      payments: [
+        { id: "p1", amount_cents: 15000, product_name: "Exam fee", status: "paid", mode: "offline", stripe_event_id: "offline:testing_request:t1", created_at: "2026-06-05T10:00:00Z" },
+        { id: "p2", amount_cents: 5000, product_name: "Invoice", status: "paid", mode: "payment", stripe_event_id: "offline:invoice:i1", created_at: "2026-06-04T10:00:00Z" },
+        { id: "p3", amount_cents: 5000, product_name: "Dues", status: "paid", mode: "payment", stripe_event_id: "evt_1", created_at: "2026-06-03T10:00:00Z" },
+      ],
+    });
+    const p1 = feed.find((e) => e.id === "payment:p1")!;
+    expect(p1.title).toBe("Offline payment — $150");
+    expect(p1.detail).toContain("Paid offline");
+    expect(feed.find((e) => e.id === "payment:p2")?.title).toContain("Offline payment");
+    const p3 = feed.find((e) => e.id === "payment:p3")!;
+    expect(p3.title).toBe("Payment — $50");
+    expect(p3.detail).toBe("Dues · Paid");
+  });
+});

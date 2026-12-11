@@ -32,7 +32,12 @@ export function AccountApprovalActions({ memberId }: { memberId: string }) {
         .update({ account_status: "approved", account_reviewed_at: new Date().toISOString(), account_review_notes: null })
         .eq("id", memberId);
       if (error) { alert("Approve failed: " + error.message); return; }
-      await supabase.from("certifications").update({ status: "active" }).eq("member_id", memberId).eq("status", "pending");
+      const { error: certError } = await supabase.from("certifications").update({ status: "active" }).eq("member_id", memberId).eq("status", "pending");
+      if (certError) {
+        // The account IS approved; tell staff the credentials still need activating
+        // (member cockpit) instead of failing silently.
+        alert("The account was approved, but the member's self-reported certifications could not be activated: " + certError.message + "\nActivate them from the member's page.");
+      }
       notify("Your ABCAC account is approved", "Welcome! Your member portal account has been approved. You can now sign in and access the full portal.");
       // Send the credentials email (admin-gated server action; fetches the
       // member's email server-side and emails inline via Resend, no-op without a
@@ -55,7 +60,9 @@ export function AccountApprovalActions({ memberId }: { memberId: string }) {
   }
 
   async function reject() {
-    const note = window.prompt("What needs to change before approval? (shared with the member)") ?? "";
+    const entered = window.prompt("What needs to change before approval? (shared with the member). Cancel to go back:");
+    if (entered === null) return; // Cancel must not reject the account.
+    const note = entered.trim();
     setBusy(true);
     try {
       const supabase = createSupabaseBrowserClient();

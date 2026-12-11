@@ -3,6 +3,7 @@ import {
   staffNote,
   ceuDecision,
   verificationOutcomeLabel,
+  verificationDecision,
   testingMemberNote,
   accommodationsSummary,
   ownSupportingDocuments,
@@ -52,6 +53,33 @@ describe("ceuDecision", () => {
   it("shows nothing on a pending record, even if an old note is still stored", () => {
     expect(ceuDecision({ status: "pending", admin_notes: "Earlier rejection reason" })).toEqual({ note: null, reasonMissing: false });
     expect(ceuDecision({ status: null, admin_notes: "x" })).toEqual({ note: null, reasonMissing: false });
+  });
+});
+
+describe("verificationDecision", () => {
+  it("shows the outcome and the staff note on a decided request", () => {
+    expect(
+      verificationDecision({ status: "rejected", verification_result: "not_verified", admin_notes: "  No record under that name. " }),
+    ).toEqual({ outcome: "Not verified", note: "No record under that name." });
+    expect(verificationDecision({ status: "completed", verification_result: "verified", admin_notes: null })).toEqual({
+      outcome: "Verified",
+      note: null,
+    });
+  });
+
+  it("works on rows from a database without the admin_notes column (migration 059 not applied)", () => {
+    expect(verificationDecision({ status: "rejected", verification_result: "not_verified" })).toEqual({
+      outcome: "Not verified",
+      note: null,
+    });
+  });
+
+  it("shows nothing while pending, even if a note from an earlier decision is still stored", () => {
+    expect(verificationDecision({ status: "pending", verification_result: null, admin_notes: "Earlier reason" })).toEqual({
+      outcome: null,
+      note: null,
+    });
+    expect(verificationDecision({ status: null, admin_notes: "x" })).toEqual({ outcome: null, note: null });
   });
 });
 

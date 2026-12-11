@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 export const dynamic = "force-dynamic";
@@ -6,11 +7,17 @@ function fmt(d: string | null) {
   return d ? new Date(d).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" }) : "—";
 }
 
+const LIST_LIMIT = 200;
+
 // Imported historical member roster: verify signups against it, track the
 // invite campaign, and see who has claimed their portal account.
 export default async function AdminLegacyMembers({ searchParams }: { searchParams: { q?: string } }) {
   const sb = createSupabaseServerClient();
   const q = (searchParams.q ?? "").trim();
+  // The term goes into a PostgREST `or=(...)` filter, where , ( ) and quotes
+  // are syntax and % _ * are wildcards: strip them so "Smith, Jane" or "O'Neil"
+  // searches instead of erroring.
+  const term = q.replace(/[,()"'\\%_*]/g, " ").replace(/\s+/g, " ").trim();
 
   let rows: any[] = [];
   let total = 0;
@@ -23,8 +30,11 @@ export default async function AdminLegacyMembers({ searchParams }: { searchParam
       .from("legacy_members")
       .select("id,first_name,last_name,email,cert_type,cert_number,expiration_date,status,invited_at,claimed_by,claimed_at,import_batch")
       .order("last_name", { ascending: true })
-      .limit(200);
-    if (q) query = query.or(`last_name.ilike.%${q}%,first_name.ilike.%${q}%,email.ilike.%${q}%,cert_number.ilike.%${q}%`);
+      .limit(LIST_LIMIT);
+    // Every word must match one of the fields, so "jane smith" finds Jane Smith.
+    for (const word of term.split(" ").filter(Boolean).slice(0, 5)) {
+      query = query.or(`last_name.ilike.%${word}%,first_name.ilike.%${word}%,email.ilike.%${word}%,cert_number.ilike.%${word}%`);
+    }
     const [{ data, error }, totals, activeCount, invitedCount, claimedCount] = await Promise.all([
       query,
       sb.from("legacy_members").select("*", { count: "exact", head: true }),
@@ -75,6 +85,10 @@ export default async function AdminLegacyMembers({ searchParams }: { searchParam
             />
           </form>
 
+          {rows.length >= LIST_LIMIT && (
+            <p className="mb-3 text-sm text-muted">Showing the first {LIST_LIMIT} records{q ? " that match" : ""}. Search by name, email, or cert number to narrow the list.</p>
+          )}
+
           <div className="overflow-x-auto rounded-xl border border-line bg-surface">
             <table className="w-full text-sm">
               <thead>
@@ -99,7 +113,7 @@ export default async function AdminLegacyMembers({ searchParams }: { searchParam
                     <td className="px-5 py-3 text-muted">{fmt(r.expiration_date)}</td>
                     <td className="px-5 py-3 text-muted">{r.invited_at ? fmt(r.invited_at) : "—"}</td>
                     <td className="px-5 py-3">{r.claimed_by
-                      ? <span className="rounded-full bg-success/10 px-2.5 py-1 text-xs font-semibold text-success">Created</span>
+                      ? <Link href={`/admin/members/${r.claimed_by}`} className="rounded-full bg-success/10 px-2.5 py-1 text-xs font-semibold text-success hover:underline">Created — open →</Link>
                       : <span className="rounded-full bg-bg px-2.5 py-1 text-xs font-semibold text-muted">None</span>}</td>
                   </tr>
                 ))}

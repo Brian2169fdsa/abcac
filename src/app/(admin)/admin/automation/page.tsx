@@ -1,3 +1,4 @@
+import { requireStaff } from "@/lib/auth/current-user";
 import Link from "next/link";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { formatDateTime } from "@/lib/format";
@@ -69,6 +70,8 @@ export default async function AdminAutomation({
 }: {
   searchParams?: Promise<SearchParams>;
 }) {
+  // Staff gate in the page itself (not only middleware/layout).
+  await requireStaff();
   const sp = (await searchParams) ?? {};
   const workflowFilter = (sp.workflow ?? "").trim();
   const statusFilter = (sp.status ?? "").trim();

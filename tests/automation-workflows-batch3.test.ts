@@ -105,6 +105,47 @@ describe("paymentReconciliationRule", () => {
     expect(String(r?.summary)).toContain("INV-A");
     expect(String(r?.summary)).toContain("INV-B");
   });
+
+  // A payment that already paid for something must never close another invoice.
+  const ONE_MATCH = [{ id: "inv-1", invoice_number: "INV-2026-0042", status: "unpaid", amount_cents: 15000 }];
+  it.each([
+    ["an offline payment (mode)", { mode: "offline", stripe_session_id: null }, null],
+    ["an offline payment (event key)", { mode: "payment", stripe_event_id: "offline:testing_request:t1" }, null],
+    ["a payment tied to an application", { application_id: "app-1" }, null],
+    ["a payment whose form is linked to an invoice", { payment_submission_id: "sub-1" }, { linked_record_type: "invoices", linked_record_id: "inv-9" }],
+    ["a payment whose form is linked to an application", { payment_submission_id: "sub-1" }, { linked_record_type: "applications", linked_record_id: "app-9" }],
+    ["a payment whose form is linked to an exam request", { payment_submission_id: "sub-1" }, { linked_record_type: "testing_requests", linked_record_id: "t-9" }],
+  ])("never uses %s, even when one unpaid invoice matches", async (_label, extra, submission) => {
+    const c = client((t) => {
+      if (t === "payments") return { data: { ...PAYMENT, ...extra } };
+      if (t === "payment_submissions") return { data: submission };
+      if (t === "invoices") return { data: ONE_MATCH };
+      return { data: null };
+    });
+    expect(await paymentReconciliationRule(c.client, INPUT)).toBeNull();
+  });
+
+  it("leaves the payment alone when its attached form cannot be read", async () => {
+    const c = client((t) => {
+      if (t === "payments") return { data: { ...PAYMENT, payment_submission_id: "sub-1" } };
+      if (t === "payment_submissions") return { error: { message: "boom" } };
+      if (t === "invoices") return { data: ONE_MATCH };
+      return { data: null };
+    });
+    expect(await paymentReconciliationRule(c.client, INPUT)).toBeNull();
+  });
+
+  it("still reconciles a Stripe payment whose form is not linked to any record", async () => {
+    const c = client((t) => {
+      if (t === "payments") return { data: { ...PAYMENT, mode: "payment", stripe_event_id: "evt_1", payment_submission_id: "sub-1" } };
+      if (t === "payment_submissions") return { data: { linked_record_type: null, linked_record_id: null } };
+      if (t === "invoices") return { data: ONE_MATCH };
+      return { data: null };
+    });
+    const r = await paymentReconciliationRule(c.client, INPUT);
+    expect(r?.tier).toBe("auto");
+    expect(r?.action?.args).toMatchObject({ invoiceId: "inv-1" });
+  });
 });
 
 // ── certificate_issuance rule ─────────────────────────────────────────────────
@@ -440,6 +481,25 @@ describe("batch-3 sweeps", () => {
       return { data: null };
     });
     expect(await sweepPaymentReconciliation(active.client)).toEqual({ scanned: 2, dispatched: 0 });
+    expect(dispatchMock).not.toHaveBeenCalled();
+  });
+
+  it("sweepPaymentReconciliation never dispatches offline or already-linked payments", async () => {
+    active = client((t) => {
+      if (t === "payments")
+        return {
+          data: [
+            { id: "p1", member_id: "m1", status: "paid", amount_cents: 15000, mode: "offline", stripe_event_id: "offline:invoice:i9" },
+            { id: "p2", member_id: "m1", status: "paid", amount_cents: 15000, mode: "payment", stripe_event_id: "offline:application:a1" },
+            { id: "p3", member_id: "m1", status: "paid", amount_cents: 15000, application_id: "a1" },
+            { id: "p4", member_id: "m1", status: "paid", amount_cents: 15000, payment_submission_id: "sub-1" },
+          ],
+        };
+      if (t === "payment_submissions") return { data: { linked_record_type: "testing_requests", linked_record_id: "t1" } };
+      if (t === "invoices") return { data: { id: "inv-1" } }; // a same-amount unpaid invoice exists
+      return { data: null };
+    });
+    expect(await sweepPaymentReconciliation(active.client)).toEqual({ scanned: 4, dispatched: 0 });
     expect(dispatchMock).not.toHaveBeenCalled();
   });
 

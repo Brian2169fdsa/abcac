@@ -38,7 +38,7 @@ export default async function AdminDashboard() {
   const in60 = new Date(now.getTime() + 60 * 86_400_000).toISOString().slice(0, 10);
 
   // KPI counts — mirror the layout's queueCounts plus member / expiring stats.
-  const [members, approvals, docsPending, ceusPending, ncReq, verReq, recReq, expiringCount] = await Promise.all([
+  const [members, approvals, docsPending, ceusPending, ncReq, verReq, recReq, testingOpen, expiringCount] = await Promise.all([
     countOf(sb, "profiles"),
     countOf(sb, "profiles", (q) => q.eq("account_status", "pending").not("account_submitted_at", "is", null)),
     countOf(sb, "documents", (q) => q.eq("status", "pending")),
@@ -46,6 +46,8 @@ export default async function AdminDashboard() {
     countOf(sb, "name_change_requests", (q) => q.eq("status", "pending")),
     countOf(sb, "verification_requests", (q) => q.eq("status", "pending")),
     countOf(sb, "reciprocity_requests", (q) => q.eq("status", "pending")),
+    // Same definition as the sidebar badge (layout.tsx): paid work staff must act on.
+    countOf(sb, "testing_requests", (q) => q.in("status", ["paid", "processing", "on_hold"])),
     countOf(sb, "certifications", (q) =>
       q.eq("status", "active").gte("expiration_date", today).lte("expiration_date", in60),
     ),
@@ -59,12 +61,13 @@ export default async function AdminDashboard() {
     { label: "Documents pending", value: docsPending, href: "/admin/documents", attention: docsPending > 0 },
     { label: "CEU reviews", value: ceusPending, href: "/admin/ceus", attention: ceusPending > 0 },
     { label: "Open requests", value: openRequests, href: "/admin/requests", attention: openRequests > 0 },
-    { label: "Certs expiring (60d)", value: expiringCount, href: "/admin/compliance" },
+    { label: "Exam pre-registrations", value: testingOpen, href: "/admin/testing", attention: testingOpen > 0 },
+    { label: "Certs expiring (60d)", value: expiringCount, href: "/admin/renewals" },
   ];
 
   // Pull a handful of the oldest pending items from each queue, then merge &
   // sort by age so the most overdue work bubbles to the top.
-  const [approvalRows, docRows, ceuRows, ncRows, verRows, recRows, expiring] = await Promise.all([
+  const [approvalRows, docRows, ceuRows, ncRows, verRows, recRows, testingRows, expiring] = await Promise.all([
     sb
       .from("profiles")
       .select("id,first_name,last_name,email,account_submitted_at")
@@ -92,14 +95,22 @@ export default async function AdminDashboard() {
       .limit(QUEUE_LIMIT),
     sb
       .from("verification_requests")
-      .select("id,purpose,submitted_at,profiles(first_name,last_name,email)")
+      .select("id,purpose,submitted_at,source,requester_name,subject_name,profiles(first_name,last_name,email)")
       .eq("status", "pending")
       .order("submitted_at", { ascending: true })
       .limit(QUEUE_LIMIT),
     sb
       .from("reciprocity_requests")
-      .select("id,direction,credential,submitted_at,profiles(first_name,last_name,email)")
+      // `!member_id`: reciprocity_requests also references profiles via
+      // reviewed_by, so an un-hinted embed is ambiguous to PostgREST.
+      .select("id,direction,credential,submitted_at,profiles!member_id(first_name,last_name,email)")
       .eq("status", "pending")
+      .order("submitted_at", { ascending: true })
+      .limit(QUEUE_LIMIT),
+    sb
+      .from("testing_requests")
+      .select("id,exam_code,status,tester_first_name,tester_last_name,paid_at,submitted_at")
+      .eq("status", "paid")
       .order("submitted_at", { ascending: true })
       .limit(QUEUE_LIMIT),
     sb
@@ -158,7 +169,8 @@ export default async function AdminDashboard() {
     items.push({
       id: `ver-${r.id}`,
       kind: "Request",
-      who: nameOf(r.profiles),
+      // Public (no-login) requests have no member; show who asked instead.
+      who: r.profiles ? nameOf(r.profiles) : r.requester_name || r.subject_name || "Public request",
       what: r.purpose ? `Verification: ${r.purpose}` : "Verification request",
       since: r.submitted_at,
       href: "/admin/requests",
@@ -172,6 +184,17 @@ export default async function AdminDashboard() {
       what: r.credential ? `Reciprocity: ${r.credential}` : "Reciprocity request",
       since: r.submitted_at,
       href: "/admin/requests",
+    });
+  }
+
+  for (const r of (testingRows.data ?? []) as any[]) {
+    items.push({
+      id: `testing-${r.id}`,
+      kind: "Exam",
+      who: [r.tester_first_name, r.tester_last_name].filter(Boolean).join(" ") || "—",
+      what: `${r.exam_code ?? "Exam"} pre-registration — paid, awaiting SMT`,
+      since: r.paid_at ?? r.submitted_at,
+      href: `/admin/testing/${r.id}`,
     });
   }
 
@@ -214,7 +237,11 @@ export default async function AdminDashboard() {
               ) : (
                 expiringRows.map((c, i) => (
                   <tr key={i} className="border-b border-line last:border-0">
-                    <td className="px-5 py-3">{nameOf(c.profiles)}</td>
+                    <td className="px-5 py-3">
+                      {c.member_id ? (
+                        <Link href={`/admin/members/${c.member_id}`} className="font-semibold text-brand hover:underline">{nameOf(c.profiles)}</Link>
+                      ) : nameOf(c.profiles)}
+                    </td>
                     <td className="px-5 py-3 text-muted">{c.cert_type ?? "—"}</td>
                     <td className="px-5 py-3 text-muted">{fmt(c.expiration_date)}</td>
                   </tr>

@@ -1,3 +1,4 @@
+import { requireStaff } from "@/lib/auth/current-user";
 import type { Metadata } from "next";
 import { Sparkles } from "lucide-react";
 import { AdminAgentWorkspace, type AgentMember } from "@/components/agent/admin-agent-workspace";
@@ -13,6 +14,8 @@ export const metadata: Metadata = {
 };
 
 export default async function AdminAgentPage() {
+  // Staff gate in the page itself (not only middleware/layout).
+  await requireStaff();
   if (!agentWorkspaceEnabled) {
     return (
       <div className="space-y-6">

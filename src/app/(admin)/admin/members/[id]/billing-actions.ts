@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { createSupabaseServerClient, createSupabaseAdminClient } from "@/lib/supabase/server";
 import { isAdminRole } from "@/lib/auth/roles";
-import { isReversedStatus } from "@/lib/payment-amounts";
+import { isReversedStatus, normalizePaymentStatus } from "@/lib/payment-amounts";
 import { paymentStatusLabel } from "@/lib/payment-status";
 
 // Member-detail billing + review actions — closes parity gaps B6 (invoice
@@ -119,6 +119,11 @@ export async function setInvoiceStatus(
   return { ok: true };
 }
 
+/** Money has moved against the invoice total: its amount is fixed. */
+function invoiceAmountLocked(status: string | null): boolean {
+  return normalizePaymentStatus(status) === "paid" || isReversedStatus(status);
+}
+
 type InvoiceFields = {
   amount?: number | null;
   description?: string | null;
@@ -128,6 +133,11 @@ type InvoiceFields = {
  * Edit an invoice's amount and/or description. ADMIN-GATED. `amount` is dollars
  * and is stored as integer cents. Only provided fields are patched; a non-empty
  * patch is required. Scoped by id AND member_id.
+ *
+ * Refuses (error "invoice_locked") to change the AMOUNT of an invoice that is
+ * paid, refunded, partially refunded, disputed or dispute-lost: money has
+ * already moved against that total, and Finance / the member's receipt read the
+ * amount from this row. The description stays editable.
  */
 export async function updateInvoice(
   memberId: string,
@@ -154,12 +164,55 @@ export async function updateInvoice(
   if (!isAdminRole(caller.role)) return { ok: false, error: "forbidden" };
 
   const admin = createSupabaseAdminClient();
-  const { error } = await admin
-    .from("invoices")
-    .update(patch)
-    .eq("id", id)
-    .eq("member_id", memberId);
-  if (error) return { ok: false, error: error.message };
+
+  if (patch.amount_cents === undefined) {
+    const { error } = await admin
+      .from("invoices")
+      .update(patch)
+      .eq("id", id)
+      .eq("member_id", memberId);
+    if (error) return { ok: false, error: error.message };
+  } else {
+    const { data: current, error: readError } = await admin
+      .from("invoices")
+      .select("status,amount_cents")
+      .eq("id", id)
+      .eq("member_id", memberId)
+      .maybeSingle();
+    if (readError) return { ok: false, error: readError.message };
+    if (!current) return { ok: false, error: "not_found" };
+    const row = current as { status?: string | null; amount_cents?: number | null };
+    const currentStatus = row.status ?? null;
+
+    if (row.amount_cents === patch.amount_cents) {
+      // Amount unchanged (the edit form always sends it): nothing to guard.
+      delete patch.amount_cents;
+    } else if (invoiceAmountLocked(currentStatus)) {
+      return {
+        ok: false,
+        error: "invoice_locked",
+        message: `This invoice is ${paymentStatusLabel(currentStatus).toLowerCase()}, so its amount cannot be changed. Issue a new invoice for any difference.`,
+      };
+    }
+
+    if (Object.keys(patch).length > 0) {
+      // Compare-and-set on the status just read when the amount changes, so an
+      // invoice that is paid in between keeps the amount that was paid.
+      let write = admin.from("invoices").update(patch).eq("id", id).eq("member_id", memberId);
+      if (patch.amount_cents !== undefined) {
+        write = currentStatus === null ? write.is("status", null) : write.eq("status", currentStatus);
+      }
+      const { data: changed, error } = await write.select("id");
+      if (error) return { ok: false, error: error.message };
+      if (patch.amount_cents !== undefined && (!changed || changed.length === 0)) {
+        return {
+          ok: false,
+          error: "invoice_changed",
+          message: "This invoice changed while you were working. Reload the page and try again.",
+        };
+      }
+    }
+  }
 
   try {
     await admin.from("admin_audit_log").insert({

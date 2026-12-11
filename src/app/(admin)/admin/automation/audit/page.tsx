@@ -1,3 +1,4 @@
+import { requireStaff } from "@/lib/auth/current-user";
 import Link from "next/link";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { AuditFilters } from "./audit-filters";
@@ -85,6 +86,8 @@ export default async function AutomationAuditPage({
 }: {
   searchParams: Record<string, string | string[] | undefined>;
 }) {
+  // Staff gate in the page itself (not only middleware/layout).
+  await requireStaff();
   const filters = parseFilters(searchParams);
 
   const sb = createSupabaseServerClient();

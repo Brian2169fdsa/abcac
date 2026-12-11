@@ -156,12 +156,21 @@ export async function changeMemberRole(
   // Capture the prior role for the audit trail.
   const { data: target } = await sb
     .from("profiles")
-    .select("portal_role")
+    .select("portal_role,account_status")
     .eq("id", memberId)
     .maybeSingle();
   if (!target) return { ok: false, error: "not_found" };
   const oldRole = target.portal_role ?? null;
   if (oldRole === newRole) return { ok: true };
+
+  // Staff access is only ever granted to an approved account: is_admin() in the
+  // database does not look at account_status, so a pending / rejected /
+  // deactivated account must not be handed the admin console. (Revoking a role
+  // is always allowed.)
+  const targetStatus = (target as { account_status?: string | null }).account_status;
+  if (newRole !== "member" && typeof targetStatus === "string" && targetStatus !== "approved") {
+    return { ok: false, error: "account_not_approved" };
+  }
 
   // Update via the caller's own session client — the DB guard trigger allows it
   // because the caller is a superadmin.
@@ -184,6 +193,7 @@ export async function changeMemberRole(
     /* best-effort */
   }
 
+  revalidatePath("/admin/members");
   revalidatePath(ROLE_PAGE(memberId));
   return { ok: true };
 }

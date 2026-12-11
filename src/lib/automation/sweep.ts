@@ -16,7 +16,12 @@ import { DAY_MS, isoDate } from "./time";
 import { DUNNING_AGE_DAYS } from "./workflows/dunning";
 import { RENEWAL_WINDOW_DAYS } from "./workflows/invoice-generation";
 import { REQUIRED_DOC_BY_APP_TYPE, docAlreadyCovered } from "./workflows/doc-request";
-import { PAID_PAYMENT_STATUSES } from "./workflows/payment-reconciliation";
+import {
+  PAID_PAYMENT_STATUSES,
+  PAYMENT_LINK_COLUMNS,
+  paymentAlreadyTied,
+  type PaymentLinkFields,
+} from "./workflows/payment-reconciliation";
 import { ISSUANCE_APP_TYPES } from "./workflows/certificate-issuance";
 import { CERT_SYNC_APP_TYPE, CERT_SYNC_PENDING_STATUSES } from "./workflows/cert-sync";
 import { INBOX_RECENT_DAYS, profileIdForEmail } from "./workflows/inbox-member";
@@ -175,14 +180,15 @@ export async function sweepDocRequest(admin: SupabaseClient, limit = 200): Promi
   });
 }
 
-/** Dispatch every completed payment that still has a same-amount unpaid invoice. */
+/** Dispatch every completed, not-yet-tied payment that still has a same-amount unpaid invoice. */
 export async function sweepPaymentReconciliation(admin: SupabaseClient, limit = 200): Promise<SweepResult> {
   const { data } = await admin
     .from("payments")
-    .select("id, member_id, status, amount_cents")
+    .select(`id, member_id, status, amount_cents, ${PAYMENT_LINK_COLUMNS}`)
     .in("status", PAID_PAYMENT_STATUSES)
     .limit(limit);
-  const rows = (data as { id: string; member_id: string | null; amount_cents: number | null }[] | null) ?? [];
+  const rows =
+    (data as ({ id: string; member_id: string | null; amount_cents: number | null } & PaymentLinkFields)[] | null) ?? [];
   return runSweep(admin, {
     workflow: "payment_reconciliation",
     entityType: "payment",
@@ -198,7 +204,10 @@ export async function sweepPaymentReconciliation(admin: SupabaseClient, limit = 
         .eq("amount_cents", r.amount_cents)
         .limit(1)
         .maybeSingle();
-      return Boolean(inv);
+      if (!inv) return false;
+      // Offline payments and payments already linked to an invoice, application
+      // or exam request paid for that record — never match them to another invoice.
+      return !(await paymentAlreadyTied(admin, r));
     },
   });
 }

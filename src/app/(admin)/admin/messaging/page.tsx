@@ -4,12 +4,38 @@ import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 export const dynamic = "force-dynamic";
 
+const MESSAGE_LIMIT = 1000;
+
+type Sb = ReturnType<typeof createSupabaseServerClient>;
+
+/** Every profile, paged past PostgREST's 1,000-row cap so the picker is complete. */
+async function allProfiles(sb: Sb): Promise<any[]> {
+  const all: any[] = [];
+  const PAGE = 1000;
+  for (let from = 0; from < 20_000; from += PAGE) {
+    const { data, error } = await sb
+      .from("profiles")
+      .select("id,first_name,last_name,email")
+      .order("first_name", { ascending: true })
+      .order("id", { ascending: true })
+      .range(from, from + PAGE - 1);
+    if (error || !data) break;
+    all.push(...data);
+    if (data.length < PAGE) break;
+  }
+  return all;
+}
+
 export default async function AdminMessagingPage() {
   const sb = createSupabaseServerClient();
 
-  const [{ data: profiles }, { data: messages }] = await Promise.all([
-    sb.from("profiles").select("id,first_name,last_name,email").order("first_name", { ascending: true }),
-    sb.from("messages").select("*").order("created_at", { ascending: true }),
+  // Newest messages first, capped: PostgREST returns at most 1,000 rows per
+  // request, and the old oldest-first query silently dropped the NEWEST
+  // messages once the table grew past that. The thread list sorts them itself.
+  const [profiles, { data: messages, error: messagesError }, unreadCount] = await Promise.all([
+    allProfiles(sb),
+    sb.from("messages").select("*").order("created_at", { ascending: false }).limit(MESSAGE_LIMIT),
+    sb.from("messages").select("*", { count: "exact", head: true }).eq("sender_role", "member").eq("is_read", false),
   ]);
 
   const memberOptions: MemberOption[] = (profiles ?? []).map((p: any) => ({
@@ -24,7 +50,7 @@ export default async function AdminMessagingPage() {
   }));
 
   const allMessages = (messages ?? []) as AdminMessage[];
-  const totalUnread = allMessages.filter((m) => m.sender_role === "member" && !m.is_read).length;
+  const totalUnread = unreadCount.count ?? allMessages.filter((m) => m.sender_role === "member" && !m.is_read).length;
 
   return (
     <>
@@ -44,6 +70,14 @@ export default async function AdminMessagingPage() {
       </div>
 
       <h2 className="mb-3 text-lg font-semibold">All threads</h2>
+      {messagesError && (
+        <p className="mb-4 rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700">Could not load messages: {messagesError.message}</p>
+      )}
+      {allMessages.length >= MESSAGE_LIMIT && (
+        <p className="mb-3 text-sm text-muted">
+          Showing threads from the {MESSAGE_LIMIT.toLocaleString()} most recent messages. Older conversation history is on each member&apos;s page.
+        </p>
+      )}
       <AdminMessaging initialMessages={allMessages} members={threadMembers} />
     </>
   );

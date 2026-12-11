@@ -8,6 +8,8 @@
 // drive the cycle (invoice_generation, dunning, certificate_issuance) but is
 // read-only reporting — the admin /admin/renewals page renders it.
 
+import { normalizePaymentStatus, paymentAmounts } from "@/lib/payment-amounts";
+
 export type RenewalStage =
   | "upcoming" // active, expiring within the window, no renewal invoice yet
   | "invoiced" // renewal invoice exists, unpaid
@@ -36,7 +38,9 @@ export interface InvoiceInput {
   invoice_number: string | null;
   description: string | null;
   amount_cents: number | null;
-  status: string | null; // 'unpaid' | 'paid' | 'refunded'
+  status: string | null; // 'unpaid' | 'paid' | 'partially_refunded' | 'refunded' | 'disputed' | …
+  /** Cumulative amount refunded (migration 057). Absent on older rows. */
+  refunded_cents?: number | null;
   created_at: string | null;
 }
 
@@ -83,7 +87,9 @@ export function classifyRenewal(
   if (cert.status !== "active") return "current";
 
   if (renewalInvoice) {
-    if (renewalInvoice.status === "paid") {
+    // A partial refund leaves the renewal paid; a full refund or a dispute does not.
+    const invoiceStatus = normalizePaymentStatus(renewalInvoice.status);
+    if (invoiceStatus === "paid" || invoiceStatus === "partially_refunded") {
       return days != null && days > RENEWED_HORIZON_DAYS ? "renewed" : "paid_processing";
     }
     if (renewalInvoice.status === "unpaid") return "invoiced";
@@ -116,7 +122,7 @@ export interface RenewalPipeline {
   counts: Record<RenewalStage, number>;
   /** Projected revenue from outstanding (unpaid) renewal invoices, in cents. */
   outstandingCents: number;
-  /** Collected renewal revenue (paid renewal invoices in the window), in cents. */
+  /** Collected renewal revenue (paid renewal invoices, net of refunds), in cents. */
   collectedCents: number;
 }
 
@@ -167,7 +173,8 @@ export function buildRenewalPipeline(
     };
     byStage[stage].push(row);
     if (renewalInvoice?.status === "unpaid") outstandingCents += renewalInvoice.amount_cents ?? 0;
-    if (renewalInvoice?.status === "paid") collectedCents += renewalInvoice.amount_cents ?? 0;
+    // Net of refunds; refunded, disputed and unpaid invoices count 0 (payment-amounts.ts).
+    collectedCents += paymentAmounts(renewalInvoice).collectedCents;
   }
 
   const urgency = (r: RenewalRow) => (r.daysToExpiry == null ? Number.POSITIVE_INFINITY : r.daysToExpiry);

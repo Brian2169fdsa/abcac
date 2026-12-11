@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { AccountApprovalActions } from "@/components/admin/account-approval-actions";
 import { describeLegacyRecord, matchLegacyRecords, type LegacyMemberRecord } from "@/lib/legacy-members";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
@@ -7,12 +8,13 @@ function fmt(d: string | null) { return d ? new Date(d).toLocaleDateString("en-U
 
 export default async function AdminApprovals() {
   const sb = createSupabaseServerClient();
-  const { data } = await sb
+  const { data, error } = await sb
     .from("profiles")
     .select("*, certifications(cert_type,cert_number,status)")
     .eq("account_status", "pending")
     .not("account_submitted_at", "is", null)
-    .order("account_submitted_at", { ascending: true });
+    .order("account_submitted_at", { ascending: true })
+    .limit(500);
   const rows = data ?? [];
 
   // Legacy roster matching: does this signup correspond to a historical
@@ -29,7 +31,10 @@ export default async function AdminApprovals() {
   return (
     <>
       <h1 className="text-2xl font-bold">Account Approvals</h1>
-      <p className="mb-6 text-muted">Review and approve new certificate-holder registrations.</p>
+      <p className="mb-6 text-muted">Review and approve new certificate-holder registrations, oldest first. Open a member to see their full registration before deciding.</p>
+      {error && (
+        <p className="mb-4 rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700">Could not load the approvals queue: {error.message}</p>
+      )}
       <div className="overflow-x-auto rounded-xl border border-line bg-surface">
         <table className="w-full text-sm">
           <thead>
@@ -46,7 +51,7 @@ export default async function AdminApprovals() {
                 .map((c: any) => `${c.cert_type}${c.cert_number ? ` (${c.cert_number})` : ""}`).join(", ") || "—";
               return (
                 <tr key={p.id} className="border-b border-line last:border-0">
-                  <td className="px-5 py-3 font-semibold">{[p.first_name, p.last_name].filter(Boolean).join(" ") || "—"}</td>
+                  <td className="px-5 py-3 font-semibold"><Link href={`/admin/members/${p.id}`} className="text-brand hover:underline">{[p.first_name, p.last_name].filter(Boolean).join(" ") || p.email || "View member"}</Link></td>
                   <td className="px-5 py-3 text-muted">{p.email}</td>
                   <td className="px-5 py-3 text-muted">{p.phone ?? "—"}</td>
                   <td className="px-5 py-3 text-muted">

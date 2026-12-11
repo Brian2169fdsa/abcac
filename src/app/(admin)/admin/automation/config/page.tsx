@@ -1,3 +1,4 @@
+import { requireStaff } from "@/lib/auth/current-user";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { getPortalRole, isSuperadmin } from "@/lib/auth/roles";
 import { AutomationConfigPanel } from "@/components/admin/automation-config-panel";
@@ -16,6 +17,8 @@ export interface WorkflowConfigRow {
 }
 
 export default async function AutomationConfigPage() {
+  // Staff gate in the page itself (not only middleware/layout).
+  await requireStaff();
   const sb = createSupabaseServerClient();
 
   // The admin layout already enforces admin role; here we additionally learn

@@ -28,6 +28,24 @@ function numFrom(form: HTMLFormElement, name: string, fallback: number): number 
   return Number.isFinite(n) && n >= 0 ? n : fallback;
 }
 
+/**
+ * Reject values the database would accept but that break the renewal / CEU
+ * math: a cycle shorter than a month, or sub-requirements above the total.
+ * Returns a message for staff, or null when the row is usable.
+ */
+function scheduleProblem(v: {
+  renewal_cycle_months: number;
+  ceu_total_required: number;
+  ceu_ethics_required: number;
+  ceu_cultural_required: number;
+}): string | null {
+  if (v.renewal_cycle_months < 1) return "Renewal cycle must be at least 1 month.";
+  if (v.ceu_ethics_required + v.ceu_cultural_required > v.ceu_total_required) {
+    return "Ethics + Cultural Diversity hours cannot exceed the CEU total.";
+  }
+  return null;
+}
+
 /** One inline-editable row of the cert_schedules table. */
 function ScheduleEditRow({ row }: { row: ScheduleRow }) {
   const router = useRouter();
@@ -49,6 +67,13 @@ function ScheduleEditRow({ row }: { row: ScheduleRow }) {
       grace_period_days: numFrom(f, "grace_period_days", row.grace_period_days),
       notes: (f.elements.namedItem("notes") as HTMLInputElement).value.trim() || null,
     };
+    const problem = scheduleProblem(patch);
+    if (problem) {
+      setMsg(problem);
+      setIsError(true);
+      setBusy(false);
+      return;
+    }
     try {
       const supabase = createSupabaseBrowserClient();
       const { error } = await supabase
@@ -108,7 +133,7 @@ function ScheduleEditRow({ row }: { row: ScheduleRow }) {
       </td>
       <td className="px-2 py-3">
         <Button form={`sf-${row.id}`} type="submit" size="sm" disabled={busy}>Save</Button>
-        {msg && <p className={`mt-1 text-xs ${isError ? "text-destructive" : "text-muted"}`}>{msg}</p>}
+        {msg && <p className={`mt-1 text-xs ${isError ? "text-red-600" : "text-muted"}`}>{msg}</p>}
       </td>
     </tr>
   );
@@ -144,6 +169,15 @@ function AddScheduleForm({ existing }: { existing: string[] }) {
       grace_period_days: numFrom(f, "grace_period_days", 0),
       notes: (f.elements.namedItem("notes") as HTMLInputElement).value.trim() || null,
     };
+    const problem = existing.some((c) => c.trim().toLowerCase() === credential.toLowerCase())
+      ? `${credential} already has a schedule — edit its row above.`
+      : scheduleProblem(insert);
+    if (problem) {
+      setMsg(problem);
+      setIsError(true);
+      setBusy(false);
+      return;
+    }
     try {
       const supabase = createSupabaseBrowserClient();
       const { data, error } = await supabase
@@ -211,7 +245,7 @@ function AddScheduleForm({ existing }: { existing: string[] }) {
         <span className="mb-1.5 block text-sm font-semibold">Notes <span className="font-normal text-muted">(optional)</span></span>
         <input name="notes" className={field} placeholder="Short description of this credential's rules" />
       </label>
-      {msg && <p className={`text-sm ${isError ? "text-destructive" : "text-muted"}`}>{msg}</p>}
+      {msg && <p className={`text-sm ${isError ? "text-red-600" : "text-muted"}`}>{msg}</p>}
       <Button type="submit" disabled={busy}>Add schedule</Button>
     </form>
   );

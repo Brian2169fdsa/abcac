@@ -1,5 +1,6 @@
 "use server";
 
+import { revalidatePath } from "next/cache";
 import { createSupabaseServerClient, createSupabaseAdminClient } from "@/lib/supabase/server";
 import { siteConfig } from "@/lib/site-config";
 import { isAdminRole } from "@/lib/auth/roles";
@@ -33,6 +34,7 @@ export async function decideRequest(
   if (decision !== "approve" && decision !== "deny" && decision !== "reopen") {
     return { ok: false, error: "bad_request" };
   }
+  note = typeof note === "string" ? note.trim().slice(0, 2000) || undefined : undefined;
 
   // 1. Admin gate.
   const sb = createSupabaseServerClient();
@@ -47,7 +49,48 @@ export async function decideRequest(
 
   const admin = createSupabaseAdminClient();
 
-  // 2. Write the decision + timestamp. completed|rejected map onto the existing
+  // 1b. The request must exist, and a decision only applies to a pending one.
+  //     Without this a double click (or two staff working the same queue)
+  //     re-sends the outcome emails and, for reciprocity, re-notifies the
+  //     destination board.
+  const { data: current, error: loadError } = await admin
+    .from(table)
+    .select("*")
+    .eq("id", id)
+    .maybeSingle();
+  if (loadError) return { ok: false, error: loadError.message };
+  if (!current) return { ok: false, error: "not_found" };
+  const pending = !current.status || current.status === "pending";
+  if (decision !== "reopen" && !pending) return { ok: false, error: "already_decided" };
+  if (decision === "reopen" && pending) return { ok: false, error: "not_decided" };
+
+  // 2. Approving a name change must also write the requested new name back to
+  //    the member's canonical profile — otherwise approval is cosmetic and the
+  //    displayed/certificate name stays stale. This runs BEFORE the status
+  //    write so a failed profile update is reported to staff and the request
+  //    stays pending, instead of the member being told "approved" while their
+  //    record still shows the old name. `new_name` is a single full-name
+  //    string; split it into first/last to match the profiles columns.
+  //    Service-role write, already guarded by the admin re-check above.
+  if (decision === "approve" && table === "name_change_requests") {
+    const fullName = String(current.new_name ?? "").trim();
+    if (!current.member_id || !fullName) return { ok: false, error: "missing_new_name" };
+    // "First Last" → first/last, middle cleared. "First Middle Last…" → the
+    // second token is the middle name and the remainder is the last name
+    // (multi-word surnames are the less common case; staff can correct in the
+    // member cockpit). Always write middle_name so a stale one is not kept.
+    const parts = fullName.split(/\s+/);
+    const firstName = parts[0];
+    const middleName = parts.length > 2 ? parts[1] : null;
+    const lastName = parts.length > 2 ? parts.slice(2).join(" ") : parts.length > 1 ? parts.slice(1).join(" ") : "";
+    const { error: profileError } = await admin
+      .from("profiles")
+      .update({ first_name: firstName, middle_name: middleName, last_name: lastName })
+      .eq("id", current.member_id);
+    if (profileError) return { ok: false, error: `Could not update the member's name: ${profileError.message}` };
+  }
+
+  // 3. Write the decision + timestamp. completed|rejected map onto the existing
   //    status vocabulary so existing queues/badges stay consistent.
   const status = decision === "approve" ? "completed" : decision === "deny" ? "rejected" : "pending";
   const now = new Date().toISOString();
@@ -70,45 +113,21 @@ export async function decideRequest(
       patch.reviewed_by = user.id;
       patch.decided_at = now;
     }
-    if (note) patch.admin_notes = note;
+    // Always written: null clears a note left by an earlier, reopened decision
+    // so the member is never shown a stale reason.
+    patch.admin_notes = note ?? null;
   }
 
-  const { data: row, error } = await admin
+  const { data: updated, error } = await admin
     .from(table)
     .update(patch)
     .eq("id", id)
     .select("*")
     .maybeSingle();
   if (error) return { ok: false, error: error.message };
+  const row = { ...current, ...(updated ?? {}) };
 
-  // 2b. Approving a name change must also write the requested new name back to
-  //     the member's canonical profile — otherwise approval is cosmetic and the
-  //     displayed/certificate name stays stale. `new_name` is a single full-name
-  //     string; split it into first/last to match the profiles columns.
-  //     Service-role write, already guarded by the admin re-check above.
-  if (decision === "approve" && table === "name_change_requests" && row?.member_id) {
-    const fullName = String(row.new_name ?? "").trim();
-    if (fullName) {
-      // "First Last" → first/last, middle cleared. "First Middle Last…" → the
-      // second token is the middle name and the remainder is the last name
-      // (multi-word surnames are the less common case; staff can correct in the
-      // member cockpit). Always write middle_name so a stale one is not kept.
-      const parts = fullName.split(/\s+/);
-      const firstName = parts[0];
-      const middleName = parts.length > 2 ? parts[1] : null;
-      const lastName = parts.length > 2 ? parts.slice(2).join(" ") : parts.length > 1 ? parts.slice(1).join(" ") : "";
-      try {
-        await admin
-          .from("profiles")
-          .update({ first_name: firstName, middle_name: middleName, last_name: lastName })
-          .eq("id", row.member_id);
-      } catch (err) {
-        console.error("name change profile update skipped:", err);
-      }
-    }
-  }
-
-  // 3. Best-effort audit log.
+  // 4. Best-effort audit log.
   try {
     await admin.from("admin_audit_log").insert({
       admin_id: user.id,
@@ -119,10 +138,13 @@ export async function decideRequest(
     });
   } catch { /* best-effort */ }
 
+  revalidatePath("/admin/requests");
+  revalidatePath("/account/requests");
+
   // Reopen does not email anyone.
   if (decision === "reopen") return { ok: true };
 
-  // 4. Resolve the member's email for the outcome notification.
+  // 5. Resolve the member's email for the outcome notification.
   let memberEmail: string | null = null;
   let memberName = "there";
   if (row?.member_id) {
@@ -137,7 +159,7 @@ export async function decideRequest(
 
   const approved = decision === "approve";
 
-  // 5a. Member outcome email (best-effort, graceful without a key).
+  // 6a. Member outcome email (best-effort, graceful without a key).
   if (memberEmail) {
     if (table === "name_change_requests") {
       const newName = row?.new_name ?? "";
@@ -167,14 +189,14 @@ export async function decideRequest(
     }
   }
 
-  // 5b. OUT-transfer approval → notify the destination board.
+  // 6b. OUT-transfer approval → notify the destination board.
   if (table === "reciprocity_requests" && approved && row?.direction === "out_of_az" && row?.destination_board_email) {
     const board = row?.destination ?? "your board";
     await sendEmail(
       row.destination_board_email,
       `IC&RC reciprocity transfer from ${siteConfig.shortName}`,
       board,
-      `${escapeHtml(siteConfig.shortName)} (an IC&RC member board) is initiating an outbound IC&RC reciprocity transfer of one of our certified counselors${row?.credential ? ` holding the <strong>${escapeHtml(row.credential)}</strong> credential` : ""} to your board.<br/><br/>Please reply to this message to coordinate receipt of the transfer documentation. The $150 IC&RC transfer fee has been collected by ${escapeHtml(siteConfig.shortName)}.`,
+      `${escapeHtml(siteConfig.shortName)} (an IC&RC member board) is initiating an outbound IC&RC reciprocity transfer of one of our certified counselors${row?.credential ? ` holding the <strong>${escapeHtml(row.credential)}</strong> credential` : ""} to your board.<br/><br/>Please reply to this message to coordinate receipt of the transfer documentation.${row?.payment_status === "paid" ? ` The IC&RC transfer fee has been collected by ${escapeHtml(siteConfig.shortName)}.` : ""}`,
     );
   }
 

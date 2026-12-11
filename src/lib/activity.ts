@@ -6,6 +6,8 @@
 // rows (the admin member-detail page and the member portal already do) and pass
 // them in; this merges, labels, links, and sorts. No new queries, no new tables.
 
+import { paymentStatusLabel } from "@/lib/payment-status";
+
 export type ActivityType =
   | "application"
   | "certification"
@@ -97,11 +99,18 @@ export function buildActivityFeed(sources: ActivitySources, opts: { limit?: numb
 
   for (const p of sources.payments ?? []) {
     const amt = money(p.amount_cents);
+    // Same test as isOfflinePayment in offline-payments.ts (kept inline so this
+    // module stays free of server-only imports).
+    const offline = p.mode === "offline" || (str(p.stripe_event_id) ?? "").startsWith("offline:");
     events.push({
       id: `payment:${idOf(p, String(events.length))}`,
       type: "payment",
-      title: `Payment${amt ? ` — ${amt}` : ""}`,
-      detail: [str(p.product_name), str(p.status) ? titleCase(str(p.status)!) : null].filter(Boolean).join(" · ") || null,
+      title: `${offline ? "Offline payment" : "Payment"}${amt ? ` — ${amt}` : ""}`,
+      detail: [
+        str(p.product_name),
+        str(p.status) ? paymentStatusLabel(str(p.status)) : null,
+        offline ? "Paid offline (check, money order or cash)" : null,
+      ].filter(Boolean).join(" · ") || null,
       timestamp: pickTs(p, ["created_at"]),
       link: "/account/invoices",
     });
@@ -114,7 +123,7 @@ export function buildActivityFeed(sources: ActivitySources, opts: { limit?: numb
       id: `invoice:${idOf(inv, String(events.length))}`,
       type: "invoice",
       title: `Invoice${number ? ` ${number}` : ""}${amt ? ` — ${amt}` : ""}`,
-      detail: [str(inv.description), str(inv.status) ? titleCase(str(inv.status)!) : null].filter(Boolean).join(" · ") || null,
+      detail: [str(inv.description), str(inv.status) ? paymentStatusLabel(str(inv.status)) : null].filter(Boolean).join(" · ") || null,
       timestamp: pickTs(inv, ["created_at", "paid_at"]),
       link: "/account/invoices",
     });

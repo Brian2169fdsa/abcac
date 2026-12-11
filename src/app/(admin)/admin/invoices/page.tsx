@@ -1,6 +1,7 @@
 import { CreateInvoiceForm } from "@/components/admin/create-invoice-form";
 import { RecordOfflinePayment } from "@/components/admin/record-offline-payment";
 import { ReceiptDownload } from "@/components/receipt-download";
+import { InvoicesStatusChip } from "@/components/account/invoices-status-chip";
 import type { MemberOption } from "@/components/admin/send-message-form";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
@@ -69,7 +70,7 @@ export default async function AdminInvoices() {
                     <td className="px-4 py-3 text-muted">{inv.description ?? "—"}</td>
                     <td className="px-4 py-3 text-muted">{fmt(inv.created_at)}</td>
                     <td className="px-4 py-3 text-muted">{money(inv.amount_cents)}</td>
-                    <td className="px-4 py-3 capitalize text-muted">{inv.status ?? "—"}</td>
+                    <td className="px-4 py-3"><InvoicesStatusChip status={inv.status ?? "unpaid"} /></td>
                     <td className="px-4 py-3">
                       {inv.status === "paid" ? (
                         <ReceiptDownload

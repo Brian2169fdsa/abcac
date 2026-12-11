@@ -82,7 +82,7 @@ export default async function AdminApplications() {
               const sync = a.app_type === "cert_sync" ? syncDetails(a.member_notes) : null;
               const digital = digitalDetails(a.member_notes);
               return <tr key={a.id} className="border-b border-line last:border-0">
-                <td className="px-5 py-3">{digital ? <Link href={`/admin/applications/${a.id}`} className="font-semibold text-brand hover:underline">{[a.profiles?.first_name, a.profiles?.last_name].filter(Boolean).join(" ") || a.profiles?.email || "—"}</Link> : ([a.profiles?.first_name, a.profiles?.last_name].filter(Boolean).join(" ") || a.profiles?.email || "—")}</td>
+                <td className="px-5 py-3"><Link href={`/admin/applications/${a.id}`} className="font-semibold text-brand hover:underline">{[a.profiles?.first_name, a.profiles?.last_name].filter(Boolean).join(" ") || a.profiles?.email || "—"}</Link></td>
                 <td className="px-5 py-3 text-muted">{title(a.app_type)}</td>
                 <td className="px-5 py-3 text-muted">
                   <div>{a.cert_type ?? "—"}</div>

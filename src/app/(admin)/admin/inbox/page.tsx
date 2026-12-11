@@ -2,6 +2,7 @@ import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 export const dynamic = "force-dynamic";
 
+const LIST_LIMIT = 200;
 const BOARD_PREFIX = "BOARD MEMBER APPLICATION";
 
 interface ContactMessageRow {
@@ -26,10 +27,11 @@ function fmt(d: string | null) {
 
 export default async function AdminInbox() {
   const sb = createSupabaseServerClient();
-  const { data } = await sb
+  const { data, error } = await sb
     .from("contact_messages")
     .select("name,email,phone,message,created_at")
-    .order("created_at", { ascending: false });
+    .order("created_at", { ascending: false })
+    .limit(LIST_LIMIT);
 
   const rows = (data as ContactMessageRow[]) ?? [];
 
@@ -40,6 +42,13 @@ export default async function AdminInbox() {
         Submissions from the public contact form and board member applications. Every submission is recorded here even
         if the email notification fails.
       </p>
+
+      {error && (
+        <p className="mb-4 rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700">Could not load the inbox: {error.message}</p>
+      )}
+      {rows.length >= LIST_LIMIT && (
+        <p className="mb-4 text-sm text-muted">Showing the {LIST_LIMIT} most recent submissions.</p>
+      )}
 
       {rows.length === 0 ? (
         <div className="rounded-xl border border-line bg-surface px-5 py-12 text-center text-muted">
@@ -75,7 +84,7 @@ export default async function AdminInbox() {
                   ) : (
                     <span>—</span>
                   )}
-                  <span>{m.phone || "No phone"}</span>
+                  {m.phone ? <a href={`tel:${m.phone}`} className="hover:text-brand">{m.phone}</a> : <span>No phone</span>}
                 </div>
 
                 <p className="whitespace-pre-wrap text-sm text-ink">{m.message || "—"}</p>

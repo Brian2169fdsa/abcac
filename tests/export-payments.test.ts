@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 let mockUser: { id: string } | null;
 let mockProfileRow: { portal_role: string | null } | null;
 let mockPayments: unknown[] | null;
+let mockSubmissions: unknown[] | null;
+let submissionIdsAsked: unknown;
 
 function makeQuery() {
   const builder: Record<string, unknown> = {};
@@ -12,6 +14,11 @@ function makeQuery() {
   builder.order = vi.fn(() =>
     Promise.resolve({ data: mockPayments, error: null }),
   );
+  // payment_submissions lookup for offline rows: .select(...).in("id", ids)
+  builder.in = vi.fn((_col: string, ids: unknown) => {
+    submissionIdsAsked = ids;
+    return Promise.resolve({ data: mockSubmissions, error: null });
+  });
   builder.maybeSingle = vi.fn(() =>
     Promise.resolve({ data: mockProfileRow, error: null }),
   );
@@ -35,6 +42,8 @@ beforeEach(() => {
   mockUser = { id: "admin-1" };
   mockProfileRow = { portal_role: "admin" };
   mockPayments = [];
+  mockSubmissions = [];
+  submissionIdsAsked = undefined;
   vi.clearAllMocks();
 });
 
@@ -69,7 +78,7 @@ describe("GET /api/admin/export/payments — admin gating", () => {
 describe("GET /api/admin/export/payments — CSV shape & escaping", () => {
   it("emits the expected header row", async () => {
     const text = await (await GET()).text();
-    expect(text.split("\n")[0]).toBe("Date,Product,Amount,Currency,Status,Slug,Refunded,Net");
+    expect(text.split("\n")[0]).toBe("Date,Product,Amount,Currency,Status,Slug,Refunded,Net,Paid by");
   });
 
   it("renders one row per payment with cents converted to dollars", async () => {
@@ -85,7 +94,7 @@ describe("GET /api/admin/export/payments — CSV shape & escaping", () => {
     ];
     const lines = (await (await GET()).text()).split("\n");
     expect(lines).toHaveLength(2);
-    expect(lines[1]).toBe("2024-05-06,Annual Dues,123.45,USD,paid,annual-dues,0.00,123.45");
+    expect(lines[1]).toBe("2024-05-06,Annual Dues,123.45,USD,paid,annual-dues,0.00,123.45,Stripe");
   });
 
   it("leaves amount blank when amount_cents is null", async () => {
@@ -100,7 +109,7 @@ describe("GET /api/admin/export/payments — CSV shape & escaping", () => {
       },
     ];
     const row = (await (await GET()).text()).split("\n")[1];
-    expect(row).toBe("2024-05-06,X,,USD,paid,x,0.00,0.00");
+    expect(row).toBe("2024-05-06,X,,USD,paid,x,0.00,0.00,Stripe");
   });
 
   it("adds refunded and net columns that follow the shared revenue rule", async () => {
@@ -117,14 +126,52 @@ describe("GET /api/admin/export/payments — CSV shape & escaping", () => {
     ];
     const lines = (await (await GET()).text()).split("\n").slice(1);
     expect(lines).toEqual([
-      "2024-05-06,Fee,150.00,usd,partially_refunded,fee,50.00,100.00",
-      "2024-05-06,Fee,150.00,usd,refunded,fee,150.00,0.00",
-      "2024-05-06,Fee,150.00,usd,disputed,fee,0.00,0.00",
-      "2024-05-06,Fee,150.00,usd,dispute_lost,fee,0.00,0.00",
-      "2024-05-06,Fee,150.00,usd,failed,fee,0.00,0.00",
-      "2024-05-06,Fee,0.00,usd,subscription_cancelled,fee,0.00,0.00",
-      "2024-05-06,Fee,150.00,usd,partially_refunded,fee,150.00,0.00",
+      "2024-05-06,Fee,150.00,usd,partially_refunded,fee,50.00,100.00,Stripe",
+      "2024-05-06,Fee,150.00,usd,refunded,fee,150.00,0.00,Stripe",
+      "2024-05-06,Fee,150.00,usd,disputed,fee,0.00,0.00,Stripe",
+      "2024-05-06,Fee,150.00,usd,dispute_lost,fee,0.00,0.00,Stripe",
+      "2024-05-06,Fee,150.00,usd,failed,fee,0.00,0.00,Stripe",
+      "2024-05-06,Fee,0.00,usd,subscription_cancelled,fee,0.00,0.00,Stripe",
+      "2024-05-06,Fee,150.00,usd,partially_refunded,fee,150.00,0.00,Stripe",
     ]);
+  });
+
+  it("says how each payment was paid, with method and reference for offline payments", async () => {
+    const base = { created_at: "2024-05-06T12:00:00Z", product_name: "Fee", currency: "usd", slug: "fee", amount_cents: 15000, status: "paid" };
+    mockPayments = [
+      { ...base, mode: "payment", stripe_event_id: "evt_1", payment_submission_id: "sub-stripe" },
+      { ...base, mode: "subscription", stripe_event_id: "evt_2" },
+      { ...base, mode: "offline", stripe_event_id: "offline:invoice:i1", payment_submission_id: "sub-1" },
+      { ...base, mode: "offline", stripe_event_id: "offline:application:a1", payment_submission_id: "sub-2" },
+      // Recognised by the event key alone; its attached form was never saved.
+      { ...base, mode: "payment", stripe_event_id: "offline:testing_request:t1" },
+      // A reference that looks like a formula is neutralised like any other cell.
+      { ...base, mode: "offline", stripe_event_id: "offline:invoice:i2", payment_submission_id: "sub-3" },
+    ];
+    mockSubmissions = [
+      { id: "sub-1", form_payload: { offline_payment: { method: "check", reference: "1042", received_on: "2024-05-05", recorded_by: "staff-1" } } },
+      { id: "sub-2", form_payload: { offline_payment: { method: "cash", reference: null } } },
+      { id: "sub-3", form_payload: { offline_payment: { method: "other", reference: "=1+1" } } },
+    ];
+    const lines = (await (await GET()).text()).split("\n").slice(1);
+    expect(lines.map((l) => l.split(",").slice(8).join(","))).toEqual([
+      "Stripe",
+      "Stripe",
+      "Offline (Check #1042)",
+      "Offline (Cash)",
+      "Offline",
+      "Offline (Other #=1+1)",
+    ]);
+    // Only the offline rows' forms are looked up.
+    expect(submissionIdsAsked).toEqual(["sub-1", "sub-2", "sub-3"]);
+    // Existing columns keep their position.
+    expect(lines[2].split(",").slice(0, 8).join(",")).toBe("2024-05-06,Fee,150.00,usd,paid,fee,0.00,150.00");
+  });
+
+  it("does not query attached forms when there are no offline payments", async () => {
+    mockPayments = [{ created_at: "2024-05-06T12:00:00Z", product_name: "Fee", amount_cents: 100, currency: "usd", status: "paid", slug: "fee", mode: "payment" }];
+    await GET();
+    expect(submissionIdsAsked).toBeUndefined();
   });
 
   it("neutralizes a formula-injection product name", async () => {

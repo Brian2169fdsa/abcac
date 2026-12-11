@@ -1,6 +1,7 @@
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { isAdminRole } from "@/lib/auth/roles";
 import { paymentAmounts } from "@/lib/payment-amounts";
+import { isOfflinePayment, offlineDetailsFromSubmission, offlinePaymentSummary } from "@/lib/offline-payments";
 
 export const runtime = "nodejs";
 
@@ -50,14 +51,42 @@ export async function GET() {
     status: string | null;
     slug: string | null;
     refunded_cents?: number | null;
+    mode?: string | null;
+    stripe_event_id?: string | null;
+    payment_submission_id?: string | null;
   }>;
+
+  // Offline payments (check / money order / cash) keep their method and
+  // reference on the attached form (payment_submissions.form_payload).
+  const submissionIds = Array.from(
+    new Set(rows.filter((p) => isOfflinePayment(p) && p.payment_submission_id).map((p) => p.payment_submission_id as string)),
+  );
+  const submissionById = new Map<string, { form_payload?: unknown; reference_number?: string | null }>();
+  if (submissionIds.length > 0) {
+    const { data: submissions } = await sb
+      .from("payment_submissions")
+      .select("id,form_payload,reference_number")
+      .in("id", submissionIds);
+    for (const sub of (submissions ?? []) as Array<{ id: string; form_payload?: unknown; reference_number?: string | null }>) {
+      submissionById.set(sub.id, sub);
+    }
+  }
+  const paidBy = (p: (typeof rows)[number]): string => {
+    if (!isOfflinePayment(p)) return "Stripe";
+    const submission = p.payment_submission_id ? submissionById.get(p.payment_submission_id) : undefined;
+    if (!submission) return "Offline";
+    const details = offlineDetailsFromSubmission(submission);
+    if (!details.method && !details.reference) return "Offline";
+    return `Offline (${offlinePaymentSummary(details.method, details.reference)})`;
+  };
 
   // Amount is what was charged. Refunded is the cumulative amount sent back.
   // Net is what counts as revenue under src/lib/payment-amounts.ts: amount minus
   // refunds for paid / partially refunded rows, 0.00 for refunded, disputed,
   // dispute-lost, failed and subscription-cancelled rows. New columns are
-  // appended so existing spreadsheets keep their column positions.
-  const header = ["Date", "Product", "Amount", "Currency", "Status", "Slug", "Refunded", "Net"];
+  // appended so existing spreadsheets keep their column positions. "Paid by" is
+  // "Stripe", or "Offline (Check #1042)" for a payment staff recorded by hand.
+  const header = ["Date", "Product", "Amount", "Currency", "Status", "Slug", "Refunded", "Net", "Paid by"];
   const body = rows.map((p) => {
     const dollars = p.amount_cents != null ? (p.amount_cents / 100).toFixed(2) : "";
     const amounts = paymentAmounts(p);
@@ -70,6 +99,7 @@ export async function GET() {
       p.slug ?? "",
       (amounts.refundedCents / 100).toFixed(2),
       (amounts.collectedCents / 100).toFixed(2),
+      paidBy(p),
     ];
   });
 

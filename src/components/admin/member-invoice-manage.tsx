@@ -82,12 +82,16 @@ function InvoiceRow({ memberId, invoice }: { memberId: string; invoice: any }) {
       return;
     }
     startTransition(async () => {
-      const res = await updateInvoice(memberId, String(invoice.id), { amount: amt, description: desc });
+      const res = await updateInvoice(
+        memberId,
+        String(invoice.id),
+        amountLocked ? { description: desc } : { amount: amt, description: desc },
+      );
       if (res.ok) {
         setEditing(false);
         setFeedback({ ok: true, text: "Invoice updated." });
       } else {
-        setFeedback({ ok: false, text: "Failed: " + res.error });
+        setFeedback({ ok: false, text: res.message ? res.message : "Failed: " + res.error });
       }
     });
   }
@@ -95,6 +99,9 @@ function InvoiceRow({ memberId, invoice }: { memberId: string; invoice: any }) {
   // Refunded / disputed statuses are written by the Stripe webhook and mirror
   // what happened to the money; the server action refuses to overwrite them.
   const locked = isReversedStatus(invoice.status);
+  // Once money has moved (paid, refunded, disputed) the amount is fixed; the
+  // server action refuses to change it. The description stays editable.
+  const amountLocked = locked || invoice.status === "paid";
 
   return (
     <li className="py-3">
@@ -170,8 +177,14 @@ function InvoiceRow({ memberId, invoice }: { memberId: string; invoice: any }) {
               step="0.01"
               value={amount}
               onChange={(e) => setAmount(e.target.value)}
-              disabled={pending}
+              disabled={pending || amountLocked}
             />
+            {amountLocked && (
+              <span className="mt-1 block text-xs text-muted">
+                The amount of a {paymentStatusLabel(invoice.status).toLowerCase()} invoice cannot be changed. Issue a new
+                invoice for any difference.
+              </span>
+            )}
           </label>
           <div className="sm:col-span-2">
             <Button size="sm" disabled={pending} onClick={saveEdit}>

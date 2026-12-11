@@ -1,3 +1,4 @@
+import { requireStaff } from "@/lib/auth/current-user";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
@@ -41,6 +42,8 @@ export default async function WorkflowDrilldownPage({
   params: { workflow: string };
   searchParams: { days?: string | string[] };
 }) {
+  // Staff gate in the page itself (not only middleware/layout).
+  await requireStaff();
   const workflow = params.workflow;
   if (!isKnownWorkflow(workflow)) notFound();
 

@@ -9,12 +9,33 @@ vi.mock("@/lib/supabase/server", () => ({
   createSupabaseAdminClient: () => adminRef.current!.client,
 }));
 
+const revalidatePath = vi.fn();
+vi.mock("next/cache", () => ({ revalidatePath: (p: string) => revalidatePath(p) }));
+
 import { decideRequest } from "@/app/(admin)/admin/requests/decide-request";
-import { decideVerification } from "@/app/(admin)/admin/requests/decide-verification";
+import { decideVerification, reopenVerification } from "@/app/(admin)/admin/requests/decide-verification";
 
 beforeEach(() => {
   delete process.env.RESEND_API_KEY;
+  revalidatePath.mockClear();
 });
+
+/**
+ * Admin-client results for a request table: the pre-decision lookup (select)
+ * returns `current`, the decision write (update) returns `updated` (defaults to
+ * the same row). Every other table resolves to `other`.
+ */
+function requestRow(
+  table: string,
+  current: Record<string, unknown> | null,
+  opts: { updated?: QueryResult; other?: ResultFor } = {},
+): ResultFor {
+  return (t, op) => {
+    if (t === table && op === "select") return { data: current };
+    if (t === table && op === "update") return opts.updated ?? { data: current };
+    return opts.other ? opts.other(t, op) : { data: null };
+  };
+}
 
 /** caller role → server client; per-table admin results → admin client. */
 function setup(opts: {
@@ -58,13 +79,11 @@ describe("decideRequest", () => {
   });
 
   it("approve name_change: updates row, writes profile name, audits", async () => {
-    const adminResult: ResultFor = (table, op) => {
-      if (table === "name_change_requests" && op === "update") {
-        return { data: { member_id: "m1", new_name: "Jane Q Doe" } };
-      }
-      if (table === "profiles" && op === "select") return { data: { email: null } };
-      return { data: null };
-    };
+    const adminResult = requestRow(
+      "name_change_requests",
+      { status: "pending", member_id: "m1", new_name: "Jane Q Doe" },
+      { other: (table, op) => (table === "profiles" && op === "select" ? { data: { email: null } } : { data: null }) },
+    );
     setup({ user: { id: "admin1" }, callerRole: "admin", adminResult });
 
     const res = await decideRequest("name_change_requests", "r1", "approve", "looks good");
@@ -96,12 +115,7 @@ describe("decideRequest", () => {
   });
 
   it("deny maps to rejected status and does not touch the profile name", async () => {
-    const adminResult: ResultFor = (table, op) => {
-      if (table === "name_change_requests" && op === "update") {
-        return { data: { member_id: "m1", new_name: "Jane Doe" } };
-      }
-      return { data: null };
-    };
+    const adminResult = requestRow("name_change_requests", { status: "pending", member_id: "m1", new_name: "Jane Doe" });
     setup({ user: { id: "admin1" }, callerRole: "admin", adminResult });
     const res = await decideRequest("name_change_requests", "r1", "deny");
     expect(res).toEqual({ ok: true });
@@ -111,8 +125,7 @@ describe("decideRequest", () => {
   });
 
   it("reopen clears reviewer/decided fields, sets pending, no email", async () => {
-    const adminResult: ResultFor = (table, op) =>
-      table === "name_change_requests" && op === "update" ? { data: { member_id: "m1" } } : { data: null };
+    const adminResult = requestRow("name_change_requests", { status: "rejected", member_id: "m1" });
     setup({ user: { id: "admin1" }, callerRole: "admin", adminResult });
     const res = await decideRequest("name_change_requests", "r1", "reopen");
     expect(res).toEqual({ ok: true });
@@ -125,24 +138,23 @@ describe("decideRequest", () => {
   });
 
   it("surfaces an update error", async () => {
-    const adminResult: ResultFor = (table, op): QueryResult =>
-      table === "reciprocity_requests" && op === "update"
-        ? { data: null, error: { message: "boom" } }
-        : { data: null };
+    const adminResult = requestRow(
+      "reciprocity_requests",
+      { status: "pending", member_id: null },
+      { updated: { data: null, error: { message: "boom" } } },
+    );
     setup({ user: { id: "admin1" }, callerRole: "admin", adminResult });
     expect(await decideRequest("reciprocity_requests", "r1", "approve")).toEqual({ ok: false, error: "boom" });
   });
 
   it("superadmin caller is allowed", async () => {
-    const adminResult: ResultFor = (table, op) =>
-      table === "reciprocity_requests" && op === "update" ? { data: { member_id: null } } : { data: null };
+    const adminResult = requestRow("reciprocity_requests", { status: "pending", member_id: null });
     setup({ user: { id: "s1" }, callerRole: "superadmin", adminResult });
     expect(await decideRequest("reciprocity_requests", "r1", "approve")).toEqual({ ok: true });
   });
 
   it("approve reciprocity: writes reviewed_by + decided_at (columns exist on this table)", async () => {
-    const adminResult: ResultFor = (table, op) =>
-      table === "reciprocity_requests" && op === "update" ? { data: { member_id: null } } : { data: null };
+    const adminResult = requestRow("reciprocity_requests", { status: "pending", member_id: null });
     setup({ user: { id: "admin1" }, callerRole: "admin", adminResult });
     expect(await decideRequest("reciprocity_requests", "r1", "approve", "ok")).toEqual({ ok: true });
     const upd = adminRef.current!.callsFor("reciprocity_requests", "update")[0];
@@ -156,8 +168,7 @@ describe("decideRequest", () => {
   });
 
   it("reopen reciprocity: nulls reviewed_by + decided_at", async () => {
-    const adminResult: ResultFor = (table, op) =>
-      table === "reciprocity_requests" && op === "update" ? { data: { member_id: null } } : { data: null };
+    const adminResult = requestRow("reciprocity_requests", { status: "completed", member_id: null });
     setup({ user: { id: "admin1" }, callerRole: "admin", adminResult });
     expect(await decideRequest("reciprocity_requests", "r1", "reopen")).toEqual({ ok: true });
     const upd = adminRef.current!.callsFor("reciprocity_requests", "update")[0];
@@ -166,6 +177,112 @@ describe("decideRequest", () => {
       reviewed_at: null,
       reviewed_by: null,
       decided_at: null,
+    });
+  });
+  it("returns not_found when the request does not exist (nothing written)", async () => {
+    setup({ user: { id: "admin1" }, callerRole: "admin", adminResult: requestRow("name_change_requests", null) });
+    expect(await decideRequest("name_change_requests", "r1", "approve")).toEqual({ ok: false, error: "not_found" });
+    expect(adminRef.current!.callsFor("name_change_requests", "update")).toHaveLength(0);
+    expect(adminRef.current!.callsFor("admin_audit_log", "insert")).toHaveLength(0);
+  });
+
+  it("refuses to decide a request that is no longer pending (no second email / board notice)", async () => {
+    const adminResult = requestRow("reciprocity_requests", { status: "completed", member_id: "m1" });
+    setup({ user: { id: "admin1" }, callerRole: "admin", adminResult });
+    expect(await decideRequest("reciprocity_requests", "r1", "approve")).toEqual({ ok: false, error: "already_decided" });
+    expect(await decideRequest("reciprocity_requests", "r1", "deny")).toEqual({ ok: false, error: "already_decided" });
+    expect(adminRef.current!.callsFor("reciprocity_requests", "update")).toHaveLength(0);
+  });
+
+  it("refuses to reopen a request that is still pending", async () => {
+    const adminResult = requestRow("name_change_requests", { status: "pending", member_id: "m1" });
+    setup({ user: { id: "admin1" }, callerRole: "admin", adminResult });
+    expect(await decideRequest("name_change_requests", "r1", "reopen")).toEqual({ ok: false, error: "not_decided" });
+    expect(adminRef.current!.callsFor("name_change_requests", "update")).toHaveLength(0);
+  });
+
+  it("approve name_change: a failed profile update is reported and the request stays pending", async () => {
+    const adminResult = requestRow(
+      "name_change_requests",
+      { status: "pending", member_id: "m1", new_name: "Jane Doe" },
+      { other: (table, op) => (table === "profiles" && op === "update" ? { data: null, error: { message: "denied" } } : { data: null }) },
+    );
+    setup({ user: { id: "admin1" }, callerRole: "admin", adminResult });
+    const res = await decideRequest("name_change_requests", "r1", "approve");
+    expect(res.ok).toBe(false);
+    expect(res.ok ? "" : res.error).toContain("denied");
+    // The request row was never marked completed, so the member is not told
+    // "approved" while their record still shows the old name.
+    expect(adminRef.current!.callsFor("name_change_requests", "update")).toHaveLength(0);
+    expect(adminRef.current!.callsFor("admin_audit_log", "insert")).toHaveLength(0);
+  });
+
+  it("approve name_change with no new name on the request is rejected", async () => {
+    const adminResult = requestRow("name_change_requests", { status: "pending", member_id: "m1", new_name: "  " });
+    setup({ user: { id: "admin1" }, callerRole: "admin", adminResult });
+    expect(await decideRequest("name_change_requests", "r1", "approve")).toEqual({ ok: false, error: "missing_new_name" });
+    expect(adminRef.current!.callsFor("profiles", "update")).toHaveLength(0);
+  });
+
+  it("deny trims the note, and a decision with no note clears any earlier one", async () => {
+    const adminResult = requestRow("reciprocity_requests", { status: "pending", member_id: null, admin_notes: "old reason" });
+    setup({ user: { id: "admin1" }, callerRole: "admin", adminResult });
+    expect(await decideRequest("reciprocity_requests", "r1", "deny", "  Missing transcript.  ")).toEqual({ ok: true });
+    expect(adminRef.current!.callsFor("reciprocity_requests", "update")[0].payload).toMatchObject({
+      status: "rejected",
+      admin_notes: "Missing transcript.",
+    });
+
+    setup({ user: { id: "admin1" }, callerRole: "admin", adminResult });
+    expect(await decideRequest("reciprocity_requests", "r1", "approve", "   ")).toEqual({ ok: true });
+    expect(adminRef.current!.callsFor("reciprocity_requests", "update")[0].payload).toMatchObject({ admin_notes: null });
+  });
+
+  it("revalidates the admin queue and the member's Requests page", async () => {
+    const adminResult = requestRow("reciprocity_requests", { status: "pending", member_id: null });
+    setup({ user: { id: "admin1" }, callerRole: "admin", adminResult });
+    await decideRequest("reciprocity_requests", "r1", "approve");
+    expect(revalidatePath).toHaveBeenCalledWith("/admin/requests");
+    expect(revalidatePath).toHaveBeenCalledWith("/account/requests");
+  });
+
+  describe("reciprocity OUT approval → destination board email", () => {
+    const fetchMock = vi.fn(async () => ({ ok: true }));
+    beforeEach(() => {
+      fetchMock.mockClear();
+      vi.stubGlobal("fetch", fetchMock);
+      process.env.RESEND_API_KEY = "test-key";
+    });
+
+    const boardEmailBody = () => {
+      const call = (fetchMock.mock.calls as unknown as Array<[string, { body: string }]>).find(
+        ([, init]) => JSON.parse(init.body).to === "board@example.org",
+      );
+      return call ? (JSON.parse(call[1].body).html as string) : null;
+    };
+
+    it("does not claim the fee was collected when it has not been paid", async () => {
+      const adminResult = requestRow("reciprocity_requests", {
+        status: "pending", member_id: null, direction: "out_of_az",
+        destination: "Nevada", destination_board_email: "board@example.org", payment_status: "unpaid",
+      });
+      setup({ user: { id: "admin1" }, callerRole: "admin", adminResult });
+      expect(await decideRequest("reciprocity_requests", "r1", "approve")).toEqual({ ok: true });
+      const html = boardEmailBody();
+      expect(html).not.toBeNull();
+      expect(html).not.toMatch(/fee has been collected/i);
+      vi.unstubAllGlobals();
+    });
+
+    it("mentions the collected fee only when payment_status is paid", async () => {
+      const adminResult = requestRow("reciprocity_requests", {
+        status: "pending", member_id: null, direction: "out_of_az",
+        destination: "Nevada", destination_board_email: "board@example.org", payment_status: "paid",
+      });
+      setup({ user: { id: "admin1" }, callerRole: "admin", adminResult });
+      expect(await decideRequest("reciprocity_requests", "r1", "approve")).toEqual({ ok: true });
+      expect(boardEmailBody()).toMatch(/fee has been collected/i);
+      vi.unstubAllGlobals();
     });
   });
 });
@@ -191,12 +308,7 @@ describe("decideVerification", () => {
   });
 
   it("verified: updates verification_requests with completed status + audits", async () => {
-    const adminResult: ResultFor = (table, op) => {
-      if (table === "verification_requests" && op === "update") {
-        return { data: { requester_email: null } };
-      }
-      return { data: null };
-    };
+    const adminResult = requestRow("verification_requests", { status: "pending", requester_email: null });
     setup({ user: { id: "admin1" }, callerRole: "admin", adminResult });
     const res = await decideVerification("v1", "verified");
     expect(res).toEqual({ ok: true });
@@ -217,8 +329,7 @@ describe("decideVerification", () => {
   });
 
   it("not_verified maps to rejected status", async () => {
-    const adminResult: ResultFor = (table, op) =>
-      table === "verification_requests" && op === "update" ? { data: { requester_email: null } } : { data: null };
+    const adminResult = requestRow("verification_requests", { status: "pending", requester_email: null });
     setup({ user: { id: "admin1" }, callerRole: "admin", adminResult });
     expect(await decideVerification("v1", "not_verified")).toEqual({ ok: true });
     const upd = adminRef.current!.callsFor("verification_requests", "update")[0];
@@ -226,11 +337,144 @@ describe("decideVerification", () => {
   });
 
   it("surfaces an update error", async () => {
-    const adminResult: ResultFor = (table, op): QueryResult =>
-      table === "verification_requests" && op === "update"
-        ? { data: null, error: { message: "db down" } }
-        : { data: null };
+    const adminResult = requestRow(
+      "verification_requests",
+      { status: "pending" },
+      { updated: { data: null, error: { message: "db down" } } },
+    );
     setup({ user: { id: "admin1" }, callerRole: "admin", adminResult });
     expect(await decideVerification("v1", "verified")).toEqual({ ok: false, error: "db down" });
+  });
+
+  it("stores the staff note with a not-verified decision and audits it", async () => {
+    const adminResult = requestRow("verification_requests", { status: "pending", requester_email: null });
+    setup({ user: { id: "admin1" }, callerRole: "admin", adminResult });
+    expect(await decideVerification("v1", "not_verified", "  No record under that name.  ")).toEqual({ ok: true });
+    const upd = adminRef.current!.callsFor("verification_requests", "update")[0];
+    expect(upd.payload).toMatchObject({ status: "rejected", admin_notes: "No record under that name." });
+    expect(adminRef.current!.callsFor("admin_audit_log", "insert")[0].payload).toMatchObject({
+      action: "verification_requests_not_verified",
+      details: { note: "No record under that name." },
+    });
+    expect(revalidatePath).toHaveBeenCalledWith("/admin/requests");
+    expect(revalidatePath).toHaveBeenCalledWith("/account/requests");
+  });
+
+  it("a decision without a note clears a note left by an earlier decision", async () => {
+    const adminResult = requestRow("verification_requests", { status: "pending", admin_notes: "old" });
+    setup({ user: { id: "admin1" }, callerRole: "admin", adminResult });
+    expect(await decideVerification("v1", "verified")).toEqual({ ok: true });
+    expect(adminRef.current!.callsFor("verification_requests", "update")[0].payload).toMatchObject({ admin_notes: null });
+  });
+
+  it("still records the decision when migration 059 is not applied (no admin_notes column)", async () => {
+    let updates = 0;
+    const adminResult: ResultFor = (table, op) => {
+      if (table === "verification_requests" && op === "select") return { data: { status: "pending" } };
+      if (table === "verification_requests" && op === "update") {
+        updates += 1;
+        return updates === 1
+          ? { data: null, error: { code: "PGRST204", message: "Could not find the 'admin_notes' column of 'verification_requests' in the schema cache" } }
+          : { data: { member_id: null } };
+      }
+      return { data: null };
+    };
+    setup({ user: { id: "admin1" }, callerRole: "admin", adminResult });
+    // The decision is saved; the caller is told the note was not.
+    expect(await decideVerification("v1", "not_verified", "No record.")).toEqual({ ok: true, noteSaved: false });
+    const calls = adminRef.current!.callsFor("verification_requests", "update");
+    expect(calls).toHaveLength(2);
+    expect(calls[0].payload).toHaveProperty("admin_notes", "No record.");
+    expect(calls[1].payload).not.toHaveProperty("admin_notes");
+    expect(calls[1].payload).toMatchObject({ verification_result: "not_verified", status: "rejected" });
+  });
+
+  it("without the column and without a note the result is a plain ok", async () => {
+    let updates = 0;
+    const adminResult: ResultFor = (table, op) => {
+      if (table === "verification_requests" && op === "select") return { data: { status: "pending" } };
+      if (table === "verification_requests" && op === "update") {
+        updates += 1;
+        return updates === 1 ? { data: null, error: { code: "42703", message: "column \"admin_notes\" does not exist" } } : { data: {} };
+      }
+      return { data: null };
+    };
+    setup({ user: { id: "admin1" }, callerRole: "admin", adminResult });
+    expect(await decideVerification("v1", "verified")).toEqual({ ok: true });
+  });
+
+  it("returns not_found / already_decided without writing", async () => {
+    setup({ user: { id: "admin1" }, callerRole: "admin", adminResult: requestRow("verification_requests", null) });
+    expect(await decideVerification("v1", "verified")).toEqual({ ok: false, error: "not_found" });
+    expect(adminRef.current!.callsFor("verification_requests", "update")).toHaveLength(0);
+
+    setup({
+      user: { id: "admin1" },
+      callerRole: "admin",
+      adminResult: requestRow("verification_requests", { status: "completed" }),
+    });
+    expect(await decideVerification("v1", "not_verified", "x")).toEqual({ ok: false, error: "already_decided" });
+    expect(adminRef.current!.callsFor("verification_requests", "update")).toHaveLength(0);
+  });
+
+  it("includes the staff note in the member's email but not the third-party requester's", async () => {
+    const fetchMock = vi.fn(async () => ({ ok: true }));
+    vi.stubGlobal("fetch", fetchMock);
+    process.env.RESEND_API_KEY = "test-key";
+    const adminResult = requestRow(
+      "verification_requests",
+      { status: "pending", member_id: "m1", recipient_email: "employer@example.org", recipient_name: "Employer" },
+      {
+        other: (table, op) =>
+          table === "profiles" && op === "select" ? { data: { email: "member@example.org", first_name: "Jane" } } : { data: null },
+      },
+    );
+    setup({ user: { id: "admin1" }, callerRole: "admin", adminResult });
+    // The fake admin client has no storage; the letter upload is best-effort.
+    expect(await decideVerification("v1", "not_verified", "Credential lapsed in 2019.")).toEqual({ ok: true });
+    const sent = (fetchMock.mock.calls as unknown as Array<[string, { body: string }]>).map(([, init]) => JSON.parse(init.body));
+    const toMember = sent.find((m) => m.to === "member@example.org");
+    const toRequester = sent.find((m) => m.to === "employer@example.org");
+    expect(toMember?.html).toContain("Credential lapsed in 2019.");
+    expect(toRequester).toBeTruthy();
+    expect(toRequester.html).not.toContain("Credential lapsed in 2019.");
+    vi.unstubAllGlobals();
+  });
+});
+
+describe("reopenVerification", () => {
+  it("is staff-only", async () => {
+    setup({ user: null, callerRole: null });
+    expect(await reopenVerification("v1")).toEqual({ ok: false, error: "unauthorized" });
+    setup({ user: { id: "u1" }, callerRole: "member" });
+    expect(await reopenVerification("v1")).toEqual({ ok: false, error: "forbidden" });
+    expect(adminRef.current!.calls).toHaveLength(0);
+    setup({ user: { id: "u1" }, callerRole: "admin" });
+    expect(await reopenVerification("")).toEqual({ ok: false, error: "bad_request" });
+  });
+
+  it("returns the request to pending, clears the decision, and audits", async () => {
+    const adminResult: ResultFor = (table, op) =>
+      table === "verification_requests" && op === "update" ? { data: { id: "v1" } } : { data: null };
+    setup({ user: { id: "admin1" }, callerRole: "admin", adminResult });
+    expect(await reopenVerification("v1")).toEqual({ ok: true });
+    const upd = adminRef.current!.callsFor("verification_requests", "update")[0];
+    expect(upd.payload).toEqual({ status: "pending", completed_at: null, verification_result: null, verified_at: null });
+    expect(upd.filters).toContainEqual({ col: "id", val: "v1" });
+    expect(adminRef.current!.callsFor("admin_audit_log", "insert")[0].payload).toMatchObject({
+      admin_id: "admin1",
+      action: "verification_requests_reopened",
+      target_id: "v1",
+    });
+    expect(revalidatePath).toHaveBeenCalledWith("/account/requests");
+  });
+
+  it("reports a missing row and a database error", async () => {
+    setup({ user: { id: "admin1" }, callerRole: "admin" });
+    expect(await reopenVerification("v1")).toEqual({ ok: false, error: "not_found" });
+    const adminResult: ResultFor = (table, op): QueryResult =>
+      table === "verification_requests" && op === "update" ? { data: null, error: { message: "db down" } } : { data: null };
+    setup({ user: { id: "admin1" }, callerRole: "admin", adminResult });
+    expect(await reopenVerification("v1")).toEqual({ ok: false, error: "db down" });
   });
 });
