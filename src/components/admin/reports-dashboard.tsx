@@ -121,7 +121,7 @@ function buildLenses(data: ReportsData): Lens[] {
     {
       key: "Revenue trend",
       kpis: [
-        { label: "Revenue (12 mo)", value: formatMoneyCompact(revYtd), sub: "Paid payments", trend: trendOf(revenueByMonth) },
+        { label: "Revenue (12 mo)", value: formatMoneyCompact(revYtd), sub: "Payments, net of refunds", trend: trendOf(revenueByMonth) },
         { label: "Best month", value: formatMoneyCompact(revPeak.value), sub: `${revPeak.label} — peak revenue`, trend: "up" },
         { label: "Avg / month", value: formatMoneyCompact(Math.round(revYtd / (revenueByMonth.length || 1))), sub: "Trailing 12 months", trend: "flat" },
         { label: "This month", value: formatMoneyCompact(revThisMonth), sub: "Month to date", delta: revDelta, trend: trendOf(revenueByMonth) },

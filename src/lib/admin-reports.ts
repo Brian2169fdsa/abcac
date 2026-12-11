@@ -8,6 +8,7 @@
 
 import type { Product } from "@/lib/catalog";
 import { formatUsd } from "@/lib/format";
+import { paymentAmounts } from "@/lib/payment-amounts";
 
 // ── Row + output types ───────────────────────────────────────────────────────
 
@@ -23,6 +24,8 @@ export interface PaymentRow {
   slug: string | null;
   product_name: string | null;
   status: string | null;
+  /** Cumulative refunded amount (migration 057); absent on older databases. */
+  refunded_cents?: number | null;
 }
 
 /** One bar / legend entry (same shape the charts kit consumes). */
@@ -54,9 +57,9 @@ export interface ReportsData {
   certsByMonth: ReportsPoint[];
   /** Active credentials by cert_type, largest first. */
   certsByType: ReportsPoint[];
-  /** Paid revenue (dollars) per month, last 12 months, zero-filled. */
+  /** Revenue net of refunds (dollars) per month, last 12 months, zero-filled. */
   revenueByMonth: ReportsPoint[];
-  /** Paid revenue (dollars) by product category over the window, largest first. */
+  /** Revenue net of refunds (dollars) by product category, largest first. */
   revenueByStream: ReportsPoint[];
   /** Certifications currently in "active" status. */
   activeCerts: number;
@@ -68,9 +71,9 @@ export interface ReportsData {
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
 const monthKey = (iso: string): string => iso.slice(0, 7);
-const isPaid = (status: string | null): boolean => status === "paid";
+/** Revenue a payment row contributes, in cents: net of refunds, 0 when disputed or failed. */
+const revenueCents = (p: PaymentRow): number => paymentAmounts(p).collectedCents;
 
 /** Whole-percent share, guarded against zero/empty totals. */
 export function pctOf(part: number, total: number): number {
@@ -126,16 +129,19 @@ export function certsByType(certs: CertRow[]): ReportsPoint[] {
 }
 
 /**
- * Paid revenue (dollars) grouped into streams by the catalog category of each
- * payment's slug. Slugs missing from the catalog fall into "Other".
+ * Revenue net of refunds (dollars) grouped into streams by the catalog category
+ * of each payment's slug. Slugs missing from the catalog fall into "Other".
+ * Payments that contribute nothing (fully refunded, disputed, failed) are left
+ * out, so a stream never appears with $0.
  */
 export function revenueByStream(payments: PaymentRow[], products: Product[]): ReportsPoint[] {
   const categoryBySlug = new Map(products.map((p) => [p.slug, p.category]));
   const totals = new Map<string, number>();
   for (const p of payments) {
-    if (!isPaid(p.status)) continue;
+    const cents = revenueCents(p);
+    if (cents <= 0) continue;
     const category = (p.slug && categoryBySlug.get(p.slug)) || "Other";
-    totals.set(category, (totals.get(category) ?? 0) + num(p.amount_cents) / 100);
+    totals.set(category, (totals.get(category) ?? 0) + cents / 100);
   }
   return Array.from(totals.entries())
     .map(([label, value]) => ({ label, value: Math.round(value) }))
@@ -185,7 +191,7 @@ export function buildInsights(args: {
       : "with no revenue recorded last month";
   const revenue =
     revTotal > 0
-      ? `Revenue this month is ${formatUsd(thisMonth)}, ${momPhrase}. Paid payments total ${formatUsd(revTotal)} over the trailing 12 months.`
+      ? `Revenue this month is ${formatUsd(thisMonth)}, ${momPhrase}. Payments net of refunds total ${formatUsd(revTotal)} over the trailing 12 months.`
       : "No paid payments recorded in the last 12 months — revenue will chart here as transactions land.";
 
   const topStream = streams[0];
@@ -208,13 +214,12 @@ export function buildReportsData(args: {
   now?: Date;
 }): ReportsData {
   const months = lastMonths(12, args.now ?? new Date());
-  const paid = args.payments.filter((p) => isPaid(p.status));
 
   const certsByMonth = bucketByMonth(args.certs, (c) => c.issued_date, () => 1, months);
   const revenueByMonthSeries = bucketByMonth(
-    paid,
+    args.payments,
     (p) => p.created_at,
-    (p) => num(p.amount_cents) / 100,
+    (p) => revenueCents(p) / 100,
     months,
   ).map((p) => ({ ...p, value: Math.round(p.value) }));
   const mix = certsByType(args.certs);

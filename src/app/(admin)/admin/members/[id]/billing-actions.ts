@@ -3,6 +3,8 @@
 import { revalidatePath } from "next/cache";
 import { createSupabaseServerClient, createSupabaseAdminClient } from "@/lib/supabase/server";
 import { isAdminRole } from "@/lib/auth/roles";
+import { isReversedStatus } from "@/lib/payment-amounts";
+import { paymentStatusLabel } from "@/lib/payment-status";
 
 // Member-detail billing + review actions — closes parity gaps B6 (invoice
 // admin controls), B7 (application review fields) and B8 (document deletion).
@@ -12,7 +14,7 @@ import { isAdminRole } from "@/lib/auth/roles";
 // Mirrors cockpit-actions.ts / task-actions.ts: requireCaller() → isAdminRole
 // gate → createSupabaseAdminClient() write → admin_audit_log → revalidatePath.
 
-type ActionResult = { ok: true } | { ok: false; error: string };
+type ActionResult = { ok: true } | { ok: false; error: string; message?: string };
 
 const MEMBER_PAGE = (memberId: string) => `/admin/members/${memberId}`;
 
@@ -43,6 +45,11 @@ async function requireCaller(): Promise<
  * Set an invoice's status to a MANUAL state (paid | unpaid | void). ADMIN-GATED.
  * Stamps `paid_at` when moving to "paid" and clears it otherwise so the member's
  * billing view stays consistent. Scoped by id AND member_id. No Stripe involved.
+ *
+ * Refuses (error "invoice_locked") when the invoice is refunded, partially
+ * refunded, disputed or dispute-lost: the Stripe webhook wrote that status to
+ * mirror what happened to the money, and a manual paid / unpaid / void would
+ * hide the refund or chargeback from Finance.
  */
 export async function setInvoiceStatus(
   memberId: string,
@@ -59,12 +66,42 @@ export async function setInvoiceStatus(
   if (!isAdminRole(caller.role)) return { ok: false, error: "forbidden" };
 
   const admin = createSupabaseAdminClient();
-  const { error } = await admin
+  const { data: current, error: readError } = await admin
+    .from("invoices")
+    .select("status")
+    .eq("id", id)
+    .eq("member_id", memberId)
+    .maybeSingle();
+  if (readError) return { ok: false, error: readError.message };
+  if (!current) return { ok: false, error: "not_found" };
+  const currentStatus = (current as { status?: string | null }).status ?? null;
+  if (isReversedStatus(currentStatus)) {
+    return {
+      ok: false,
+      error: "invoice_locked",
+      message: `This invoice is ${paymentStatusLabel(currentStatus).toLowerCase()} in Stripe, so its status cannot be changed here. Manage the refund or dispute in the Stripe dashboard.`,
+    };
+  }
+
+  // Compare-and-set on the status just read (IS NULL when it had none), so a
+  // refund or dispute that the webhook records in between is not overwritten.
+  const write = admin
     .from("invoices")
     .update({ status, paid_at: status === "paid" ? new Date().toISOString() : null })
     .eq("id", id)
     .eq("member_id", memberId);
+  const { data: changed, error } = await (currentStatus === null
+    ? write.is("status", null)
+    : write.eq("status", currentStatus)
+  ).select("id");
   if (error) return { ok: false, error: error.message };
+  if (!changed || changed.length === 0) {
+    return {
+      ok: false,
+      error: "invoice_changed",
+      message: "This invoice changed while you were working. Reload the page and try again.",
+    };
+  }
 
   try {
     await admin.from("admin_audit_log").insert({

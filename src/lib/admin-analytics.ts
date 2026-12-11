@@ -8,6 +8,7 @@
 // always agree.
 
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { invoicesNotOnPayments, paymentAmounts } from "@/lib/payment-amounts";
 
 export interface AdminKpis {
   /** Certifications issued so far this calendar year. */
@@ -65,8 +66,24 @@ const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
 const monthKey = (iso: string): string => iso.slice(0, 7);
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-/** A paid money row (invoice or payment) contributes to revenue. */
-const isPaid = (status: unknown): boolean => str(status) === "paid";
+/**
+ * Revenue rows: every payment, plus the invoices whose money is not already on
+ * a payments row (invoices staff marked paid by hand, with no Stripe checkout
+ * and no offline payment recorded against them). What each row is worth — net of
+ * refunds, nothing for disputed / failed rows — is decided by paymentAmounts.
+ */
+function revenueEntries(invoices: Row[], payments: Row[]): { cents: number; when: string | null }[] {
+  const entries: { cents: number; when: string | null }[] = [];
+  for (const inv of invoicesNotOnPayments(invoices, payments)) {
+    const cents = paymentAmounts(inv).collectedCents;
+    if (cents > 0) entries.push({ cents, when: str(inv.paid_at) ?? str(inv.created_at) });
+  }
+  for (const p of payments) {
+    const cents = paymentAmounts(p).collectedCents;
+    if (cents > 0) entries.push({ cents, when: str(p.created_at) });
+  }
+  return entries;
+}
 
 // ── pure compute ─────────────────────────────────────────────────────────────
 
@@ -101,21 +118,13 @@ export function computeKpis(args: {
     }
   }
 
-  // Revenue: paid invoices (by paid_at|created_at) + paid payments (by created_at).
+  // Revenue, net of refunds: invoices (by paid_at|created_at) + payments (by created_at).
   let revenueMtdCents = 0;
   let revenueYtdCents = 0;
-  const addRevenue = (cents: number, when: string | null) => {
-    if (!when) return;
+  for (const { cents, when } of revenueEntries(args.invoices, args.payments)) {
+    if (!when) continue;
     if (when.slice(0, 4) === String(year)) revenueYtdCents += cents;
     if (monthKey(when) === ym) revenueMtdCents += cents;
-  };
-  for (const inv of args.invoices) {
-    if (!isPaid(inv.status)) continue;
-    addRevenue(num(inv.amount_cents), str(inv.paid_at) ?? str(inv.created_at));
-  }
-  for (const p of args.payments) {
-    if (!isPaid(p.status)) continue;
-    addRevenue(num(p.amount_cents), str(p.created_at));
   }
 
   return {
@@ -150,8 +159,7 @@ export function computeTrends(
     const p = index.get(monthKey(when));
     if (p) apply(p);
   };
-  for (const inv of args.invoices) if (isPaid(inv.status)) bump(str(inv.paid_at) ?? str(inv.created_at), (p) => (p.revenueCents += num(inv.amount_cents)));
-  for (const pay of args.payments) if (isPaid(pay.status)) bump(str(pay.created_at), (p) => (p.revenueCents += num(pay.amount_cents)));
+  for (const { cents, when } of revenueEntries(args.invoices, args.payments)) bump(when, (p) => (p.revenueCents += cents));
   for (const c of args.certs) bump(str(c.issued_date), (p) => (p.certsIssued += 1));
   for (const m of args.profiles) bump(str(m.created_at), (p) => (p.newMembers += 1));
   for (const e of args.ceus) bump(str(e.completion_date) ?? str(e.created_at), (p) => (p.ceusLogged += 1));
@@ -209,8 +217,10 @@ export async function getAdminAnalytics(admin: SupabaseClient, opts: { months?: 
   const months = opts.months ?? 12;
   const [certsRes, invoicesRes, paymentsRes, profilesRes, ceusRes, needsAttention] = await Promise.all([
     admin.from("certifications").select("member_id,cert_type,status,issued_date,expiration_date").limit(20000),
-    admin.from("invoices").select("amount_cents,status,created_at,paid_at").limit(20000),
-    admin.from("payments").select("amount_cents,status,created_at").limit(20000),
+    // select("*") on the two money tables: refunded_cents arrives with migration
+    // 057, and naming it would fail the whole query on a database without it.
+    admin.from("invoices").select("*").limit(20000),
+    admin.from("payments").select("*").limit(20000),
     admin.from("profiles").select("id,created_at,cert_status,account_status").limit(20000),
     admin.from("ceu_records").select("status,created_at,completion_date").limit(20000),
     getNeedsAttention(admin),

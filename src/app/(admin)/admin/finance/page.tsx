@@ -1,5 +1,14 @@
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import Link from "next/link";
+import { isOfflinePayment, offlineDetailsFromSubmission, offlinePaymentSummary } from "@/lib/offline-payments";
+import {
+  invoicesNotOnPayments,
+  isFailedLaterPaid,
+  paymentAmounts,
+  settledReferences,
+  sumPaymentAmounts,
+} from "@/lib/payment-amounts";
+import { FAILED_LATER_PAID, paymentStatusLabel } from "@/lib/payment-status";
 
 export const dynamic = "force-dynamic";
 
@@ -9,11 +18,16 @@ interface PaymentRow {
   id: string;
   payment_submission_id: string | null;
   stripe_session_id: string | null;
+  /** "offline:<target>:<id>" for a payment staff recorded by hand (check / money order). */
+  stripe_event_id?: string | null;
+  mode?: string | null;
   amount_cents: number | null;
   status: string | null;
   slug: string | null;
   product_name: string | null;
   created_at: string | null;
+  /** Cumulative refunded amount (migration 057); absent on older databases. */
+  refunded_cents?: number | null;
 }
 
 interface PaymentSubmissionRow {
@@ -25,14 +39,19 @@ interface PaymentSubmissionRow {
   product_name: string;
   status: string;
   created_at: string;
+  form_payload?: unknown;
+  reference_number?: string | null;
 }
 
 interface InvoiceRow {
+  id?: string;
   amount_cents: number | null;
   status: string | null;
   description: string | null;
   paid_at: string | null;
   created_at: string | null;
+  refunded_cents?: number | null;
+  stripe_payment_intent?: string | null;
 }
 
 interface ProductStat {
@@ -85,11 +104,12 @@ function SectionHeading({ children }: { children: React.ReactNode }) {
   return <h2 className="mb-3 text-lg font-bold">{children}</h2>;
 }
 
-function StatCard({ label, value }: { label: string; value: string | number }) {
+function StatCard({ label, value, note }: { label: string; value: string | number; note?: string }) {
   return (
     <div className="rounded-xl border border-line bg-surface p-5">
       <div className="font-display text-3xl font-bold text-brand">{value}</div>
       <div className="mt-1 text-sm text-muted">{label}</div>
+      {note && <div className="mt-1 text-xs text-muted">{note}</div>}
     </div>
   );
 }
@@ -100,13 +120,15 @@ export default async function AdminFinancePage() {
   const sb = createSupabaseServerClient();
 
   const [paymentsData, invoicesData, submissionsData] = await Promise.all([
+    // select("*") on the two money tables: refunded_cents arrives with migration
+    // 057, and naming it would fail the query on a database without the column.
     sb
       .from("payments")
-      .select("id,payment_submission_id,stripe_session_id,amount_cents,status,slug,product_name,created_at")
+      .select("*")
       .order("created_at", { ascending: false }),
     sb
       .from("invoices")
-      .select("amount_cents,status,paid_at,created_at,description"),
+      .select("*"),
     sb
       .from("payment_submissions")
       .select("id,form_type,payer_first_name,payer_last_name,payer_email,product_name,status,created_at")
@@ -119,23 +141,44 @@ export default async function AdminFinancePage() {
   const submissions = (submissionsData.data ?? []) as PaymentSubmissionRow[];
   const submissionById = new Map(submissions.map((submission) => [submission.id, submission]));
 
+  // Offline (check / money order) payments recorded by staff: load the attached
+  // form of the ones listed below so the row can show the method and reference.
+  const recentPayments = payments.slice(0, 25);
+  const offlineSubmissionIds = recentPayments
+    .filter((payment) => isOfflinePayment(payment) && payment.payment_submission_id)
+    .map((payment) => payment.payment_submission_id as string);
+  if (offlineSubmissionIds.length > 0) {
+    const { data: offlineSubmissions } = await sb
+      .from("payment_submissions")
+      .select("id,form_type,payer_first_name,payer_last_name,payer_email,product_name,status,created_at,form_payload,reference_number")
+      .in("id", offlineSubmissionIds);
+    for (const submission of (offlineSubmissions ?? []) as PaymentSubmissionRow[]) submissionById.set(submission.id, submission);
+  }
+
   // ── Stat computations ──────────────────────────────────────────────────────
 
-  const paidPayments = payments.filter((p) => p.status === "paid");
-  const paidInvoices = invoices.filter((inv) => inv.status === "paid");
+  // What a row is worth is decided in src/lib/payment-amounts.ts: paid and
+  // partially refunded rows count net of refunds; refunded, disputed,
+  // dispute-lost, failed and subscription-cancelled rows count as 0.
+  // An invoice paid through Stripe, or by an offline payment recorded against
+  // it, already has a payments row — only the remaining invoices (marked paid
+  // by staff with no payment recorded) are added on top.
+  const standaloneInvoices = invoicesNotOnPayments(invoices, payments);
+  const revenuePayments = payments.filter((p) => paymentAmounts(p).countsAsRevenue);
+  const revenueInvoices = standaloneInvoices.filter((inv) => paymentAmounts(inv).countsAsRevenue);
   const unpaidInvoices = invoices.filter((inv) => inv.status === "unpaid");
 
-  const paymentRevenueCents = paidPayments.reduce(
-    (s, p) => s + (p.amount_cents ?? 0),
-    0
-  );
-  const invoiceRevenueCents = paidInvoices.reduce(
-    (s, inv) => s + (inv.amount_cents ?? 0),
-    0
-  );
-  const totalRevenueCents = paymentRevenueCents + invoiceRevenueCents;
+  const moneyTotals = sumPaymentAmounts([...payments, ...standaloneInvoices]);
+  const totalRevenueCents = moneyTotals.collectedCents;
+  const paidTransactionCount = moneyTotals.count;
+  const refundedCents = moneyTotals.refundedCents;
+  const inDisputeCents = moneyTotals.inDisputeCents;
+  const disputeLostCents = moneyTotals.disputeLostCents;
 
-  const paidTransactionCount = paidPayments.length + paidInvoices.length;
+  // A declined renewal leaves a `failed` row; Stripe's successful retry adds a
+  // paid row under the same Stripe invoice id. The failed row is worth 0 either
+  // way — this only changes its label.
+  const settledRefs = settledReferences(payments);
 
   const outstandingCents = unpaidInvoices.reduce(
     (s, inv) => s + (inv.amount_cents ?? 0),
@@ -145,7 +188,8 @@ export default async function AdminFinancePage() {
   // ── Revenue by product ─────────────────────────────────────────────────────
 
   const productMap = new Map<string, ProductStat>();
-  for (const p of paidPayments) {
+  for (const p of revenuePayments) {
+    const netCents = paymentAmounts(p).collectedCents;
     const name: string =
       (p.product_name !== null && p.product_name !== ""
         ? p.product_name
@@ -155,12 +199,12 @@ export default async function AdminFinancePage() {
     const existing = productMap.get(name);
     if (existing) {
       existing.count += 1;
-      existing.totalCents += p.amount_cents ?? 0;
+      existing.totalCents += netCents;
     } else {
       productMap.set(name, {
         name,
         count: 1,
-        totalCents: p.amount_cents ?? 0,
+        totalCents: netCents,
       });
     }
   }
@@ -172,16 +216,16 @@ export default async function AdminFinancePage() {
 
   const monthMap = new Map<string, number>();
 
-  for (const p of paidPayments) {
+  for (const p of revenuePayments) {
     const ym = toYearMonth(p.created_at);
     if (ym) {
-      monthMap.set(ym, (monthMap.get(ym) ?? 0) + (p.amount_cents ?? 0));
+      monthMap.set(ym, (monthMap.get(ym) ?? 0) + paymentAmounts(p).collectedCents);
     }
   }
-  for (const inv of paidInvoices) {
+  for (const inv of revenueInvoices) {
     const ym = toYearMonth(inv.paid_at ?? inv.created_at);
     if (ym) {
-      monthMap.set(ym, (monthMap.get(ym) ?? 0) + (inv.amount_cents ?? 0));
+      monthMap.set(ym, (monthMap.get(ym) ?? 0) + paymentAmounts(inv).collectedCents);
     }
   }
 
@@ -204,14 +248,17 @@ export default async function AdminFinancePage() {
       {/* ── Stat cards ── */}
       <section className="mb-8">
         <div className="grid gap-4 sm:grid-cols-3">
-          <StatCard label="Total revenue (paid)" value={money(totalRevenueCents)} />
+          <StatCard label="Total revenue (net of refunds)" value={money(totalRevenueCents)} note="Excludes amounts in dispute or lost to a dispute" />
           <StatCard label="Paid transactions" value={paidTransactionCount} />
           <StatCard label="Outstanding (unpaid invoices)" value={money(outstandingCents)} />
+          <StatCard label="Refunded" value={money(refundedCents)} note="Full and partial refunds, all time" />
+          <StatCard label="In dispute" value={money(inDisputeCents)} note="Open chargebacks — not counted as revenue" />
+          <StatCard label="Lost to disputes" value={money(disputeLostCents)} note="Returned to the cardholder" />
         </div>
       </section>
 
       <section className="mb-8">
-        <SectionHeading>Recent Stripe payments and attached forms</SectionHeading>
+        <SectionHeading>Recent payments and attached forms</SectionHeading>
         <div className="overflow-x-auto rounded-xl border border-line bg-surface">
           <table className="w-full text-sm">
             <thead>
@@ -226,9 +273,10 @@ export default async function AdminFinancePage() {
             </thead>
             <tbody>
               {payments.length === 0 ? (
-                <tr><td colSpan={6} className="px-5 py-6 text-center text-muted">No Stripe payments recorded.</td></tr>
-              ) : payments.slice(0, 25).map((payment) => {
+                <tr><td colSpan={6} className="px-5 py-6 text-center text-muted">No payments recorded.</td></tr>
+              ) : recentPayments.map((payment) => {
                 const submission = payment.payment_submission_id ? submissionById.get(payment.payment_submission_id) : undefined;
+                const offline = isOfflinePayment(payment) ? offlineDetailsFromSubmission(submission) : null;
                 return (
                   <tr key={payment.id} className="border-b border-line last:border-0">
                     <td className="px-5 py-3">
@@ -236,9 +284,16 @@ export default async function AdminFinancePage() {
                       {submission && <div className="text-xs text-muted">{submission.payer_email}</div>}
                     </td>
                     <td className="px-5 py-3">{payment.product_name || payment.slug || "Payment"}</td>
-                    <td className="px-5 py-3 text-muted">{submission?.form_type || "Missing"}</td>
+                    <td className="px-5 py-3 text-muted">
+                      {submission?.form_type || "Missing"}
+                      {offline && (
+                        <div className="text-xs font-semibold text-ink">
+                          Offline · {offlinePaymentSummary(offline.method, offline.reference)}
+                        </div>
+                      )}
+                    </td>
                     <td className="px-5 py-3 tabular-nums">{money(payment.amount_cents ?? 0)}</td>
-                    <td className="px-5 py-3 capitalize">{(payment.status || "unknown").replace(/_/g, " ")}</td>
+                    <td className="px-5 py-3">{paymentStatusLabel(isFailedLaterPaid(payment, settledRefs) ? FAILED_LATER_PAID : payment.status)}</td>
                     <td className="px-5 py-3">
                       <Link className="font-semibold text-brand hover:underline" href={`/admin/finance/payments/${payment.id}`}>View</Link>
                     </td>
@@ -252,7 +307,7 @@ export default async function AdminFinancePage() {
 
       {/* ── Revenue by product ── */}
       <section className="mb-8">
-        <SectionHeading>Revenue by product</SectionHeading>
+        <SectionHeading>Revenue by product (net of refunds)</SectionHeading>
         <div className="rounded-xl border border-line bg-surface overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
@@ -285,7 +340,7 @@ export default async function AdminFinancePage() {
 
       {/* ── Revenue by month ── */}
       <section className="mb-8">
-        <SectionHeading>Revenue by month (last 12 months)</SectionHeading>
+        <SectionHeading>Revenue by month (last 12 months, net of refunds)</SectionHeading>
         <div className="rounded-xl border border-line bg-surface overflow-x-auto">
           <table className="w-full text-sm">
             <thead>

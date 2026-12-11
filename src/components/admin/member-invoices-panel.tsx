@@ -1,4 +1,5 @@
 import { InvoicesStatusChip } from "@/components/account/invoices-status-chip";
+import { invoicesNotOnPayments, isReversedStatus, paymentAmounts } from "@/lib/payment-amounts";
 
 /**
  * ADMIN MIRROR — the member's Invoices & Payments exactly as they see them on
@@ -16,6 +17,8 @@ export interface MemberInvoice {
   status: string | null;
   paid_at: string | null;
   created_at: string | null;
+  refunded_cents?: number | null;
+  stripe_payment_intent?: string | null;
 }
 
 export interface MemberPayment {
@@ -24,6 +27,8 @@ export interface MemberPayment {
   amount_cents: number | null;
   status: string | null;
   created_at: string | null;
+  refunded_cents?: number | null;
+  stripe_event_id?: string | null;
 }
 
 function fmt(d: string | null) {
@@ -35,6 +40,10 @@ function money(c: number | null | undefined) {
 function isPaid(status: string | null) {
   return status === "paid" || status === "succeeded";
 }
+/** Closed by staff — not owed. */
+function isVoid(status: string | null) {
+  return ["void", "voided", "canceled", "cancelled"].includes(status ?? "");
+}
 
 export function MemberInvoicesPanel({
   invoices,
@@ -43,11 +52,19 @@ export function MemberInvoicesPanel({
   invoices: MemberInvoice[];
   payments: MemberPayment[];
 }) {
-  const openInvoices = invoices.filter((inv) => !isPaid(inv.status));
+  // Owed = invoices that were never settled. A void invoice, or one that was
+  // paid and then refunded or disputed, is not owed (same rule as the member's
+  // own Invoices page).
+  const openInvoices = invoices.filter(
+    (inv) => !isPaid(inv.status) && !isVoid(inv.status) && !isReversedStatus(inv.status),
+  );
   const amountDue = openInvoices.reduce((s, inv) => s + (inv.amount_cents ?? 0), 0);
+  // Paid = net of refunds (src/lib/payment-amounts.ts). An invoice paid through
+  // Stripe or by a recorded offline payment already has a payments row, so it
+  // is not added a second time.
   const totalPaid =
-    invoices.filter((inv) => isPaid(inv.status)).reduce((s, inv) => s + (inv.amount_cents ?? 0), 0) +
-    payments.filter((p) => isPaid(p.status)).reduce((s, p) => s + (p.amount_cents ?? 0), 0);
+    invoicesNotOnPayments(invoices, payments).reduce((s, inv) => s + paymentAmounts(inv).collectedCents, 0) +
+    payments.reduce((s, p) => s + paymentAmounts(p).collectedCents, 0);
 
   return (
     <div className="space-y-6">
@@ -63,7 +80,7 @@ export function MemberInvoicesPanel({
         <div className="rounded-xl border border-line bg-surface p-5">
           <div className="text-xs font-semibold uppercase tracking-wide text-muted">Total paid</div>
           <div className="mt-1 font-display text-2xl font-bold text-brand">{money(totalPaid)}</div>
-          <div className="mt-1 text-sm text-muted">across invoices &amp; payments</div>
+          <div className="mt-1 text-sm text-muted">across invoices &amp; payments, net of refunds</div>
         </div>
         <div className="rounded-xl border border-line bg-surface p-5">
           <div className="text-xs font-semibold uppercase tracking-wide text-muted">Invoices on file</div>

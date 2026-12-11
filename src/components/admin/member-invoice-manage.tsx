@@ -4,6 +4,9 @@ import { useState, useTransition } from "react";
 import { Button } from "@/components/ui/button";
 import { InvoicesStatusChip } from "@/components/account/invoices-status-chip";
 import { setInvoiceStatus, updateInvoice } from "@/app/(admin)/admin/members/[id]/billing-actions";
+import { RecordOfflinePayment } from "@/components/admin/record-offline-payment";
+import { isReversedStatus } from "@/lib/payment-amounts";
+import { paymentStatusLabel } from "@/lib/payment-status";
 
 const field =
   "h-9 w-full rounded-lg border border-line bg-bg px-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";
@@ -62,7 +65,11 @@ function InvoiceRow({ memberId, invoice }: { memberId: string; invoice: any }) {
     setFeedback(null);
     startTransition(async () => {
       const res = await setInvoiceStatus(memberId, String(invoice.id), status);
-      setFeedback(res.ok ? { ok: true, text: `Marked ${status}.` } : { ok: false, text: "Failed: " + res.error });
+      setFeedback(
+        res.ok
+          ? { ok: true, text: `Marked ${status}.` }
+          : { ok: false, text: res.error === "invoice_locked" && res.message ? res.message : "Failed: " + res.error },
+      );
     });
   }
 
@@ -85,6 +92,10 @@ function InvoiceRow({ memberId, invoice }: { memberId: string; invoice: any }) {
     });
   }
 
+  // Refunded / disputed statuses are written by the Stripe webhook and mirror
+  // what happened to the money; the server action refuses to overwrite them.
+  const locked = isReversedStatus(invoice.status);
+
   return (
     <li className="py-3">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -105,17 +116,39 @@ function InvoiceRow({ memberId, invoice }: { memberId: string; invoice: any }) {
         </div>
       </div>
 
-      <div className="mt-3 flex flex-wrap items-center gap-2">
-        <Button size="sm" disabled={pending || invoice.status === "paid"} onClick={() => changeStatus("paid")}>
-          Mark paid
-        </Button>
-        <Button size="sm" variant="outline" disabled={pending || invoice.status === "unpaid"} onClick={() => changeStatus("unpaid")}>
-          Mark unpaid
-        </Button>
-        <Button size="sm" variant="ghost" disabled={pending || invoice.status === "void"} onClick={() => changeStatus("void")}>
-          Void
-        </Button>
-      </div>
+      {locked ? (
+        <p className="mt-3 text-xs text-muted">
+          {paymentStatusLabel(invoice.status)} — this status comes from Stripe and cannot be changed here. Manage the
+          refund or dispute in the Stripe dashboard.
+        </p>
+      ) : (
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <Button size="sm" disabled={pending || invoice.status === "paid"} onClick={() => changeStatus("paid")}>
+            Mark paid
+          </Button>
+          <Button size="sm" variant="outline" disabled={pending || invoice.status === "unpaid"} onClick={() => changeStatus("unpaid")}>
+            Mark unpaid
+          </Button>
+          <Button size="sm" variant="ghost" disabled={pending || invoice.status === "void"} onClick={() => changeStatus("void")}>
+            Void
+          </Button>
+        </div>
+      )}
+
+      {invoice.status === "unpaid" && (
+        <div className="mt-3">
+          {/* Check / money order received: records the payment in Finance and
+              notifies the member. "Mark paid" above only flips the status. */}
+          <RecordOfflinePayment
+            compact
+            targetType="invoice"
+            targetId={String(invoice.id)}
+            memberId={memberId}
+            defaultAmountCents={invoice.amount_cents}
+            amountLocked
+          />
+        </div>
+      )}
 
       {editing && (
         <div className="mt-3 grid gap-2 sm:grid-cols-2">

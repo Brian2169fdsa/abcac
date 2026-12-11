@@ -69,7 +69,7 @@ describe("GET /api/admin/export/payments — admin gating", () => {
 describe("GET /api/admin/export/payments — CSV shape & escaping", () => {
   it("emits the expected header row", async () => {
     const text = await (await GET()).text();
-    expect(text.split("\n")[0]).toBe("Date,Product,Amount,Currency,Status,Slug");
+    expect(text.split("\n")[0]).toBe("Date,Product,Amount,Currency,Status,Slug,Refunded,Net");
   });
 
   it("renders one row per payment with cents converted to dollars", async () => {
@@ -85,7 +85,7 @@ describe("GET /api/admin/export/payments — CSV shape & escaping", () => {
     ];
     const lines = (await (await GET()).text()).split("\n");
     expect(lines).toHaveLength(2);
-    expect(lines[1]).toBe("2024-05-06,Annual Dues,123.45,USD,paid,annual-dues");
+    expect(lines[1]).toBe("2024-05-06,Annual Dues,123.45,USD,paid,annual-dues,0.00,123.45");
   });
 
   it("leaves amount blank when amount_cents is null", async () => {
@@ -100,7 +100,31 @@ describe("GET /api/admin/export/payments — CSV shape & escaping", () => {
       },
     ];
     const row = (await (await GET()).text()).split("\n")[1];
-    expect(row).toBe("2024-05-06,X,,USD,paid,x");
+    expect(row).toBe("2024-05-06,X,,USD,paid,x,0.00,0.00");
+  });
+
+  it("adds refunded and net columns that follow the shared revenue rule", async () => {
+    const base = { created_at: "2024-05-06T12:00:00Z", product_name: "Fee", currency: "usd", slug: "fee" };
+    mockPayments = [
+      { ...base, amount_cents: 15000, status: "partially_refunded", refunded_cents: 5000 },
+      { ...base, amount_cents: 15000, status: "refunded", refunded_cents: 15000 },
+      { ...base, amount_cents: 15000, status: "disputed", refunded_cents: 0 },
+      { ...base, amount_cents: 15000, status: "dispute_lost", refunded_cents: 0 },
+      { ...base, amount_cents: 15000, status: "failed" },
+      { ...base, amount_cents: 0, status: "subscription_cancelled" },
+      // refunded_cents larger than the charge never produces a negative net.
+      { ...base, amount_cents: 15000, status: "partially_refunded", refunded_cents: 99999 },
+    ];
+    const lines = (await (await GET()).text()).split("\n").slice(1);
+    expect(lines).toEqual([
+      "2024-05-06,Fee,150.00,usd,partially_refunded,fee,50.00,100.00",
+      "2024-05-06,Fee,150.00,usd,refunded,fee,150.00,0.00",
+      "2024-05-06,Fee,150.00,usd,disputed,fee,0.00,0.00",
+      "2024-05-06,Fee,150.00,usd,dispute_lost,fee,0.00,0.00",
+      "2024-05-06,Fee,150.00,usd,failed,fee,0.00,0.00",
+      "2024-05-06,Fee,0.00,usd,subscription_cancelled,fee,0.00,0.00",
+      "2024-05-06,Fee,150.00,usd,partially_refunded,fee,150.00,0.00",
+    ]);
   });
 
   it("neutralizes a formula-injection product name", async () => {

@@ -28,7 +28,9 @@ async function loadReportsData(): Promise<ReportsData> {
 
   const [certsRes, paymentsRes, totalMembers, approvedMembers, pendingApprovals, pendingCeus] = await Promise.all([
     sb.from("certifications").select("issued_date,cert_type,status").limit(20000),
-    sb.from("payments").select("created_at,amount_cents,slug,product_name,status").limit(20000),
+    // select("*"): refunded_cents arrives with migration 057, and naming it would
+    // fail the query (and blank revenue) on a database that does not have it yet.
+    sb.from("payments").select("*").limit(20000),
     countOf(sb, "profiles"),
     countOf(sb, "profiles", (q) => q.eq("account_status", "approved")),
     countOf(sb, "profiles", (q) => q.eq("account_status", "pending").not("account_submitted_at", "is", null)),

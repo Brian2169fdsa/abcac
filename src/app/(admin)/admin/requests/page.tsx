@@ -1,4 +1,5 @@
 import { RequestReviewActions } from "@/components/admin/request-review-actions";
+import { RecordOfflinePayment } from "@/components/admin/record-offline-payment";
 import { ViewFileButton } from "@/components/view-file-button";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
@@ -98,8 +99,8 @@ export default async function AdminRequests() {
                   <td className="px-5 py-3 capitalize text-muted">{(r.direction ?? "").replace(/_/g, " ")}</td>
                   <td className="px-5 py-3 text-muted">{r.credential ?? "—"}</td>
                   <td className="px-5 py-3 text-muted">{r.destination ?? "—"}</td>
-                  <td className="px-5 py-3 capitalize text-muted">{r.status}</td>
-                  <td className="px-5 py-3"><RequestReviewActions table="reciprocity_requests" id={r.id} status={r.status} /></td>
+                  <td className="px-5 py-3 capitalize text-muted">{r.status}{r.direction === "out_of_az" && r.payment_status && r.payment_status !== "none" ? ` · fee ${r.payment_status}` : ""}</td>
+                  <td className="px-5 py-3"><RequestReviewActions table="reciprocity_requests" id={r.id} status={r.status} />{r.direction === "out_of_az" && r.payment_status !== "paid" && !["rejected", "denied", "cancelled"].includes(r.status ?? "") && r.member_id && <div className="mt-2"><RecordOfflinePayment compact targetType="reciprocity_request" targetId={r.id} memberId={r.member_id} defaultAmountCents={r.fee_cents > 0 ? r.fee_cents : 15000} /></div>}</td>
                 </tr>
               ))}
           </tbody>

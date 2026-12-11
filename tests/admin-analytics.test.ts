@@ -90,3 +90,53 @@ describe("computeCertsByType", () => {
     expect(computeCertsByType([])).toEqual([]);
   });
 });
+
+describe("revenue after refunds and disputes", () => {
+  const none = { certs: [], profiles: [], ceus: [] };
+  const payments = [
+    { amount_cents: 15000, status: "paid", refunded_cents: 0, created_at: "2026-06-01" },
+    { amount_cents: 15000, status: "partially_refunded", refunded_cents: 5000, created_at: "2026-06-02" }, // counts net: 10000
+    { amount_cents: 20000, status: "refunded", refunded_cents: 20000, created_at: "2026-06-03" }, // 0
+    { amount_cents: 7000, status: "disputed", refunded_cents: 0, created_at: "2026-06-04" }, // 0 while in dispute
+    { amount_cents: 3000, status: "dispute_lost", refunded_cents: 0, created_at: "2026-06-05" }, // 0
+    { amount_cents: 12500, status: "failed", created_at: "2026-06-06" }, // declined renewal: 0
+    { amount_cents: 12500, status: "paid", created_at: "2026-06-08" }, // …and Stripe's successful retry
+    { amount_cents: 0, status: "subscription_cancelled", created_at: "2026-06-09" }, // ledger entry: 0
+  ];
+  const expected = 15000 + 10000 + 12500;
+
+  it("KPIs count partially refunded payments net and drop refunded / disputed / failed rows", () => {
+    const k = computeKpis({ ...none, invoices: [], payments, needsAttention: NA, now: NOW });
+    expect(k.revenueMtdCents).toBe(expected);
+    expect(k.revenueYtdCents).toBe(expected);
+  });
+
+  it("the monthly trend agrees with the KPIs", () => {
+    const t = computeTrends({ ...none, invoices: [], payments }, 12, NOW);
+    expect(t.find((p) => p.month === "2026-06")!.revenueCents).toBe(expected);
+  });
+
+  it("a partially refunded invoice counts net, a refunded or disputed one not at all", () => {
+    const invoices = [
+      { amount_cents: 10000, status: "partially_refunded", refunded_cents: 2500, paid_at: "2026-06-03" },
+      { amount_cents: 10000, status: "refunded", refunded_cents: 10000, paid_at: "2026-06-03" },
+      { amount_cents: 10000, status: "disputed", refunded_cents: 0, paid_at: "2026-06-03" },
+    ];
+    const k = computeKpis({ ...none, invoices, payments: [], needsAttention: NA, now: NOW });
+    expect(k.revenueMtdCents).toBe(7500);
+  });
+
+  it("an invoice paid through Stripe is counted once, on its payments row", () => {
+    const invoices = [
+      // Paid online: the webhook stamped the payment intent and wrote the payment below.
+      { amount_cents: 15000, status: "paid", paid_at: "2026-06-05", stripe_payment_intent: "pi_1" },
+      // Marked paid by staff (cheque in the post): no payments row, so it counts here.
+      { amount_cents: 4000, status: "paid", paid_at: "2026-06-06", stripe_payment_intent: null },
+    ];
+    const stripePayment = [{ amount_cents: 15000, status: "paid", created_at: "2026-06-05" }];
+    const k = computeKpis({ ...none, invoices, payments: stripePayment, needsAttention: NA, now: NOW });
+    expect(k.revenueMtdCents).toBe(15000 + 4000);
+    const t = computeTrends({ ...none, invoices, payments: stripePayment }, 12, NOW);
+    expect(t.find((p) => p.month === "2026-06")!.revenueCents).toBe(15000 + 4000);
+  });
+});

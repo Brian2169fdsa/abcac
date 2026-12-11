@@ -26,7 +26,20 @@ function setup(opts: { user: { id: string } | null; callerRole: string | null; a
   serverRef.current = makeClient(opts.user, (table) =>
     table === "profiles" ? { data: { portal_role: opts.callerRole } } : { data: null },
   );
-  adminRef.current = makeClient(opts.user, opts.adminResult ?? (() => ({ data: null })));
+  adminRef.current = makeClient(opts.user, opts.adminResult ?? invoiceWithStatus("unpaid"));
+}
+
+/**
+ * Admin-client results for an invoice currently in `status`: setInvoiceStatus
+ * reads the row first (to refuse refunded / disputed invoices) and then expects
+ * the compare-and-set update to return the row it changed.
+ */
+function invoiceWithStatus(status: string | null, updated: unknown[] = [{ id: "i1" }]): ResultFor {
+  return (table, op): QueryResult => {
+    if (table === "invoices" && op === "select") return { data: { status } };
+    if (table === "invoices" && op === "update") return { data: updated };
+    return { data: null };
+  };
 }
 
 describe("setInvoiceStatus", () => {
@@ -71,9 +84,64 @@ describe("setInvoiceStatus", () => {
 
   it("surfaces an update error", async () => {
     const adminResult: ResultFor = (table, op): QueryResult =>
-      table === "invoices" && op === "update" ? { error: { message: "nope" } } : { data: null };
+      table === "invoices" && op === "update"
+        ? { error: { message: "nope" } }
+        : table === "invoices" && op === "select"
+          ? { data: { status: "unpaid" } }
+          : { data: null };
     setup({ user: { id: "admin1" }, callerRole: "admin", adminResult });
     expect(await setInvoiceStatus("m1", "i1", "paid")).toEqual({ ok: false, error: "nope" });
+  });
+
+  it.each(["refunded", "partially_refunded", "disputed", "dispute_lost"])(
+    "refuses to overwrite a %s invoice with paid, unpaid or void",
+    async (locked) => {
+      for (const next of ["paid", "unpaid", "void"]) {
+        setup({ user: { id: "admin1" }, callerRole: "admin", adminResult: invoiceWithStatus(locked) });
+        const res = await setInvoiceStatus("m1", "i1", next);
+        expect(res.ok).toBe(false);
+        if (res.ok) continue;
+        expect(res.error).toBe("invoice_locked");
+        expect(res.message).toMatch(/cannot be changed here/);
+        expect(res.message).not.toContain("_"); // human label, not the raw status
+        // Nothing was written, audited or revalidated.
+        expect(adminRef.current!.callsFor("invoices", "update")).toHaveLength(0);
+        expect(adminRef.current!.callsFor("admin_audit_log", "insert")).toHaveLength(0);
+        expect(revalidatePath).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it("reads the invoice scoped by id + member_id before deciding", async () => {
+    setup({ user: { id: "admin1" }, callerRole: "admin", adminResult: invoiceWithStatus("disputed") });
+    await setInvoiceStatus("m1", "i1", "paid");
+    const read = adminRef.current!.callsFor("invoices", "select")[0];
+    expect(read.filters).toContainEqual({ col: "id", val: "i1" });
+    expect(read.filters).toContainEqual({ col: "member_id", val: "m1" });
+  });
+
+  it("guards the write on the status it read, so a refund landing in between is kept", async () => {
+    // The row read as unpaid, but the guarded update matched nothing (the
+    // webhook moved it to refunded in between).
+    setup({ user: { id: "admin1" }, callerRole: "admin", adminResult: invoiceWithStatus("unpaid", []) });
+    const res = await setInvoiceStatus("m1", "i1", "paid");
+    expect(res).toMatchObject({ ok: false, error: "invoice_changed" });
+    const upd = adminRef.current!.callsFor("invoices", "update")[0];
+    expect(upd.filters).toContainEqual({ col: "status", val: "unpaid" });
+    expect(adminRef.current!.callsFor("admin_audit_log", "insert")).toHaveLength(0);
+  });
+
+  it("returns not_found when the invoice does not belong to the member", async () => {
+    setup({ user: { id: "admin1" }, callerRole: "admin", adminResult: () => ({ data: null }) });
+    expect(await setInvoiceStatus("m1", "i1", "paid")).toEqual({ ok: false, error: "not_found" });
+    expect(adminRef.current!.callsFor("invoices", "update")).toHaveLength(0);
+  });
+
+  it("still allows paid → unpaid and unpaid → void on ordinary invoices", async () => {
+    setup({ user: { id: "admin1" }, callerRole: "admin", adminResult: invoiceWithStatus("paid") });
+    expect(await setInvoiceStatus("m1", "i1", "unpaid")).toEqual({ ok: true });
+    setup({ user: { id: "admin1" }, callerRole: "admin", adminResult: invoiceWithStatus("unpaid") });
+    expect(await setInvoiceStatus("m1", "i1", "void")).toEqual({ ok: true });
   });
 });
 

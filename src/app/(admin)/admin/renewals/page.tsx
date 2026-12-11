@@ -63,7 +63,7 @@ export default async function AdminRenewalsPage({
     // online advance to paid-processing without a manually issued invoice.
     sb
       .from("payments")
-      .select("member_id,product_name,amount_cents,status,created_at")
+      .select("member_id,product_name,amount_cents,status,created_at,mode")
       .eq("slug", "certification-renewal-2-year-credential-renewal-fee")
       .eq("status", "paid"),
   ]);
@@ -71,7 +71,8 @@ export default async function AdminRenewalsPage({
   const certs = (certsData.data ?? []) as CertInput[];
   const selfServeRenewals: InvoiceInput[] = (renewalPaymentsData.data ?? []).map((payment: any) => ({
     member_id: payment.member_id,
-    invoice_number: "Stripe checkout",
+    // mode "offline" = a check / money order staff recorded (src/lib/offline-payments.ts).
+    invoice_number: payment.mode === "offline" ? "Offline payment" : "Stripe checkout",
     description: payment.product_name ?? "Certification renewal fee",
     amount_cents: payment.amount_cents,
     status: "paid",

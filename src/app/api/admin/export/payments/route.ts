@@ -1,5 +1,6 @@
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { isAdminRole } from "@/lib/auth/roles";
+import { paymentAmounts } from "@/lib/payment-amounts";
 
 export const runtime = "nodejs";
 
@@ -36,7 +37,9 @@ export async function GET() {
 
   const { data } = await sb
     .from("payments")
-    .select("created_at,product_name,amount_cents,currency,status,slug")
+    // select("*"): refunded_cents arrives with migration 057; naming it would
+    // empty the export on a database that does not have the column yet.
+    .select("*")
     .order("created_at", { ascending: false });
 
   const rows = (data ?? []) as Array<{
@@ -46,11 +49,18 @@ export async function GET() {
     currency: string | null;
     status: string | null;
     slug: string | null;
+    refunded_cents?: number | null;
   }>;
 
-  const header = ["Date", "Product", "Amount", "Currency", "Status", "Slug"];
+  // Amount is what was charged. Refunded is the cumulative amount sent back.
+  // Net is what counts as revenue under src/lib/payment-amounts.ts: amount minus
+  // refunds for paid / partially refunded rows, 0.00 for refunded, disputed,
+  // dispute-lost, failed and subscription-cancelled rows. New columns are
+  // appended so existing spreadsheets keep their column positions.
+  const header = ["Date", "Product", "Amount", "Currency", "Status", "Slug", "Refunded", "Net"];
   const body = rows.map((p) => {
     const dollars = p.amount_cents != null ? (p.amount_cents / 100).toFixed(2) : "";
+    const amounts = paymentAmounts(p);
     return [
       p.created_at ? p.created_at.slice(0, 10) : "",
       p.product_name ?? "",
@@ -58,6 +68,8 @@ export async function GET() {
       p.currency ?? "",
       p.status ?? "",
       p.slug ?? "",
+      (amounts.refundedCents / 100).toFixed(2),
+      (amounts.collectedCents / 100).toFixed(2),
     ];
   });
 

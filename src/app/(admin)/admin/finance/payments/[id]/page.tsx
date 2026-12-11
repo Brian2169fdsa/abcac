@@ -1,6 +1,8 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { isOfflinePayment, offlineDetailsFromSubmission, offlineMethodLabel } from "@/lib/offline-payments";
+import { FAILED_LATER_PAID, paymentStatusLabel } from "@/lib/payment-status";
 
 export const dynamic = "force-dynamic";
 
@@ -23,6 +25,36 @@ export default async function AdminPaymentDetailPage({ params }: { params: { id:
     ? await supabase.from("payment_submissions").select("*").eq("id", payment.payment_submission_id).maybeSingle()
     : { data: null };
 
+  // A declined renewal stays on file as `failed`; when Stripe's retry succeeds a
+  // paid row is added under the same Stripe invoice id. Say so on the old row.
+  let laterPaid = false;
+  if (payment.status === "failed" && payment.stripe_session_id) {
+    const { data: settled } = await supabase.from("payments").select("id")
+      .eq("stripe_session_id", payment.stripe_session_id)
+      .in("status", ["paid", "partially_refunded", "refunded", "disputed", "dispute_lost"])
+      .limit(1);
+    laterPaid = (settled ?? []).length > 0;
+  }
+
+  // Offline (check / money order / cash) payment recorded by staff — see
+  // src/lib/offline-payments.ts. The staff note lives in the audit log only.
+  const offline = isOfflinePayment(payment) ? offlineDetailsFromSubmission(submission) : null;
+  let recordedByName: string | null = null;
+  let offlineNote: string | null = null;
+  if (offline) {
+    if (offline.recordedBy) {
+      const { data: recorder } = await supabase.from("profiles").select("first_name,last_name,email").eq("id", offline.recordedBy).maybeSingle();
+      recordedByName = recorder ? ([recorder.first_name, recorder.last_name].filter(Boolean).join(" ") || recorder.email || null) : null;
+    }
+    if (submission?.linked_record_id) {
+      const { data: audit } = await supabase.from("admin_audit_log").select("details")
+        .eq("action", "offline_payment_recorded").eq("target_id", submission.linked_record_id)
+        .order("created_at", { ascending: false }).limit(1).maybeSingle();
+      const note = (audit?.details as { note?: unknown } | null | undefined)?.note;
+      offlineNote = typeof note === "string" && note ? note : null;
+    }
+  }
+
   const fields = submission ? [
     ["Form type", submission.form_type],
     ["Payer", `${submission.payer_first_name} ${submission.payer_last_name}`],
@@ -40,18 +72,33 @@ export default async function AdminPaymentDetailPage({ params }: { params: { id:
       <div>
         <Link href="/admin/finance" className="text-sm font-semibold text-brand hover:underline">← Back to Finance</Link>
         <h1 className="mt-3 text-2xl font-bold">Payment details</h1>
-        <p className="text-muted">Stripe payment and its attached processing form.</p>
+        <p className="text-muted">{offline ? "Offline payment recorded by staff, and its attached processing form." : "Stripe payment and its attached processing form."}</p>
       </div>
 
       <section className="grid gap-4 sm:grid-cols-3">
         <div className="rounded-xl border border-line bg-surface p-5"><div className="text-xs uppercase text-muted">Amount</div><div className="mt-1 text-2xl font-bold text-brand">{money(payment.amount_cents, payment.currency)}</div></div>
         <div className="rounded-xl border border-line bg-surface p-5"><div className="text-xs uppercase text-muted">Product</div><div className="mt-1 font-bold">{payment.product_name || payment.slug || "Payment"}</div></div>
-        <div className="rounded-xl border border-line bg-surface p-5"><div className="text-xs uppercase text-muted">Status</div><div className="mt-1 font-bold capitalize">{String(payment.status ?? "unknown").replace(/_/g, " ")}</div>{(payment.refunded_cents ?? 0) > 0 && <div className="mt-1 text-sm text-muted">Refunded {money(payment.refunded_cents, payment.currency)} of {money(payment.amount_cents, payment.currency)}</div>}</div>
+        <div className="rounded-xl border border-line bg-surface p-5"><div className="text-xs uppercase text-muted">Status</div><div className="mt-1 font-bold">{paymentStatusLabel(laterPaid ? FAILED_LATER_PAID : payment.status)}</div>{(payment.refunded_cents ?? 0) > 0 && <div className="mt-1 text-sm text-muted">Refunded {money(payment.refunded_cents, payment.currency)} of {money(payment.amount_cents, payment.currency)}</div>}</div>
       </section>
+
+      {offline && (
+        <section className="rounded-xl border border-line bg-surface p-5 sm:p-6">
+          <h2 className="text-lg font-bold">Offline payment</h2>
+          <dl className="mt-4 grid gap-x-8 gap-y-4 sm:grid-cols-2">
+            {([
+              ["Method", offlineMethodLabel(offline.method)],
+              ["Check / reference #", offline.reference],
+              ["Date received", offline.receivedOn],
+              ["Recorded by", recordedByName ?? offline.recordedBy],
+              ["Staff note", offlineNote],
+            ] as [string, string | null][]).map(([label, value]) => <div key={label}><dt className="text-xs font-semibold uppercase tracking-wide text-muted">{label}</dt><dd className="mt-1 whitespace-pre-wrap text-sm">{display(value)}</dd></div>)}
+          </dl>
+        </section>
+      )}
 
       <section className="rounded-xl border border-line bg-surface p-5 sm:p-6">
         <h2 className="text-lg font-bold">Attached form</h2>
-        {!submission ? <p className="mt-3 text-sm text-red-700">No payment form is linked to this older Stripe transaction.</p> : (
+        {!submission ? <p className="mt-3 text-sm text-red-700">{offline ? "No form is linked to this offline payment." : "No payment form is linked to this older Stripe transaction."}</p> : (
           <dl className="mt-4 grid gap-x-8 gap-y-4 sm:grid-cols-2">
             {fields.map(([label, value]) => <div key={String(label)}><dt className="text-xs font-semibold uppercase tracking-wide text-muted">{label}</dt><dd className="mt-1 whitespace-pre-wrap text-sm">{display(value)}</dd></div>)}
           </dl>
@@ -66,8 +113,14 @@ export default async function AdminPaymentDetailPage({ params }: { params: { id:
       )}
 
       <section className="rounded-xl border border-line bg-surface p-5 text-sm">
-        <div><span className="font-semibold">Stripe session:</span> {payment.stripe_session_id || "—"}</div>
-        <div className="mt-2"><span className="font-semibold">Stripe event:</span> {payment.stripe_event_id || "—"}</div>
+        {offline ? (
+          <div><span className="font-semibold">Not a Stripe payment.</span> Recorded offline — internal key {payment.stripe_event_id || "—"}</div>
+        ) : (
+          <>
+            <div><span className="font-semibold">Stripe session:</span> {payment.stripe_session_id || "—"}</div>
+            <div className="mt-2"><span className="font-semibold">Stripe event:</span> {payment.stripe_event_id || "—"}</div>
+          </>
+        )}
       </section>
     </div>
   );

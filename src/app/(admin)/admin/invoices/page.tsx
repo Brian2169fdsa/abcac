@@ -1,4 +1,5 @@
 import { CreateInvoiceForm } from "@/components/admin/create-invoice-form";
+import { RecordOfflinePayment } from "@/components/admin/record-offline-payment";
 import { ReceiptDownload } from "@/components/receipt-download";
 import type { MemberOption } from "@/components/admin/send-message-form";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
@@ -42,7 +43,7 @@ export default async function AdminInvoices() {
   return (
     <>
       <h1 className="text-2xl font-bold">Invoices &amp; Receipts</h1>
-      <p className="mb-6 text-muted">Issue an invoice to a member. They can pay it from their portal, and you can download receipts for paid items.</p>
+      <p className="mb-6 text-muted">Issue an invoice to a member. They can pay it from their portal, and you can download receipts for paid items. When a check or money order arrives for an unpaid invoice, use “Record offline payment”.</p>
 
       <CreateInvoiceForm members={members} />
 
@@ -55,7 +56,7 @@ export default async function AdminInvoices() {
             <thead>
               <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-muted">
                 <th className="px-4 py-3">Invoice #</th><th className="px-4 py-3">Member</th><th className="px-4 py-3">Description</th>
-                <th className="px-4 py-3">Date</th><th className="px-4 py-3">Amount</th><th className="px-4 py-3">Status</th><th className="px-4 py-3">Receipt</th>
+                <th className="px-4 py-3">Date</th><th className="px-4 py-3">Amount</th><th className="px-4 py-3">Status</th><th className="px-4 py-3">Receipt / payment</th>
               </tr>
             </thead>
             <tbody>
@@ -80,6 +81,15 @@ export default async function AdminInvoices() {
                             id: inv.id,
                             billedTo: memberLabel(p),
                           }}
+                        />
+                      ) : inv.status === "unpaid" && inv.member_id ? (
+                        <RecordOfflinePayment
+                          compact
+                          targetType="invoice"
+                          targetId={inv.id}
+                          memberId={inv.member_id}
+                          defaultAmountCents={inv.amount_cents}
+                          amountLocked
                         />
                       ) : (
                         <span className="text-muted">—</span>
