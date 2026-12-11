@@ -64,6 +64,59 @@ Safety invariants (enforced in code, not convention):
 Everything ships **disabled** (`automation_config.enabled = false`). A workflow
 with no evaluator that gets dispatched simply escalates (`no_evaluator`).
 
+### 2a. Rule versions and anomaly flags
+
+_Read from `src/lib/automation/workflows/*` on 2026-12-11. Each run row
+(`automation_runs.rule_version` / `model_version`, `anomaly_flags`) and each
+audit row carries these values. Bump the version constant whenever a rule's
+decision logic changes, and update this table in the same change._
+
+| Workflow | Rule version | Agent prompt version | Anomaly flags it can raise (any flag ⇒ escalate) |
+|---|---|---|---|
+| `credential_verification` | `credver-2` | — | `no_cert_number`, `past_expiration`, `account_deactivated` |
+| `ceu_review` | `ceu-1` | `vision-1` (document parse, when enabled) | `future_dated`, `implausible_hours`; from the document parse: `parse_error` plus whatever the model reports |
+| `dunning` | `dunning-1` | — | `account_deactivated` |
+| `invoice_generation` | `invgen-1` | — | `account_deactivated` |
+| `doc_request` | `docreq-1` | — | `account_deactivated` |
+| `payment_reconciliation` | `payrec-1` | — | `ambiguous_invoice_match` |
+| `certificate_issuance` | `certissue-3` | — | `approved_unpaid`, `renewal_payment_not_for_this_term`, `renewal_already_approved`, `renewal_history_unreadable`, `no_active_certification`, `ambiguous_certification`, `no_expiration_on_record`, `no_renewal_schedule`, `account_deactivated` (initial issuance escalates with no flag) |
+| `cert_sync` | `certsync-2` | — | `no_sync_plan`, `multiple_pending_cert_sync`, `no_payment_on_record`, `payment_not_settled`, `account_deactivated` |
+| `reciprocity` | `recip-1` | — | `missing_entity`, `not_found` (always escalates) |
+| `refund_void` | `refund-1` | — | `missing_entity`, `not_found` (always escalates) |
+| `account_approval` | `acct-1` | `acct-agent-1` | `incomplete_profile`, `model_error`, `parse_error` |
+| `name_change` | `namechg-1` | `namechg-agent-1` | `nothing_to_change`, `no_supporting_document`, `model_error`, `parse_error` |
+| `inbox_faq` | `inboxfaq-1` | `inboxfaq-agent-1` | `no_reply_address`, `member_sender`, `sensitive_content`, `unknown_faq_id`, `incomplete_reply`, `model_error`, `parse_error` |
+| `inbox_member` | `inboxmem-1` | — | `account_not_approved`, `no_member_match` (always escalates) |
+| `print_request` | `print-1` | — | `no_certification_to_print` |
+| `reminders` | `reminders-bridge-1` | — | none (records a delivered reminder) |
+
+Engine-level flag: `no_evaluator` (a workflow was dispatched with no rule or
+agent registered). `model_version` is stored as `<model id>/<prompt version>`.
+
+What the less obvious flags mean:
+
+- `account_deactivated` — staff deactivated the member. Automation never bills,
+  nudges or changes the credentials of a deactivated account. The sweeps skip
+  such members without recording a run (so work resumes on reactivation); the
+  flag appears only when a row reaches a rule some other way.
+- `approved_unpaid` — the application is approved but no paid invoice or
+  completed payment was found. Check Finance.
+- `renewal_payment_not_for_this_term` — the only payment on record predates the
+  current term or names another credential; the certification may already have
+  been extended.
+- `renewal_already_approved` — staff already approved this renewal; no
+  automated extension, nothing further needed unless that is wrong.
+- `renewal_history_unreadable` — earlier renewals could not be read; extend by
+  hand after checking it was not already renewed.
+- `ambiguous_invoice_match` — one payment matches more than one unpaid invoice
+  of the same amount. Mark the right invoice paid by hand.
+- `payment_not_settled` / `no_payment_on_record` — a Certification Sync request
+  whose fee is missing, refunded or disputed.
+- `member_sender` — the contact-form sender matches a member profile; it
+  belongs to `inbox_member` and never gets an automatic FAQ reply.
+- `sensitive_content` — the message contains complaint, dispute or legal terms
+  and always goes to a person.
+
 ## 3. Triggers
 
 - **Daily sweep** — `/api/cron/reminders` (Vercel cron, 14:00 UTC) runs
@@ -77,6 +130,42 @@ with no evaluator that gets dispatched simply escalates (`no_evaluator`).
 
 > **Deployment prerequisite:** `CRON_SECRET` must be set in Vercel for the cron
 > routes to run at all (they fail closed with 503 until then).
+
+### 3a. One run per entity (overlapping sweeps)
+
+The sweep skips an entity that already has a run for the same workflow
+(`existingRunEntityIds` in `sweep.ts`). That check is a read followed by an
+insert, so the daily cron and a **Run sweep now** click that overlap could both
+pass it. Migration `064_automation_run_uniqueness.sql` closes the gap in the
+database: a unique index on `(workflow, entity_id)` lets exactly one of the two
+inserts succeed. The loser cannot act, because `dispatch()` never executes
+without a recorded run — it returns `failed` with `run_not_recorded` and writes
+nothing.
+
+- Not covered by the index: runs with no entity id (the `reminders` mirror —
+  its once-only guard is `reminder_log`), and `invoice_generation`, which is
+  deduplicated per renewal window (the same certification is billed again next
+  cycle). That workflow relies on its executor refusing a second unpaid invoice
+  for the same certification.
+- If duplicates already exist when 064 runs, it creates nothing, changes
+  nothing, and prints a NOTICE with the query that lists them. Resolve them and
+  run it again.
+
+### 3b. The reminder pass
+
+`runRemindersForMembers` (`src/lib/reminders-runner.ts`) runs before the sweep
+in the same 60-second function:
+
+- Members are loaded 100 at a time (six paged queries per batch), and reminders
+  already in `reminder_log` are found with one lookup per batch.
+- Accounts that are `deactivated`, `rejected` or `pending` get nothing — no
+  log row either, so reminders resume once the account is approved.
+- Renewal and CEU reminders follow the member's notification preferences.
+  Document-request and to-do reminders have no preference column and are
+  always sent.
+- A 40-second time budget stops the pass cleanly. The response then has
+  `stoppedEarly: true`; whatever was not sent goes out on the next run (a
+  reminder is only claimed in `reminder_log` immediately before it is sent).
 
 ## 4. Enabling a workflow (the safe order)
 
@@ -106,15 +195,33 @@ already-staged proposals), or flip the global pause to stop everything.
 | Escalation `no_evaluator` | workflow enabled but no rule/agent registered | expected for unbuilt workflows; disable it |
 | Agent workflows always escalate | `ANTHROPIC_API_KEY` unset | set the key in Vercel; deterministic workflows are unaffected |
 | Nothing runs daily | `CRON_SECRET` unset in Vercel | set it; verify with the on-demand route |
+| Run result `failed`, error `run_not_recorded` | the run row could not be written — most often the other sweep recorded the same entity first (migration 064) | nothing; the other run handled it. If it repeats for every entity, check the database |
+| Reminders response shows `stoppedEarly: true` | the 40-second budget ran out (a large first run) | nothing; the rest go out on the next run. Press nothing twice — each reminder is sent once |
+| Refunded payment, invoice still "paid" | the invoice is not tied to the payment (marked paid by hand with no payment recorded) | the webhook follows the payment intent, the payment's own reference (invoices closed by `payment_reconciliation`) and the payment form's linked invoice, always within the same member; an invoice linked in none of these ways must be corrected by hand |
+
+## 5a. Related switches outside the engine
+
+- **Assistant staff actions** — `ASSISTANT_STAFF_WRITES_ENABLED` (default off).
+  While off, the staff assistant can look things up, plan and draft, but the
+  tools that approve or reject accounts and CEUs, issue certifications, decide
+  verifications, send messages or create invoices are not offered and are
+  refused if called. Set it to `true` only after deciding the assistant may act.
+- **Edge Function links** — the `events` and `admin-notify` Supabase functions
+  read their own `SITE_URL` secret (`supabase secrets set SITE_URL=…`); it must
+  be the same host as the app's `NEXT_PUBLIC_SITE_URL`. Unset, their emails are
+  sent without links.
 
 ## 6. Adding a new workflow (developer checklist)
 
 1. Module in `src/lib/automation/workflows/<name>.ts` — exported rule (and/or
-   agent) + `RULE_VERSION` + tunable constants.
+   agent) + `RULE_VERSION` + tunable constants. Add its version and anomaly
+   flags to the table in §2a.
 2. New write? Add a vetted executor to `registry.ts` (before/after capture,
    idempotent, `state_moved` guard). Never widen an existing executor.
 3. Register in `workflows/index.ts`; scan-triggered? add a `sweepX` + `SCANS`
    entry in `sweep.ts`.
 4. Tests: rule paths, executor idempotency/state-moved, sweep dispatch+dedup
-   (pattern: `tests/automation-workflows-batch2.test.ts`).
+   (pattern: `tests/automation-workflows-batch2.test.ts`). A workflow whose
+   entity legitimately gets a second run (like `invoice_generation`) must be
+   excluded from the unique index of migration 064 in a new migration.
 5. Ship disabled. Enable via §4 only after verifying on real data.

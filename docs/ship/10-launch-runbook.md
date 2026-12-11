@@ -9,7 +9,7 @@ It follows and stays consistent with:
 
 - `docs/LAUNCH-CHECKLIST-2026-09.md` (the agreed plan: open the portal with online payment off, turn payments on later)
 - `docs/ship/06-verified-state-2026-12.md` (what was actually found in production on 2026-12-11)
-- the apply script `docs/ship/apply-046-063.sql` (the only SQL file in `docs/ship`; it replaces the earlier `apply-046-048`, `-060` and `-061` scripts, which have been removed)
+- the apply script `docs/ship/apply-046-064.sql` (the only SQL file in `docs/ship`; it replaces the earlier `apply-046-048`, `-060` and `-061` scripts, which have been removed)
 
 Related guides: [08-staff-guide.md](08-staff-guide.md) for staff, [09-member-guide.md](09-member-guide.md) for members.
 
@@ -70,7 +70,7 @@ If your Supabase dashboard offers the newer "publishable / secret" keys instead,
 
 **Where to click**
 
-1. In the repository, open `docs/ship/apply-046-063.sql` and copy the **entire** file.
+1. In the repository, open `docs/ship/apply-046-064.sql` and copy the **entire** file.
 2. Supabase → **SQL Editor** → **New query**.
 3. Paste the whole file. Click **Run**. It should finish in a few seconds.
 

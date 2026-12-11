@@ -39,6 +39,10 @@ present (or add them) before turning anything on:
 - [ ] **M3 — paid-guard on certificate issuance.** Auto-issuance must check `payments`/`invoices` paid
   before issuing, or it could grant free credentials. (Human issuance via `/admin/members` is fine.)
 - [ ] Tests for each: claim race, paused-approve rejected, arg-mismatch rejected, unpaid-issue rejected.
+- [ ] **Migration 064 applied** (`064_automation_run_uniqueness.sql`) — one run per
+  `(workflow, entity)` enforced by the database, so the daily cron and "Run sweep now" cannot both
+  act on the same entity. Check its NOTICE output: if it reports existing duplicates it created
+  nothing. Details, rule versions and anomaly names: `AUTOMATION-RUNBOOK.md` §2a and §3a.
 
 ---
 

@@ -73,7 +73,7 @@ Owner actions (nobody else can do these):
 1. Rotate the Supabase service-role key. It was committed in the old
    `abcac-member-portal` repository and still works. Update
    `SUPABASE_SERVICE_ROLE_KEY` in Vercel afterwards.
-2. Run `docs/ship/apply-046-063.sql` in the Supabase SQL Editor and check the
+2. Run `docs/ship/apply-046-064.sql` in the Supabase SQL Editor and check the
    VERIFY summary (rows 1–26 must read OK). The script was dry-run on a local
    PostgreSQL 16; see `docs/ship/07-migration-dry-run.md`.
 3. Merge PR #170 and the follow-up PR that adds this document.

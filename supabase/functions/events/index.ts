@@ -11,6 +11,12 @@
 // Deploy (called by Supabase webhooks, no end-user JWT):
 //   supabase functions deploy events --no-verify-jwt
 //   supabase secrets set RESEND_API_KEY=... RESEND_FROM_EMAIL=noreply@abcac.org ADMIN_EMAIL=abcac@abcac.org
+//   supabase secrets set SITE_URL=https://<the host the portal is served from>
+//
+// SITE_URL is the base of every link in these emails. It must be the same host
+// as the app's NEXT_PUBLIC_SITE_URL (Edge Functions cannot read the app's
+// environment). No domain is written in this file: with SITE_URL unset the
+// emails are still sent, WITHOUT links, and a warning is logged.
 //
 // Wire each table's INSERT to this function as a Database Webhook (see
 // AUTOMATIONS.md). All sends are best-effort; failures are logged, not thrown.
@@ -18,7 +24,52 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
 const FROM = Deno.env.get("RESEND_FROM_EMAIL") ?? "noreply@abcac.org";
-const PORTAL = (Deno.env.get("SITE_URL") ?? "https://abcac.org") + "/account";
+
+/** The ONE read of the site base URL: scheme + host, no trailing slash, "" when unset/invalid. */
+const SITE_URL = (() => {
+  const raw = (Deno.env.get("SITE_URL") ?? "").trim().replace(/\/+$/, "");
+  if (!raw) return "";
+  try {
+    const url = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`);
+    return url.protocol === "http:" || url.protocol === "https:" ? url.origin : "";
+  } catch {
+    return "";
+  }
+})();
+if (!SITE_URL) console.warn("events: SITE_URL is not set — emails are sent without links");
+
+/** Escape a value for an HTML text node or a double-quoted attribute. */
+function esc(value: unknown): string {
+  return String(value ?? "").replace(/[&<>"']/g, (c) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" } as Record<string, string>)[c]);
+}
+
+/** Escaped, with line breaks kept — for staff notes. */
+function escLines(value: unknown): string {
+  return esc(String(value ?? "").trim()).replace(/\r?\n/g, "<br/>");
+}
+
+/** A paragraph linking to an internal path (e.g. "/admin/approvals"); "" when SITE_URL is unset. */
+function linkTo(path: string, label: string): string {
+  if (!SITE_URL) return "";
+  return `<p><a href="${esc(SITE_URL + path)}">${esc(label)}</a></p>`;
+}
+
+/** "under_review" → "under review". */
+function words(value: unknown): string {
+  return String(value ?? "").replace(/_/g, " ").trim();
+}
+
+/** A staff note block, or "" when there is none. */
+function staffNote(value: unknown): string {
+  const text = String(value ?? "").trim();
+  return text ? `<p><strong>Note from ABCAC staff:</strong><br/>${escLines(text)}</p>` : "";
+}
+
+/** Subjects are mail headers: one line, no control characters, never HTML-escaped. */
+function subjectLine(value: string): string {
+  return value.replace(/[\u0000-\u001F\u007F]+/g, " ").replace(/\s+/g, " ").trim();
+}
 
 Deno.serve(async (req) => {
   try {
@@ -43,10 +94,10 @@ Deno.serve(async (req) => {
 
     if (table === "profiles") {
       await send(record.email, "Welcome to the ABCAC Member Portal",
-        `<p>Welcome${record.first_name ? " " + record.first_name : ""}!</p>
+        `<p>Welcome${record.first_name ? " " + esc(record.first_name) : ""}!</p>
          <p>Your ABCAC Member Portal account is ready. Sign in to complete your
          profile, upload documents, track CEUs, and manage your certifications.</p>
-         <p><a href="${PORTAL}">Open the portal</a></p>`);
+         ${linkTo("/account", "Open the member portal")}`);
       return ok({ emailed: true, kind: "welcome" });
     }
 
@@ -61,13 +112,21 @@ Deno.serve(async (req) => {
     };
     const label = labels[table];
     if (!label) return ok({ skipped: true, table });
+    // Where staff review each kind of submission.
+    const reviewPaths: Record<string, string> = {
+      documents: "/admin/documents",
+      ceu_records: "/admin/ceus",
+      name_change_requests: "/admin/requests",
+      verification_requests: "/admin/requests",
+      reciprocity_requests: "/admin/requests",
+    };
 
     const admins = await adminEmails(admin);
     if (!admins.length) return ok({ emailed: false, reason: "no admin recipients" });
 
     await send(admins, "ABCAC: " + label + " needs review",
-      `<p>${memberName} submitted ${label} in the member portal.</p>
-       <p><a href="${PORTAL}/admin">Open the admin console</a> to review it.</p>`);
+      `<p>${esc(memberName)} submitted ${esc(label)} in the member portal.</p>
+       ${linkTo(reviewPaths[table] ?? "/admin", "Review it in the admin console")}`);
     return ok({ emailed: true, kind: "admin_alert", table });
   } catch (err) {
     console.error("events error", err);
@@ -82,8 +141,8 @@ async function handleStatusChange(admin: ReturnType<typeof createClient>, table:
     if (!admins.length) return ok({ skipped: true, reason: "no admin recipients" });
     const who = ((String(record.first_name ?? "") + " " + String(record.last_name ?? "")).trim()) || String(record.email ?? "A new applicant");
     await send(admins, "ABCAC: new account awaiting approval",
-      `<p>${who} submitted their member portal registration and is awaiting approval.</p>
-       <p><a href="${PORTAL}/admin/approvals">Review it in the admin console</a>.</p>`);
+      `<p>${esc(who)} submitted their member portal registration and is awaiting approval.</p>
+       ${linkTo("/admin/approvals", "Review it in the admin console")}`);
     return ok({ emailed: true, kind: "account_submitted" });
   }
 
@@ -93,22 +152,37 @@ async function handleStatusChange(admin: ReturnType<typeof createClient>, table:
 
   const { data: member } = await admin.from("profiles").select("email,first_name").eq("id", memberId).single();
   if (!member?.email) return ok({ skipped: true, reason: "no member email" });
-  const hi = `<p>Hi ${member.first_name ?? "there"},</p>`;
-  const footer = `<p><a href="${PORTAL}/account">View the details in your portal</a>.</p>`;
+  const firstName = String(member.first_name ?? "").trim();
+  const hi = `<p>${firstName ? `Hi ${esc(firstName)},` : "Hello,"}</p>`;
 
   let subject = "";
   let body = "";
   if (table === "applications") {
-    subject = `Application update: ${status}`;
-    body = `${hi}<p>Your ${String(record.app_type ?? "certification")} application${record.cert_type ? ` for ${record.cert_type}` : ""} is now: <strong>${status}</strong>.</p>${footer}`;
+    // Readable wording for the statuses a member is told about; anything else
+    // falls back to the status in plain words ("pending payment").
+    const applicationCopy: Record<string, { subject: string; sentence: string }> = {
+      submitted: { subject: "We received your ABCAC application", sentence: "has been received" },
+      under_review: { subject: "Your ABCAC application is under review", sentence: "is now under review" },
+      approved: { subject: "Your ABCAC application was approved", sentence: "has been approved" },
+      rejected: { subject: "Update on your ABCAC application", sentence: "was not approved" },
+      pending_payment: { subject: "Payment needed for your ABCAC application", sentence: "is waiting for payment" },
+    };
+    const readable = words(status) || "updated";
+    const copy = applicationCopy[status] ?? { subject: `Your ABCAC application: ${readable}`, sentence: `is now: ${readable}` };
+    const kind = words(record.app_type) || "certification";
+    subject = copy.subject;
+    body = `${hi}<p>Your ${esc(kind)} application${record.cert_type ? ` for ${esc(record.cert_type)}` : ""} <strong>${esc(copy.sentence)}</strong>.</p>${linkTo("/account/applications", "View your applications in the member portal")}`;
   } else if (table === "documents") {
     if (status !== "approved" && status !== "rejected") return ok({ skipped: true });
-    subject = `Document ${status}`;
-    body = `${hi}<p>Your document “${String(record.file_name ?? "")}” has been <strong>${status}</strong>.${record.admin_notes ? ` Note: ${record.admin_notes}` : ""}</p>${footer}`;
+    const approved = status === "approved";
+    subject = approved ? "Your ABCAC document was approved" : "Your ABCAC document was not approved";
+    body = `${hi}<p>Your document “${esc(record.file_name)}” <strong>${approved ? "has been approved" : "was not approved"}</strong>.</p>${staffNote(record.admin_notes)}${linkTo("/account/documents", "View your documents in the member portal")}`;
   } else if (table === "ceu_records") {
     if (status !== "approved" && status !== "rejected") return ok({ skipped: true });
-    subject = `CEU ${status}`;
-    body = `${hi}<p>Your CEU “${String(record.course_name ?? "")}” has been <strong>${status}</strong>.</p>${footer}`;
+    const approved = status === "approved";
+    subject = approved ? "Your ABCAC CEU submission was approved" : "Your ABCAC CEU submission was not approved";
+    // The staff note is included for CEUs exactly as it is for documents.
+    body = `${hi}<p>Your CEU “${esc(record.course_name)}” <strong>${approved ? "has been approved" : "was not approved"}</strong>.</p>${staffNote(record.admin_notes)}${linkTo("/account/ceus", "View your CEUs in the member portal")}`;
   } else {
     return ok({ skipped: true, table });
   }
@@ -138,7 +212,7 @@ async function send(to: string | string[], subject: string, html: string) {
   const res = await fetch("https://api.resend.com/emails", {
     method: "POST",
     headers: { Authorization: `Bearer ${RESEND_API_KEY}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ from: FROM, to, subject, html }),
+    body: JSON.stringify({ from: FROM, to, subject: subjectLine(subject), html }),
   });
   if (!res.ok) console.error("resend failed", await res.text());
 }

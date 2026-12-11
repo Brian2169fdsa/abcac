@@ -1,4 +1,4 @@
-# Migration dry run — 001 → 063 and `apply-046-063.sql` on a local PostgreSQL
+# Migration dry run — 001 → 063 and `apply-046-064.sql` on a local PostgreSQL
 
 Date: 2026-12-11. Nothing in this document touched the live Supabase project or
 any remote service. Everything ran against a throw-away PostgreSQL 16.15 server
@@ -10,7 +10,7 @@ between 15, 16 and 17).
 
 All 61 migration files (001–018, 021–063; there is no 019/020) apply in order
 with `ON_ERROR_STOP` and zero errors. The owner bundle
-`docs/ship/apply-046-063.sql` applies on top of 001–045, every VERIFY
+`docs/ship/apply-046-064.sql` applies on top of 001–045, every VERIFY
 expectation is met, a second run changes nothing (schema dump byte-identical),
 and the resulting schema is byte-identical to applying 046–063 one file at a
 time. 108 behaviour tests pass on both database shapes described below. The dry
@@ -161,7 +161,7 @@ Server: `initdb` + `pg_ctl start` as the `postgres` OS user, data directory
 | Step | Command (per database) | Result |
 |---|---|---|
 | A | skeleton, then each of 001 → 063 with `psql -v ON_ERROR_STOP=1 -f` | 61 / 61 files pass, 0 errors |
-| B1 | skeleton, 001 → 045, then `psql -v ON_ERROR_STOP=1 -f docs/ship/apply-046-063.sql` | exit 0; SUMMARY 26 OK, 7 info, 0 PROBLEM |
+| B1 | skeleton, 001 → 045, then `psql -v ON_ERROR_STOP=1 -f docs/ship/apply-046-064.sql` | exit 0; SUMMARY 26 OK, 7 info, 0 PROBLEM |
 | B2 | the bundle again on the same database | exit 0; same output; `pg_dump -s` identical to B1 |
 | B3 | 062 and 063 standalone, twice each, on the same database | exit 0; `pg_dump -s` unchanged |
 | B = A | `pg_dump -s` of A vs B | byte-identical |

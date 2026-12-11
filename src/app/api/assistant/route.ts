@@ -37,7 +37,11 @@ import {
  *  4. Otherwise authenticate via the Supabase cookie session. No session → 401.
  *     Admins on the "admin" surface get the admin toolset (re-checks is_admin()
  *     on every write); everyone else gets the member toolset (own-rows-only,
- *     RLS-scoped).
+ *     RLS-scoped). The role is re-read from the session on EVERY request.
+ *  5. Staff WRITE tools (approve / reject account, approve / reject CEU, issue
+ *     certification, decide verification, send message, create invoice) are
+ *     offered only when ASSISTANT_STAFF_WRITES_ENABLED is on. Default OFF: the
+ *     admin surface is read-only and a write tool call is refused.
  *
  * WP-D guardrails applied to ALL surfaces:
  *  - Per-caller rate limit (per IP for public, per user id for authed).
@@ -45,6 +49,87 @@ import {
  *  - Bounded max_tokens (ASSISTANT_MAX_TOKENS) + capped tool loop in run.ts.
  *  - 429 with a friendly message when rate limited.
  */
+
+/**
+ * Staff WRITE tools — everything on the admin surface that changes a record,
+ * contacts a member or creates a charge. The gate itself is the READ allowlist
+ * below (fail closed); this list guarantees each named write tool has a
+ * refusing executor even if admin-tools.ts stops defining it.
+ * (Not exported: a Next.js route file may only export route handlers/config.)
+ */
+const STAFF_WRITE_TOOLS: readonly string[] = [
+  "approve_account",
+  "reject_account",
+  "approve_ceu",
+  "reject_ceu",
+  "issue_certification",
+  "decide_verification",
+  "send_message_to_member",
+  "create_invoice",
+];
+
+/**
+ * Admin-surface tools that only READ (or only draft text). When staff writes
+ * are switched off these are the ONLY tools offered and the only executors that
+ * run — so a tool added to admin-tools.ts later is treated as a write until it
+ * is deliberately listed here.
+ */
+const STAFF_READ_TOOLS: ReadonlySet<string> = new Set([
+  "get_dashboard_counts",
+  "get_analytics_trends",
+  "list_pending_approvals",
+  "list_pending_ceus",
+  "list_pending_documents",
+  "list_pending_requests",
+  "find_member",
+  "get_member_overview",
+  // Planning / drafting tools (src/lib/assistant/planning-tools.ts): never write.
+  "summarize_member_status",
+  "create_plan",
+  "draft_message",
+]);
+
+/**
+ * Server-side switch for the assistant's staff WRITE tools. OFF unless
+ * ASSISTANT_STAFF_WRITES_ENABLED is exactly one of true / 1 / yes / on
+ * (case-insensitive). Read on every request, never from the client.
+ */
+function staffWritesEnabled(): boolean {
+  const raw = (process.env.ASSISTANT_STAFF_WRITES_ENABLED ?? "").trim().toLowerCase();
+  return raw === "true" || raw === "1" || raw === "yes" || raw === "on";
+}
+
+const STAFF_WRITES_OFF_MESSAGE =
+  "This action is switched off: the assistant cannot change records, message members or create invoices on this site. " +
+  "Nothing was changed. Tell the staff member to do it from the matching admin screen.";
+
+const STAFF_WRITES_OFF_PROMPT =
+  "\n\nREAD-ONLY MODE: On this site you can look things up, summarize, plan and draft text, but you CANNOT approve or reject " +
+  "accounts or CEUs, issue certifications, decide verifications, send messages or create invoices. Never say or imply that you " +
+  "did any of those. When asked to, explain that the action must be done by staff on the matching admin screen and offer to " +
+  "prepare what they need (a summary, a plan or a draft).";
+
+/**
+ * Apply the staff-writes switch to the admin toolset. With writes off, write
+ * tools are not offered to the model AND their executors are replaced by a
+ * refusal, so a call that arrives anyway (a hallucinated or replayed tool name)
+ * does nothing.
+ */
+function gateStaffWrites(
+  tools: AssistantTool[],
+  executors: Record<string, ToolExecutor>,
+): { tools: AssistantTool[]; executors: Record<string, ToolExecutor> } {
+  const gated: Record<string, ToolExecutor> = {};
+  for (const name of Array.from(new Set([...Object.keys(executors), ...tools.map((t) => t.name), ...STAFF_WRITE_TOOLS]))) {
+    gated[name] =
+      STAFF_READ_TOOLS.has(name) && executors[name]
+        ? executors[name]
+        : async () => {
+            throw new Error(STAFF_WRITES_OFF_MESSAGE);
+          };
+  }
+  return { tools: tools.filter((tool) => STAFF_READ_TOOLS.has(tool.name)), executors: gated };
+}
 
 interface IncomingMessage {
   role?: string;
@@ -145,7 +230,12 @@ export async function POST(req: Request): Promise<Response> {
   const limit = checkRateLimit(`user:${user.id}`);
   if (!limit.ok) return rateLimited(limit.retryAfter);
 
-  // Resolve role + the requested surface (member vs admin).
+  // Resolve role + the requested surface (member vs admin). The role comes
+  // ONLY from this request's validated cookie session + a fresh profiles read —
+  // never from the request body. Nothing the client sends (`surface`, the
+  // message history, any extra field) can grant staff tools: `surface` merely
+  // lets a real staff member choose the admin toolset, and the history was
+  // reduced to plain user/assistant text by sanitizeMessages above.
   const { data: profile } = await sb
     .from("profiles")
     .select("portal_role,first_name,last_name,cert_status,account_status")
@@ -163,6 +253,12 @@ export async function POST(req: Request): Promise<Response> {
     system = ADMIN_SYSTEM_DEFAULT; // SWAP: MASTER-PLAN §3.B (later WP)
     tools = getAdminTools();
     executors = getAdminExecutors({ sb, admin, uid: user.id });
+    // Staff WRITE tools are behind a server-side switch (default OFF): the
+    // prompt-level "confirm first" rule is not a control on its own.
+    if (!staffWritesEnabled()) {
+      ({ tools, executors } = gateStaffWrites(tools, executors));
+      system += STAFF_WRITES_OFF_PROMPT;
+    }
   } else {
     // Member surface: own-rows-only, RLS-scoped. Inject the member's name +
     // status into the system prompt context.

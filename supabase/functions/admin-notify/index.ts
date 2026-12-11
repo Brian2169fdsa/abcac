@@ -9,11 +9,36 @@
 // Deploy:
 //   supabase functions deploy admin-notify
 //   supabase secrets set RESEND_API_KEY=... RESEND_FROM_EMAIL=noreply@abcac.org
+//   supabase secrets set SITE_URL=https://<the host the portal is served from>
+//
+// SITE_URL is the base of the portal link in the email and must match the app's
+// NEXT_PUBLIC_SITE_URL (Edge Functions cannot read the app's environment). No
+// domain is written in this file: with SITE_URL unset the email is still sent,
+// without the link, and a warning is logged.
 //
 // The admin console calls this best-effort (non-blocking): the DB write is the
 // source of truth, so email failure never blocks an admin action.
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+
+/** The ONE read of the site base URL: scheme + host, no trailing slash, "" when unset/invalid. */
+const SITE_URL = (() => {
+  const raw = (Deno.env.get("SITE_URL") ?? "").trim().replace(/\/+$/, "");
+  if (!raw) return "";
+  try {
+    const url = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`);
+    return url.protocol === "http:" || url.protocol === "https:" ? url.origin : "";
+  } catch {
+    return "";
+  }
+})();
+if (!SITE_URL) console.warn("admin-notify: SITE_URL is not set — emails are sent without a portal link");
+
+/** Escape a value for an HTML text node or a double-quoted attribute. */
+function esc(value: unknown): string {
+  return String(value ?? "").replace(/[&<>"']/g, (c) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" } as Record<string, string>)[c]);
+}
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -68,9 +93,12 @@ Deno.serve(async (req) => {
       body: JSON.stringify({
         from: Deno.env.get("RESEND_FROM_EMAIL") ?? "noreply@abcac.org",
         to: member.email,
-        subject,
-        html: `<p>Hi ${member.first_name ?? "there"},</p><p>${message ?? subject}</p>
-               <p>You can view the details in your <a href="https://abcac.org/account">ABCAC Member Portal</a>.</p>
+        // A subject is a mail header: one line, sent as typed (never HTML-escaped).
+        subject: String(subject).replace(/[\u0000-\u001F\u007F]+/g, " ").replace(/\s+/g, " ").trim(),
+        // Everything staff typed is escaped; line breaks are kept.
+        html: `<p>${String(member.first_name ?? "").trim() ? `Hi ${esc(String(member.first_name).trim())},` : "Hello,"}</p>
+               <p>${esc(String(message ?? subject).trim()).replace(/\r?\n/g, "<br/>")}</p>
+               ${SITE_URL ? `<p>You can view the details in your <a href="${esc(SITE_URL + "/account")}">ABCAC Member Portal</a>.</p>` : ""}
                <p>— Arizona Board for Certification of Addiction Counselors</p>`,
       }),
     });

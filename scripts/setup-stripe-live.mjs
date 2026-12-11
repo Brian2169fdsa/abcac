@@ -11,7 +11,10 @@
 // policy blocks api.stripe.com. Run it yourself, anywhere with real internet
 // access (your laptop, a GitHub Action, etc.):
 //
-//   STRIPE_SECRET_KEY=rk_live_... SITE_URL=https://www.abcac.org node scripts/setup-stripe-live.mjs
+//   STRIPE_SECRET_KEY=rk_live_... SITE_URL=https://<your live site host> node scripts/setup-stripe-live.mjs
+//
+// SITE_URL is required (no default): it is the host Stripe will send payment
+// events to. The script exits without creating anything when it is missing.
 //
 // It is safe to re-run: products/prices already present in the live map are
 // skipped, and it reuses an existing webhook endpoint for the same URL
@@ -35,7 +38,25 @@ if (!key.includes("_live_")) {
   console.error("This key is not a live key (expected rk_live_... or sk_live_...). Refusing to run — use the Dashboard for test mode, or pass a live key on purpose.");
   process.exit(1);
 }
-const siteUrl = (process.env.SITE_URL || "https://www.abcac.org").replace(/\/$/, "");
+// No default host on purpose: the webhook must point at the host the app is
+// really served from, which is an owner decision made in the environment.
+const rawSiteUrl = (process.env.SITE_URL ?? "").trim();
+if (!rawSiteUrl) {
+  console.error(
+    "Set SITE_URL to the address the live site is served from (for example SITE_URL=https://your-site.example).\n" +
+      "It decides where Stripe sends payment events: <SITE_URL>/api/stripe/webhook. Nothing was created.",
+  );
+  process.exit(1);
+}
+let siteUrl;
+try {
+  const parsed = new URL(rawSiteUrl);
+  if (parsed.protocol !== "https:") throw new Error("not https");
+  siteUrl = parsed.origin;
+} catch {
+  console.error(`SITE_URL must be a full https address such as https://your-site.example (got "${rawSiteUrl}"). Nothing was created.`);
+  process.exit(1);
+}
 
 const stripe = new Stripe(key, { apiVersion: "2024-06-20" });
 

@@ -7,8 +7,14 @@
  *       [--include-inactive] [--dry-run]
  *
  * Two modes:
- *   default        — sends a Supabase auth invite email; the member sets a
- *                    password via the link and lands in the portal.
+ *   default        — sends a Supabase auth invite email; the link goes through
+ *                    /auth/confirm and lands the member on the set-password
+ *                    page (/reset-password), then in the portal. Requires
+ *                    NEXT_PUBLIC_SITE_URL (the host of that link), which must
+ *                    be listed under Supabase Auth → Redirect URLs as
+ *                    <site>/auth/confirm. Use the "Invite user" template in
+ *                    docs/ship/email-templates.md so the link works on any
+ *                    device.
  *   --create-only  — creates the account WITHOUT sending any email (for
  *                    pre-populating the portal before the email domain is
  *                    ready). Members later get a password-setup email, or use
@@ -49,6 +55,14 @@ async function main() {
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
   const siteUrl = (process.env.NEXT_PUBLIC_SITE_URL ?? "").replace(/\/$/, "");
   if (!url || !serviceKey) { console.error("SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required."); process.exit(1); }
+
+  if (!announce && !createOnly && !dryRun && !siteUrl) {
+    console.error(
+      "NEXT_PUBLIC_SITE_URL is required to send invitations: it is the host the invitation link returns to " +
+        "(<site>/auth/confirm, then the set-password page). Set it, or use --create-only to create accounts without emailing.",
+    );
+    process.exit(1);
+  }
 
   const admin = createClient(url, serviceKey, { auth: { persistSession: false } });
 
@@ -111,7 +125,10 @@ async function main() {
     } else {
       const { data: invite, error: inviteError } = await admin.auth.admin.inviteUserByEmail(email, {
         data: metadata,
-        ...(siteUrl ? { redirectTo: `${siteUrl}/auth/callback?next=/account` } : {}),
+        // The invitee has no password yet: /auth/confirm verifies the link and
+        // always lands an invite on the set-password page
+        // (src/lib/auth/email-link.ts), whatever `next` says.
+        redirectTo: `${siteUrl}/auth/confirm?next=/reset-password`,
       });
       if (inviteError || !invite?.user) {
         console.error(`Invite failed for ${email}: ${inviteError?.message ?? "no user returned"} — skipping.`);
@@ -184,7 +201,8 @@ async function announceCreatedAccounts(
   opts: { limit: number; dryRun: boolean; siteUrl: string; includeInactive: boolean },
 ) {
   const resendKey = process.env.RESEND_API_KEY;
-  const from = process.env.RESEND_FROM_EMAIL || "ABCAC <noreply@abcac.org>";
+  const from = (process.env.RESEND_FROM_EMAIL ?? "").trim();
+  if (!from && !opts.dryRun) { console.error("RESEND_FROM_EMAIL is required for --announce (the sender, on a domain verified in Resend)."); process.exit(1); }
   if (!opts.siteUrl) { console.error("NEXT_PUBLIC_SITE_URL is required for --announce (it becomes the portal link)."); process.exit(1); }
   if (!resendKey && !opts.dryRun) { console.error("RESEND_API_KEY is required for --announce."); process.exit(1); }
 
@@ -228,7 +246,7 @@ async function announceCreatedAccounts(
   <p style="margin:20px 0"><a href="${forgotUrl}" style="background:#861f24;color:#fff;padding:12px 20px;border-radius:8px;text-decoration:none;font-weight:600">Set my password</a></p>
   <ol style="color:#333">
     <li>Enter this email address (${escapeHtml(email)}) and choose “Send Reset Link”.</li>
-    <li>Open the link from the email on the <em>same device and browser</em>.</li>
+    <li>Open the link in the email we send you. It works on any device or browser.</li>
     <li>Choose a password. You will land on your dashboard.</li>
   </ol>
   <p>In the portal you can download your certificate and wallet card, log continuing education, upload documents, and message the board.</p>
