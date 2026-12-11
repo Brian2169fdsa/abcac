@@ -26,7 +26,7 @@ export function AutomationTabs() {
             key={t.href}
             href={t.href}
             className={
-              "-mb-px border-b-2 px-3.5 py-2 text-sm font-semibold transition-colors " +
+              "inline-flex items-center max-md:min-h-10 -mb-px border-b-2 px-3.5 py-2 text-sm font-semibold transition-colors " +
               (active
                 ? "border-brand text-brand"
                 : "border-transparent text-muted hover:border-line hover:text-ink")

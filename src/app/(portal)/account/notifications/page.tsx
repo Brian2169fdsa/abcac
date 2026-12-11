@@ -40,7 +40,7 @@ export default async function NotificationsPage({
   ];
 
   const tabClass = (active: boolean) =>
-    `rounded-full px-3.5 py-1.5 text-sm font-semibold transition-colors ${
+    `inline-flex items-center max-md:min-h-10 rounded-full px-3.5 py-1.5 text-sm font-semibold transition-colors ${
       active
         ? "bg-brand text-white"
         : "border border-line bg-surface text-muted hover:text-ink hover:bg-bg/50"

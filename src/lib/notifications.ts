@@ -38,8 +38,8 @@ export interface CategoryMeta {
 }
 
 export const CATEGORY_META: Record<NotificationCategory, CategoryMeta> = {
-  billing: { label: "Billing", icon: "Receipt", tone: "bg-[#3E8E41]/10 text-[#3E8E41]" },
-  documents: { label: "Documents", icon: "FileText", tone: "bg-[#C8741F]/10 text-[#C8741F]" },
+  billing: { label: "Billing", icon: "Receipt", tone: "bg-[#3E8E41]/10 text-[#2B6A2E]" },
+  documents: { label: "Documents", icon: "FileText", tone: "bg-[#C8741F]/10 text-[#8F4E10]" },
   application: { label: "Application", icon: "ClipboardList", tone: "bg-[#1F5FA8]/10 text-[#1F5FA8]" },
   certification: { label: "Certification", icon: "BadgeCheck", tone: "bg-brand/10 text-brand" },
   message: { label: "Message", icon: "Mail", tone: "bg-[#6D28D9]/10 text-[#6D28D9]" },

@@ -168,8 +168,8 @@ function AddTaskForm({ memberId }: { memberId: string | null }) {
       className="flex flex-col gap-3 rounded-xl border border-line bg-surface p-5"
     >
       <div className="text-sm font-semibold text-ink">Add a task</div>
-      <input name="title" placeholder="Task title" className={field} disabled={pending} />
-      <textarea name="detail" rows={2} placeholder="Detail (optional)" className={area} disabled={pending} />
+      <input name="title" aria-label="Task title" placeholder="Task title" className={field} disabled={pending} />
+      <textarea name="detail" rows={2} aria-label="Task detail (optional)" placeholder="Detail (optional)" className={area} disabled={pending} />
       <div className="grid gap-3 sm:grid-cols-2">
         <label className="flex flex-col gap-1 text-xs font-semibold uppercase tracking-wide text-muted">
           Due date
@@ -185,7 +185,7 @@ function AddTaskForm({ memberId }: { memberId: string | null }) {
         </label>
       </div>
       {memberId && (
-        <label className="flex items-center gap-2 text-sm text-ink">
+        <label className="flex items-center gap-2 py-1.5 text-sm text-ink">
           <input type="checkbox" name="visible_to_member" className="h-4 w-4 rounded border-line" disabled={pending} />
           Visible to member
         </label>
@@ -265,7 +265,7 @@ function TaskRow({ task }: { task: MemberTask }) {
               </span>
             )}
           </div>
-          {task.detail && <p className="mt-1 text-sm text-muted">{task.detail}</p>}
+          {task.detail && <p className="mt-1 break-words text-sm text-muted">{task.detail}</p>}
           {task.due_date && (
             <p className={`mt-1 text-xs font-semibold ${overdue ? "text-brand" : "text-muted"}`}>
               Due {fmtDate(task.due_date)}
@@ -372,12 +372,12 @@ function EditTaskForm({
   return (
     <form onSubmit={onSubmit} className="flex flex-col gap-3">
       <div className="text-sm font-semibold text-ink">Edit task</div>
-      <input name="title" defaultValue={task.title} placeholder="Task title" className={field} disabled={pending} />
+      <input name="title" defaultValue={task.title} aria-label="Task title" placeholder="Task title" className={field} disabled={pending} />
       <textarea
         name="detail"
         rows={2}
         defaultValue={task.detail ?? ""}
-        placeholder="Detail (optional)"
+        aria-label="Task detail (optional)" placeholder="Detail (optional)"
         className={area}
         disabled={pending}
       />
@@ -401,7 +401,7 @@ function EditTaskForm({
           </select>
         </label>
       </div>
-      <label className="flex items-center gap-2 text-sm text-ink">
+      <label className="flex items-center gap-2 py-1.5 text-sm text-ink">
         <input
           type="checkbox"
           name="visible_to_member"

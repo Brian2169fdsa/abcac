@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { isOwnUploadPath } from "@/lib/upload-files";
 import { pushTaskToClickUp } from "@/lib/clickup";
 import { requireUserId } from "@/lib/auth/current-user";
 import { createSupabaseAdminClient } from "@/lib/supabase/server";
@@ -38,6 +39,10 @@ export async function saveCertificationSync(input: CertificationSyncInput): Prom
   const fullName = clean(input.fullName);
   const signatureName = clean(input.signatureName);
   const certificationIds = Array.from(new Set((input.certificationIds ?? []).slice(0, 6).map((id) => clean(id, 60))));
+
+  if (input.paperDocumentPath && !isOwnUploadPath(memberId, input.paperDocumentPath)) {
+    return { ok: false, error: "That uploaded file could not be found in your account. Upload your paper form again." };
+  }
 
   let plan: CertSyncPlan | null = null;
   if (submissionMode === "digital" && certificationIds.length > 0) {

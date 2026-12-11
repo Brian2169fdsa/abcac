@@ -99,7 +99,7 @@ export function NotificationSettings({
     "h-11 w-full rounded-lg border border-line bg-bg px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";
   const toggle = "flex items-start justify-between gap-4 border-b border-line py-4 last:border-0";
   const dangerBtn =
-    "inline-flex h-9 items-center justify-center rounded-lg px-4 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2";
+    "inline-flex h-10 items-center justify-center rounded-lg px-4 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2";
 
   return (
     <div className="space-y-6">
@@ -112,7 +112,7 @@ export function NotificationSettings({
 
       {/* Login credentials */}
       <div className="rounded-xl border border-line bg-surface p-6">
-        <h3 className="mb-1">Login credentials</h3>
+        <h2 className="text-xl font-semibold tracking-[-0.015em] mb-1">Login credentials</h2>
         <p className="mb-4 text-sm text-muted">
           Your login email is managed by ABCAC sign-in (Supabase Auth) and cannot be edited here — to change it,
           contact ABCAC staff or use the “Send a message” option on the Messages page. To update your legal name,
@@ -131,7 +131,7 @@ export function NotificationSettings({
 
       {/* Alert preferences */}
       <form onSubmit={savePrefs} className="rounded-xl border border-line bg-surface p-6">
-        <h3 className="mb-1">Alerts &amp; notifications</h3>
+        <h2 className="text-xl font-semibold tracking-[-0.015em] mb-1">Alerts &amp; notifications</h2>
         <p className="mb-2 text-sm text-muted">
           Choose which alerts you receive. Every toggle here actively controls what we send you — turning one
           off stops the matching scheduled reminder or staff broadcast.
@@ -167,7 +167,7 @@ export function NotificationSettings({
 
       {/* Danger zone */}
       <div className="rounded-xl border border-red-300 bg-red-50 p-6">
-        <h3 className="mb-1 text-red-700">Danger zone</h3>
+        <h2 className="text-xl font-semibold tracking-[-0.015em] mb-1 text-red-700">Danger zone</h2>
         <p className="mb-4 text-sm text-muted">
           Deactivating your account will not cancel your certifications. For account issues, contact ABCAC at{" "}
           <strong>abcac@abcac.org</strong> or <strong>480-980-1770</strong>. We will confirm the request before any

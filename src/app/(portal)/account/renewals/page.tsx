@@ -69,7 +69,7 @@ function ReadinessStats({ compliance }: { compliance: ComplianceResult }) {
           {compliance.ethics} / {compliance.requiredEthics}
         </div>
         {compliance.ethicsRemaining > 0 && (
-          <div className="mt-0.5 text-xs text-amber-600">
+          <div className="mt-0.5 text-xs text-amber-800">
             {compliance.ethicsRemaining} hr{compliance.ethicsRemaining !== 1 ? "s" : ""} needed
           </div>
         )}
@@ -80,7 +80,7 @@ function ReadinessStats({ compliance }: { compliance: ComplianceResult }) {
           {compliance.cultural} / {compliance.requiredCultural}
         </div>
         {compliance.culturalRemaining > 0 && (
-          <div className="mt-0.5 text-xs text-amber-600">
+          <div className="mt-0.5 text-xs text-amber-800">
             {compliance.culturalRemaining} hr{compliance.culturalRemaining !== 1 ? "s" : ""} needed
           </div>
         )}

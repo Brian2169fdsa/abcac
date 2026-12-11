@@ -40,7 +40,7 @@ export function DirectoryListingSettings({ optOut }: { optOut: boolean }) {
 
   return (
     <div className="rounded-xl border border-line bg-surface p-6">
-      <h3 className="mb-1">Public directory listing</h3>
+      <h2 className="text-xl font-semibold tracking-[-0.015em] mb-1">Public directory listing</h2>
       <p className="mb-4 text-sm text-muted">
         Your active certification can be confirmed by employers in the public ABCAC directory. You can
         opt out of public listing. When you opt out, employers can&apos;t self-verify your credential and

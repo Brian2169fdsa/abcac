@@ -178,13 +178,13 @@ export function AuditFilters({
         </button>
         <Link
           href="/admin/automation/audit"
-          className="rounded-lg border border-line px-4 py-2 text-sm font-semibold text-muted hover:bg-bg"
+          className="inline-flex items-center rounded-lg border border-line px-4 py-2 max-md:min-h-10 text-sm font-semibold text-muted hover:bg-bg"
         >
           Reset
         </Link>
         <a
           href={exportHref}
-          className="rounded-lg border border-line px-4 py-2 text-sm font-semibold text-brand hover:bg-bg"
+          className="inline-flex items-center rounded-lg border border-line px-4 py-2 max-md:min-h-10 text-sm font-semibold text-brand hover:bg-bg"
         >
           Export CSV
         </a>

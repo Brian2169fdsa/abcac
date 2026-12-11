@@ -61,7 +61,7 @@ function GlobalPause({
             Global pause{" "}
             <span
               className={`ml-2 rounded-full px-2 py-0.5 text-xs font-bold ${
-                paused ? "bg-red-600 text-white" : "bg-green-600 text-white"
+                paused ? "bg-red-600 text-white" : "bg-green-700 text-white"
               }`}
             >
               {paused ? "PAUSED" : "RUNNING"}
@@ -211,7 +211,7 @@ export function AutomationConfigPanel({
     <div>
       <GlobalPause paused={paused} canPause={canPause} />
 
-      <div className="overflow-x-auto rounded-xl border border-line bg-surface">
+      <div className="overflow-x-auto rounded-xl border border-line bg-surface" tabIndex={0} role="group" aria-label="Table: scroll sideways to see every column">
         <table className="w-full text-sm">
           <thead>
             <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-muted">

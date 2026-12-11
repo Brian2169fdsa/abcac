@@ -44,6 +44,10 @@ function makeAdmin(opts: {
     paymentSubmission: unknown;
     application: unknown; // applications read (.maybeSingle)
     testingRequest: unknown; // testing_requests read (.maybeSingle)
+    /** Other PAID payment forms for the same record (the duplicate-payment lookup, `.neq("id", …)`). */
+    otherPaidSubmissions: unknown[];
+    /** Payment rows already recorded for the event's Checkout Session (the one-payment-per-session lookup). */
+    sessionPayments: unknown[];
   }>;
   /**
    * Result of an awaited `update(...)` chain, per table. By default an update
@@ -60,6 +64,9 @@ function makeAdmin(opts: {
   function from(table: string) {
     const b: Record<string, unknown> = {};
     let pendingOp: string | null = null;
+    let excludesOwnRow = false;
+    b.neq = () => { excludesOwnRow = true; return b; };
+    b.limit = () => b;
     b.insert = (payload: unknown) => {
       calls.push({ table, op: "insert", payload });
       return { error: opts.insertErrors?.[table] ?? null };
@@ -85,13 +92,32 @@ function makeAdmin(opts: {
       const configured = opts.updates?.[table];
       const result = pendingOp === "update"
         ? { data: configured ? configured.data ?? null : [{ id: "row-1" }], error: configured?.error ?? null }
-        : { data: null, error: null };
+        : table === "payment_submissions" && excludesOwnRow
+          ? { data: reads.otherPaidSubmissions ?? [], error: null }
+          : table === "payments"
+            ? { data: reads.sessionPayments ?? [], error: null }
+            : { data: null, error: null };
       return Promise.resolve(result).then(onF, onR);
     };
     return b;
   }
 
   return { from: vi.fn(from), calls };
+}
+
+/**
+ * A notification about the PROGRESS of the member's record ("application fee
+ * received, packet in review", "ready for pre-registration"). Every recorded
+ * payment also gets one plain "Payment received" notice in the billing
+ * category; that one says only that the money arrived and is asserted separately.
+ */
+function isProgressNotice(c: Call) {
+  return c.table === "notifications" && c.op === "insert" && (c.payload as { category?: string }).category !== "billing";
+}
+function billingNotices() {
+  return adminClient.calls
+    .filter((c) => c.table === "notifications" && c.op === "insert" && (c.payload as { category?: string }).category === "billing")
+    .map((c) => c.payload as { member_id: string; title: string; body: string; link: string });
 }
 
 /** Staff tasks (member_tasks inserts) recorded on the current admin client. */
@@ -363,7 +389,7 @@ describe("POST /api/stripe/webhook", () => {
     await POST(req());
     expect(adminClient.calls.find((c) => c.table === "testing_requests" && c.op === "update")?.payload).toMatchObject({ payment_status: "paid", status: "paid", stripe_session_id: "cs_testing" });
     expect(adminClient.calls.find((c) => c.table === "member_tasks" && c.op === "insert")?.payload).toMatchObject({ title: "Pre-register ADC exam candidate with SMT", priority: "high" });
-    expect(adminClient.calls.find((c) => c.table === "notifications" && c.op === "insert")?.payload).toMatchObject({ link: "/account/testing" });
+    expect(adminClient.calls.find(isProgressNotice)?.payload).toMatchObject({ link: "/account/testing" });
   });
 
   it("moves a paid certification sync request into admin review", async () => {
@@ -630,7 +656,7 @@ describe("POST /api/stripe/webhook — follow-up updates are verified", () => {
     expect(tasks[0].detail).toContain("cancelled");
     // No SMT pre-registration task, and the member is not told it is queued.
     expect(tasks.some((t) => /Pre-register/.test(t.title))).toBe(false);
-    expect(adminClient.calls.find((c) => c.table === "notifications" && c.op === "insert")).toBeUndefined();
+    expect(adminClient.calls.find(isProgressNotice)).toBeUndefined();
   });
 
   it("creates a manual-linking task (no SMT task, no member notification) when the testing update fails", async () => {
@@ -640,7 +666,7 @@ describe("POST /api/stripe/webhook — follow-up updates are verified", () => {
     const tasks = staffTasks();
     expect(tasks).toHaveLength(1);
     expect(tasks[0].title).toBe("Payment needs manual linking: exam registration");
-    expect(adminClient.calls.find((c) => c.table === "notifications" && c.op === "insert")).toBeUndefined();
+    expect(adminClient.calls.find(isProgressNotice)).toBeUndefined();
   });
 
   const APP_META = { form_type: "application_fee", payment_type: "application_fee", application_id: "app-42", slug: "initial-certification-full-application-exam-fee" };
@@ -649,7 +675,7 @@ describe("POST /api/stripe/webhook — follow-up updates are verified", () => {
     constructEvent.mockReturnValue(checkoutEvent("app_ok", APP_META));
     await POST(req());
     expect(adminClient.calls.find((c) => c.table === "applications" && c.op === "update")?.payload).toEqual({ status: "under_review" });
-    expect(adminClient.calls.find((c) => c.table === "notifications" && c.op === "insert")?.payload).toMatchObject({ title: "Application fee received" });
+    expect(adminClient.calls.find(isProgressNotice)?.payload).toMatchObject({ title: "Application fee received" });
     expect(staffTasks()).toHaveLength(0);
   });
 
@@ -657,7 +683,7 @@ describe("POST /api/stripe/webhook — follow-up updates are verified", () => {
     adminClient = makeAdmin({ updates: { applications: { data: [] } }, reads: { application: { id: "app-42", status: "under_review", app_type: "initial" } } });
     constructEvent.mockReturnValue(checkoutEvent("app_in_review", APP_META));
     await POST(req());
-    expect(adminClient.calls.find((c) => c.table === "notifications" && c.op === "insert")).toBeTruthy();
+    expect(adminClient.calls.find(isProgressNotice)).toBeTruthy();
     expect(staffTasks()).toHaveLength(0);
   });
 
@@ -673,7 +699,7 @@ describe("POST /api/stripe/webhook — follow-up updates are verified", () => {
     expect(tasks).toHaveLength(1);
     expect(tasks[0].title).toBe("Application fee paid but the application was not advanced");
     expect(tasks[0].detail).toContain(expected);
-    expect(adminClient.calls.find((c) => c.table === "notifications" && c.op === "insert")).toBeUndefined();
+    expect(adminClient.calls.find(isProgressNotice)).toBeUndefined();
   });
 
   it("creates a manual-linking task and does not notify when the application update fails", async () => {
@@ -681,7 +707,7 @@ describe("POST /api/stripe/webhook — follow-up updates are verified", () => {
     constructEvent.mockReturnValue(checkoutEvent("app_broken", APP_META));
     await POST(req());
     expect(staffTasks().map((t) => t.title)).toEqual(["Payment needs manual linking: application fee"]);
-    expect(adminClient.calls.find((c) => c.table === "notifications" && c.op === "insert")).toBeUndefined();
+    expect(adminClient.calls.find(isProgressNotice)).toBeUndefined();
   });
 
   // Defence in depth for the checkout bug: a cheap product must never settle an application.
@@ -690,7 +716,7 @@ describe("POST /api/stripe/webhook — follow-up updates are verified", () => {
     const res = await POST(req());
     expect(res.status).toBe(200);
     expect(adminClient.calls.find((c) => c.table === "applications")).toBeUndefined();
-    expect(adminClient.calls.find((c) => c.table === "notifications" && c.op === "insert")).toBeUndefined();
+    expect(adminClient.calls.find(isProgressNotice)).toBeUndefined();
     // The payment is recorded, but NOT against the application (that column is what "fee paid" reads).
     const insert = adminClient.calls.find((c) => c.table === "payments" && c.op === "insert");
     expect(insert!.payload).toMatchObject({ slug: "printed-certificate-copy", application_id: null });
@@ -758,5 +784,142 @@ describe("POST /api/stripe/webhook — invoice.paid duplicate", () => {
     const res = await POST(req());
     expect(await res.json()).toEqual({ received: true });
     expect(sendEmail).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("POST /api/stripe/webhook — what the member is told in the portal", () => {
+  it("records one 'Payment received' billing notice for a payment with no linked record", async () => {
+    constructEvent.mockReturnValue(checkoutEvent("general_ok", { form_type: "general_payment", payment_type: "general", slug: "printed-certificate-copy", product_name: "Printed Certificate Copy" }, { amount_total: 2500 }));
+    const res = await POST(req());
+    expect(res.status).toBe(200);
+    const notices = billingNotices();
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toMatchObject({ member_id: "user-1", title: "Payment received", link: "/account/invoices" });
+    expect(notices[0].body).toContain("$25.00");
+    expect(notices[0].body).toContain("Printed Certificate Copy");
+  });
+
+  it("does not repeat the notice when the same event is delivered again", async () => {
+    adminClient = makeAdmin({ insertErrors: { payments: { code: "23505", message: "duplicate key value violates unique constraint" } } });
+    constructEvent.mockReturnValue(checkoutEvent("general_again", { form_type: "general_payment" }));
+    const res = await POST(req());
+    expect(await res.json()).toEqual({ received: true, duplicate: true });
+    expect(billingNotices()).toHaveLength(0);
+  });
+
+  it("says nothing while a delayed payment is still unpaid", async () => {
+    constructEvent.mockReturnValue(checkoutEvent("general_unpaid", { form_type: "general_payment" }, { payment_status: "unpaid" }));
+    await POST(req());
+    expect(billingNotices()).toHaveLength(0);
+    expect(adminClient.calls.find((c) => c.table === "payments" && c.op === "insert")).toBeUndefined();
+  });
+
+  const FAILED = (type: string) => ({
+    id: "evt_closed",
+    type,
+    data: { object: { id: "cs_closed", client_reference_id: "user-1", amount_total: 15000, currency: "usd", metadata: { payment_submission_id: "sub-1", product_name: "IC&RC Reciprocity Transfer", portal_return_path: "/account/requests" } } },
+  });
+
+  it("tells the member when a delayed payment failed, and where to pay again", async () => {
+    constructEvent.mockReturnValue(FAILED("checkout.session.async_payment_failed"));
+    const res = await POST(req());
+    expect(res.status).toBe(200);
+    expect(adminClient.calls.find((c) => c.table === "payment_submissions" && c.op === "update")?.payload).toMatchObject({ status: "cancelled" });
+    const notices = billingNotices();
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toMatchObject({ title: "Payment did not go through", link: "/account/requests" });
+    expect(notices[0].body).toContain("$150.00");
+    expect(notices[0].body).toContain("still unpaid");
+  });
+
+  it("does not repeat the failed-payment notice on a redelivery (the form was already closed)", async () => {
+    adminClient = makeAdmin({ updates: { payment_submissions: { data: [] } } });
+    constructEvent.mockReturnValue(FAILED("checkout.session.async_payment_failed"));
+    await POST(req());
+    expect(billingNotices()).toHaveLength(0);
+  });
+
+  it("says nothing when a checkout session simply expired", async () => {
+    constructEvent.mockReturnValue(FAILED("checkout.session.expired"));
+    await POST(req());
+    expect(billingNotices()).toHaveLength(0);
+  });
+
+  it("never links a failed-payment notice anywhere but a portal page", async () => {
+    const event = FAILED("checkout.session.async_payment_failed");
+    event.data.object.metadata.portal_return_path = "https://evil.example.com/account/x";
+    constructEvent.mockReturnValue(event);
+    await POST(req());
+    expect(billingNotices()[0].link).toBe("/account/invoices");
+  });
+});
+
+describe("POST /api/stripe/webhook — the same fee paid twice", () => {
+  const INVOICE_META = { form_type: "invoice", invoice_id: "inv-1", payment_submission_id: "sub-2", product_name: "Records fee" };
+  const linkedSubmission = { id: "sub-2", form_type: "invoice", linked_record_type: "invoices", linked_record_id: "inv-1", payer_first_name: "A", payer_last_name: "B", payer_email: "a@example.com", payer_phone: "1", reference_number: null, notes: null };
+
+  it("asks staff to refund one when another paid payment exists for the same record", async () => {
+    adminClient = makeAdmin({ reads: { paymentSubmission: linkedSubmission, otherPaidSubmissions: [{ id: "sub-1", stripe_session_id: "cs_first" }] } });
+    constructEvent.mockReturnValue(checkoutEvent("dup_invoice", INVOICE_META));
+    const res = await POST(req());
+    expect(res.status).toBe(200);
+    const tasks = staffTasks();
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0].title).toBe("Possible duplicate payment: Records fee");
+    expect(tasks[0].detail).toContain("inv-1");
+    expect(tasks[0].detail).toContain("cs_first");
+    expect(tasks[0].priority).toBe("high");
+    expect(tasks[0].visible_to_member).toBe(false);
+    // The second payment is still recorded: the money did arrive.
+    expect(adminClient.calls.find((c) => c.table === "payments" && c.op === "insert")).toBeTruthy();
+  });
+
+  it("creates no duplicate task for the first payment of a record", async () => {
+    adminClient = makeAdmin({ reads: { paymentSubmission: linkedSubmission, otherPaidSubmissions: [] } });
+    constructEvent.mockReturnValue(checkoutEvent("first_invoice", INVOICE_META));
+    await POST(req());
+    expect(staffTasks()).toHaveLength(0);
+  });
+
+  it("creates no duplicate task for a payment with no linked record", async () => {
+    adminClient = makeAdmin({ reads: { paymentSubmission: { ...linkedSubmission, form_type: "general_payment", linked_record_type: null, linked_record_id: null }, otherPaidSubmissions: [{ id: "sub-9", stripe_session_id: "cs_other" }] } });
+    constructEvent.mockReturnValue(checkoutEvent("general_two", { form_type: "general_payment", payment_submission_id: "sub-2" }));
+    await POST(req());
+    expect(staffTasks()).toHaveLength(0);
+  });
+});
+
+describe("POST /api/stripe/webhook — one payment per Checkout Session", () => {
+  beforeEach(() => {
+    stripeConfigured = true;
+    process.env.STRIPE_WEBHOOK_SECRET = "whsec_test";
+    constructEvent.mockReset();
+    sendEmail.mockClear();
+  });
+
+  it("a second, differently numbered event for a session that is already recorded writes nothing and notifies nobody", async () => {
+    adminClient = makeAdmin({ reads: { sessionPayments: [{ id: "pay-1" }] } });
+    constructEvent.mockReturnValue(checkoutEvent("evt_second", { form_type: "invoice", invoice_id: "inv-1", payment_submission_id: "sub-1", slug: "invoice" }, { payment_status: "paid" }));
+    const res = await POST(req());
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ received: true, duplicate: true });
+    expect(adminClient.calls.filter((c) => c.op === "insert" || c.op === "update")).toEqual([]);
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it("the same applies to async_payment_succeeded after a paid completion", async () => {
+    adminClient = makeAdmin({ reads: { sessionPayments: [{ id: "pay-1" }] } });
+    constructEvent.mockReturnValue({ ...checkoutEvent("evt_async", { form_type: "general_payment", slug: "printed-certificate-copy" }, { payment_status: "paid" }), type: "checkout.session.async_payment_succeeded" });
+    const res = await POST(req());
+    expect(await res.json()).toEqual({ received: true, duplicate: true });
+    expect(adminClient.calls.filter((c) => c.table === "payments" && c.op === "insert")).toEqual([]);
+  });
+
+  it("a session with no payment yet is recorded as before", async () => {
+    adminClient = makeAdmin();
+    constructEvent.mockReturnValue(checkoutEvent("evt_first", { form_type: "general_payment", slug: "printed-certificate-copy" }, { payment_status: "paid" }));
+    const res = await POST(req());
+    expect(await res.json()).toEqual({ received: true });
+    expect(adminClient.calls.filter((c) => c.table === "payments" && c.op === "insert")).toHaveLength(1);
   });
 });

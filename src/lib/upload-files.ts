@@ -93,3 +93,15 @@ export function errorMessage(error: unknown, fallback: string): string {
 export function recordNotSavedMessage(error: unknown): string {
   return `Your file was uploaded, but its record could not be saved, so nothing was submitted: ${errorMessage(error, "unknown error")}. Please try again, or message ABCAC if this keeps happening.`;
 }
+
+/**
+ * True when `path` is a storage object inside this member's own folder
+ * (`<memberId>/...`). Server actions must check this before storing a path
+ * the browser sent: staff later open that path with the service role, so an
+ * unchecked value could point at another member's file.
+ */
+export function isOwnUploadPath(memberId: string, path: string | null | undefined): boolean {
+  if (!memberId || typeof path !== "string") return false;
+  if (path.length > 500 || path.includes("..") || path.includes("\\") || path.includes("//")) return false;
+  return path.startsWith(`${memberId}/`) && path.length > memberId.length + 1;
+}

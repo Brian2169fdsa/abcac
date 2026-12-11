@@ -56,8 +56,8 @@ function MessageCard({ memberId }: { memberId: string }) {
       className="flex flex-col gap-3 rounded-xl border border-line bg-surface p-5"
     >
       <div className="text-sm font-semibold text-ink">Message this member</div>
-      <input name="subject" placeholder="Subject" className={field} disabled={pending} />
-      <textarea name="body" rows={3} placeholder="Message (optional)" className={area} disabled={pending} />
+      <input name="subject" aria-label="Quick message subject" placeholder="Subject" className={field} disabled={pending} />
+      <textarea name="body" rows={3} aria-label="Quick message text (optional)" placeholder="Message (optional)" className={area} disabled={pending} />
       {feedback && (
         <p className={`text-sm ${feedback.ok ? "text-success" : "text-red-600"}`}>{feedback.text}</p>
       )}
@@ -101,11 +101,11 @@ function DocumentCard({ memberId }: { memberId: string }) {
       <div className="text-sm font-semibold text-ink">Request a document</div>
       <input
         name="document_type"
-        placeholder="e.g. Updated transcript"
+        aria-label="Document to request" placeholder="e.g. Updated transcript"
         className={field}
         disabled={pending}
       />
-      <input name="note" placeholder="Note (optional)" className={field} disabled={pending} />
+      <input name="note" aria-label="Document request note (optional)" placeholder="Note (optional)" className={field} disabled={pending} />
       {feedback && (
         <p className={`text-sm ${feedback.ok ? "text-success" : "text-red-600"}`}>{feedback.text}</p>
       )}

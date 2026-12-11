@@ -110,27 +110,27 @@ function ScheduleEditRow({ row }: { row: ScheduleRow }) {
       <td className="px-4 py-3 font-semibold text-ink">{row.credential_type}</td>
       <td className="px-2 py-3">
         <form id={`sf-${row.id}`} onSubmit={onSubmit} className="contents" />
-        <input form={`sf-${row.id}`} name="renewal_cycle_months" type="number" min={1}
+        <input form={`sf-${row.id}`} aria-label={`Renewal cycle (months), ${row.credential_type}`} name="renewal_cycle_months" type="number" min={1}
           defaultValue={row.renewal_cycle_months} className={`${field} w-20`} />
       </td>
       <td className="px-2 py-3">
-        <input form={`sf-${row.id}`} name="ceu_total_required" type="number" min={0}
+        <input form={`sf-${row.id}`} aria-label={`Total CEU hours required, ${row.credential_type}`} name="ceu_total_required" type="number" min={0}
           defaultValue={row.ceu_total_required} className={`${field} w-20`} />
       </td>
       <td className="px-2 py-3">
-        <input form={`sf-${row.id}`} name="ceu_ethics_required" type="number" min={0}
+        <input form={`sf-${row.id}`} aria-label={`Ethics hours required, ${row.credential_type}`} name="ceu_ethics_required" type="number" min={0}
           defaultValue={row.ceu_ethics_required} className={`${field} w-16`} />
       </td>
       <td className="px-2 py-3">
-        <input form={`sf-${row.id}`} name="ceu_cultural_required" type="number" min={0}
+        <input form={`sf-${row.id}`} aria-label={`Cultural diversity hours required, ${row.credential_type}`} name="ceu_cultural_required" type="number" min={0}
           defaultValue={row.ceu_cultural_required} className={`${field} w-16`} />
       </td>
       <td className="px-2 py-3">
-        <input form={`sf-${row.id}`} name="grace_period_days" type="number" min={0}
+        <input form={`sf-${row.id}`} aria-label={`Grace period (days), ${row.credential_type}`} name="grace_period_days" type="number" min={0}
           defaultValue={row.grace_period_days} className={`${field} w-16`} />
       </td>
       <td className="px-2 py-3">
-        <input form={`sf-${row.id}`} name="notes" defaultValue={row.notes ?? ""}
+        <input form={`sf-${row.id}`} aria-label={`Notes, ${row.credential_type}`} name="notes" defaultValue={row.notes ?? ""}
           className={`${field} min-w-[12rem]`} placeholder="notes" />
       </td>
       <td className="px-2 py-3">
@@ -247,7 +247,7 @@ export function ScheduleEditor({ schedules }: { schedules: ScheduleRow[] }) {
   const existing = schedules.map((s) => s.credential_type);
   return (
     <div className="space-y-6">
-      <div className="overflow-x-auto rounded-xl border border-line bg-surface">
+      <div className="overflow-x-auto rounded-xl border border-line bg-surface" tabIndex={0} role="group" aria-label="Table: scroll sideways to see every column">
         <table className="w-full text-sm">
           <thead>
             <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-muted">

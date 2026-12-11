@@ -205,7 +205,7 @@ function CertRow({
             onClick={onToggleSync}
             disabled={pending}
             className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors disabled:opacity-50 ${
-              syncEnabled ? "bg-brand" : "bg-line"
+              syncEnabled ? "bg-brand" : "bg-slate-400"
             }`}
           >
             <span

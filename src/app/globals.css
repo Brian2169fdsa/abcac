@@ -67,6 +67,37 @@
 }
 
 @layer components {
+  /* Signed-in areas (member portal + admin console; .app-shell is set by
+     portal-shell.tsx and admin-sidebar.tsx). */
+
+  /* Sidebar links such as /account/requests#verification must not land under
+     the fixed top bars. */
+  :root:has(.portal-shell) {
+    scroll-padding-top: 8rem;
+  }
+  :root:has(.app-shell:not(.portal-shell)) {
+    scroll-padding-top: 4.5rem;
+  }
+
+  /* Touch screens and phone widths: every control is at least 40px tall, so
+     the compact desktop filters, table actions and chips can be hit with a
+     thumb. Text links inside sentences are left alone. */
+  @media (pointer: coarse), (max-width: 767px) {
+    .app-shell :is(button, [role="button"], select, textarea, summary),
+    .app-shell input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]),
+    .app-shell main a[class*="inline-flex"]:is([class*="rounded"], [class*="border"]) {
+      min-height: 2.5rem;
+    }
+    .app-shell :is(button, [role="button"]) {
+      min-width: 2.5rem;
+    }
+    /* A switch keeps its drawn size (its track is the control). */
+    .app-shell [role="switch"] {
+      min-height: 0;
+      min-width: 0;
+    }
+  }
+
   .site-shell {
     min-height: 100svh;
     background:

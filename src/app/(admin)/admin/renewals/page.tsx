@@ -202,7 +202,7 @@ export default async function AdminRenewalsPage({
 
       {/* ── Stage filter ── */}
       <section className="mb-4">
-        <div className="flex flex-wrap gap-2" role="tablist" aria-label="Filter by stage">
+        <div className="flex flex-wrap gap-2" role="group" aria-label="Filter by stage">
           {tabs.map((t) => {
             const active = t.key === filter;
             const query = new URLSearchParams();
@@ -247,7 +247,7 @@ export default async function AdminRenewalsPage({
 
       {/* ── Pipeline table ── */}
       <section className="mb-8">
-        <div className="rounded-xl border border-line bg-surface overflow-x-auto">
+        <div className="rounded-xl border border-line bg-surface overflow-x-auto" tabIndex={0} role="region" aria-label="Renewal pipeline">
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-muted">

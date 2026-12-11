@@ -23,6 +23,8 @@ export function TestingCheckoutButton({ requestId }: { requestId: string }) {
       const data = await response.json().catch(() => ({}));
       if (response.ok && data.url) { window.location.href = data.url; return; }
       if (PAYMENT_UNAVAILABLE.includes(data.error)) setUnavailable(true);
+      // Refusals with their own plain sentence: already paid, or a payment still being confirmed.
+      else if (["already_paid", "payment_in_progress", "testing_request_not_payable"].includes(data.error) && typeof data.message === "string") setError(data.message);
       else setError("Payment could not start. Your request is still saved — please try again.");
     } catch {
       setError("Payment could not start. Your request is still saved — check your connection and try again.");

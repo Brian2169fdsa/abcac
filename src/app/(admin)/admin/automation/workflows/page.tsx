@@ -55,7 +55,7 @@ export default async function WorkflowsIndexPage() {
           <section key={group.category}>
             <h2 className="mb-1 text-lg font-bold">{CATEGORY_LABEL[group.category]}</h2>
             <p className="mb-3 text-sm text-muted">{CATEGORY_BLURB[group.category]}</p>
-            <div className="overflow-x-auto rounded-xl border border-line bg-surface">
+            <div className="overflow-x-auto rounded-xl border border-line bg-surface" tabIndex={0} role="group" aria-label="Table: scroll sideways to see every column">
               <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-muted">

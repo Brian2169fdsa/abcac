@@ -100,7 +100,7 @@ export default async function AdminTestingPage({
       {filtered && <p className="mt-4 text-sm text-muted">{rows.length} request{rows.length === 1 ? "" : "s"} match.</p>}
 
       <div className="mt-4 overflow-hidden rounded-2xl border border-line bg-surface">
-        <div className="overflow-x-auto">
+        <div className="overflow-x-auto" tabIndex={0} role="group" aria-label="Table: scroll sideways to see every column">
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-line bg-bg text-left text-xs uppercase tracking-wide text-muted">

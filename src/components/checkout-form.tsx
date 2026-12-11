@@ -75,7 +75,11 @@ export function CheckoutForm({ slug, category, examMode, unitPrice = 0, initialQ
       const data = await res.json();
       if (!res.ok || !data.url) {
         setError(
-          data.error === "authentication_required"
+          // Refusals that come with their own plain sentence (already paid, a
+          // payment still being confirmed, a fee that does not match the application).
+          typeof data.message === "string" && data.message
+            ? data.message
+          : data.error === "authentication_required"
             ? "Please sign in to your member account to complete this payment."
             : data.error === "payments_not_configured"
             ? "Online payment isn't enabled yet. Please contact ABCAC to complete this payment."

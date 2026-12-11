@@ -55,7 +55,7 @@ function Card({ title, children }: { title: string; children: React.ReactNode })
   return (
     <div className="mb-6 rounded-xl border border-line bg-surface">
       <h2 className="border-b border-line px-5 py-3 text-base font-semibold">{title}</h2>
-      <div className="overflow-x-auto">{children}</div>
+      <div className="overflow-x-auto" tabIndex={0} role="group" aria-label="Table: scroll sideways to see every column">{children}</div>
     </div>
   );
 }

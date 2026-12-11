@@ -82,7 +82,7 @@ export function AttentionQueue({ items }: { items: AttentionItem[] }) {
                 </div>
                 <Link
                   href={item.href}
-                  className="shrink-0 rounded-lg border border-line px-3 py-1.5 text-sm font-semibold text-brand transition-colors hover:bg-bg"
+                  className="inline-flex shrink-0 items-center max-md:min-h-10 rounded-lg border border-line px-3 py-1.5 text-sm font-semibold text-brand transition-colors hover:bg-bg"
                 >
                   Review
                 </Link>

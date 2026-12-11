@@ -11,7 +11,8 @@
  *   OUT_DIR        report.json / report.md              (default ./signed-in-audit-out)
  *   SHOT_DIR       full-page screenshots, <role>/<viewport>/<route>.png (default: none)
  *   ROLES          comma list                           (default holder,applicant,candidate,expired,pending,staff,superadmin)
- *   ONLY           regex; only routes that match are opened
+ *   ONLY           regex; only routes that match are opened (probes are skipped)
+ *   PROBES_ONLY    set to run the probes without opening the pages
  *   CONCURRENCY    pages opened at once per role        (default 3)
  *   NAV_TIMEOUT    ms per navigation; `next dev` compiles on first visit (default 180000)
  *   E2E_PASSWORD, E2E_<ROLE>_EMAIL, E2E_<ROLE>_PASSWORD   as in e2e/fixtures/accounts.ts
@@ -53,7 +54,8 @@ const OUT_DIR = process.env.OUT_DIR || path.resolve("signed-in-audit-out");
 const SHOT_DIR = process.env.SHOT_DIR || "";
 const CONCURRENCY = Number(process.env.CONCURRENCY || 3);
 const NAV_TIMEOUT = Number(process.env.NAV_TIMEOUT || 180000);
-const ONLY = process.env.ONLY ? new RegExp(process.env.ONLY) : null;
+const PROBES_ONLY = !!process.env.PROBES_ONLY;
+const ONLY = PROBES_ONLY ? /^$/ : process.env.ONLY ? new RegExp(process.env.ONLY) : null;
 if (/abcac\.org|supabase\.co|vercel\.app/.test(BASE)) {
   console.error("Refusing to run against a hosted site.");
   process.exit(2);
@@ -77,6 +79,11 @@ const VIEWPORTS = {
  * Anything else that redirects or errors is a finding.
  */
 const EXPECTED = [
+  { role: /./, route: /^\/account\/(apply|renew)$/, why: "old address; sends everyone to the Certification hub" },
+  { role: /./, route: /^\/account\/forms$/, why: "no ?workflow= given; the Certification hub is where one is chosen (the ?workflow= variants are audited)" },
+  { role: /^(?!pending)/, route: /^\/account\/onboarding$/, why: "approved account; onboarding is finished" },
+  { role: /./, route: /^\/account\/testing\/checkout(\?.*)?$/, why: "only opens for a request that is awaiting payment while online payment is on" },
+  { role: /^pending$/, route: /^\/account\/forms\?/, why: "pending account is held at /account/onboarding until staff approve it" },
   { role: /^pending$/, route: /^\/account(\/(?!onboarding|settings).*)?$/, why: "pending account is held at /account/onboarding until staff approve it" },
 ];
 
@@ -111,6 +118,34 @@ function navHrefs(file) {
 }
 const NAV_FILES = { member: ["src/components/portal/portal-nav-config.ts", "src/components/portal/portal-sidebar.tsx"], admin: ["src/components/admin/admin-nav.tsx"] };
 const navLinks = { member: NAV_FILES.member.flatMap(navHrefs), admin: NAV_FILES.admin.flatMap(navHrefs) };
+
+/**
+ * Pages that only show their content with a query string. Taken from the source, not a hand list:
+ * literal hrefs with a query anywhere in src/, plus the first workflow of each kind in the form library.
+ */
+function queryVariants() {
+  const out = new Set();
+  const walk = (dir) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (/\.(tsx|ts)$/.test(e.name)) for (const m of fs.readFileSync(p, "utf8").matchAll(/["'`](\/(?:account|admin)\/[a-z/-]+\?[a-zA-Z0-9=&%:_-]+)["'`]/g)) out.add(m[1]);
+    }
+  };
+  walk(path.join(ROOT, "src"));
+  try {
+    const lib = fs.readFileSync(path.join(ROOT, "src/lib/form-library.ts"), "utf8");
+    const seen = new Set();
+    for (const m of lib.matchAll(/key:\s*"((initial|renewal|testing|ceu|board):[a-z-]+)"/g)) {
+      if (seen.has(m[2])) continue;
+      seen.add(m[2]);
+      out.add(`/account/forms?workflow=${encodeURIComponent(m[1])}`);
+    }
+  } catch {
+    /* no form library */
+  }
+  return [...out];
+}
 
 /** window.prompt / confirm / alert call sites (file:line), for the follow-up list. */
 function nativeDialogCalls() {
@@ -278,7 +313,7 @@ function collect(phone) {
       const s = getComputedStyle(el);
       const type = (el.getAttribute("type") || "").toLowerCase();
       let box = r;
-      if (type === "checkbox" || type === "radio") {
+      if (type === "checkbox" || type === "radio" || el.getAttribute("role") === "switch") {
         // The label is the target.
         const label = el.closest("label") || (el.id && document.querySelector(`label[for="${CSS.escape(el.id)}"]`));
         if (!label) continue;
@@ -374,7 +409,7 @@ async function coveredControls() {
   const vh = window.innerHeight, vw = document.documentElement.clientWidth;
   const max = document.documentElement.scrollHeight - vh;
   for (let y = 0; ; y += Math.round(vh / 3)) {
-    window.scrollTo(0, Math.min(y, max));
+    window.scrollTo({ top: Math.min(y, max), behavior: "instant" });
     await new Promise((r) => setTimeout(r, 30));
     for (const c of controls) {
       const r = c.getBoundingClientRect();
@@ -394,7 +429,7 @@ async function coveredControls() {
     }
     if (y >= max) break;
   }
-  window.scrollTo(0, 0);
+  window.scrollTo({ top: 0, behavior: "instant" });
   const out = [];
   for (const [c, st] of state) {
     if (st.seen > 0 && st.clear === 0) out.push(`${c.tagName.toLowerCase()} "${(c.getAttribute("aria-label") || c.textContent || c.getAttribute("name") || "").replace(/\s+/g, " ").trim().slice(0, 40)}" always under ${st.by}`);
@@ -408,7 +443,7 @@ async function focusCheck(page, stops = 40) {
   // Transitions would make the focused and unfocused styles read the same for 200ms.
   await page.addStyleTag({ content: "*, *::before, *::after { transition: none !important; animation: none !important; }" });
   await page.evaluate(() => {
-    window.scrollTo(0, 0);
+    window.scrollTo({ top: 0, behavior: "instant" });
     document.activeElement?.blur?.();
   });
   for (let i = 0; i < stops; i++) {
@@ -568,7 +603,7 @@ async function probes(browser, states) {
     const ctx = await browser.newContext({ ...VIEWPORTS[vp], storageState: states[role] });
     const page = await ctx.newPage();
     page.setDefaultTimeout(15000);
-    await page.goto(`${BASE}${route}`, { waitUntil: "load", timeout: NAV_TIMEOUT });
+    await page.goto(`${BASE}${route}`, { waitUntil: "load", timeout: 60000 }).catch(() => page.goto(`${BASE}${route}`, { waitUntil: "load", timeout: NAV_TIMEOUT }));
     await page.waitForLoadState("networkidle", { timeout: 20000 }).catch(() => {});
     return { ctx, page };
   };
@@ -592,7 +627,8 @@ async function probes(browser, states) {
       const size = await toggle.boundingBox();
       add(`${route} [phone] menu button is at least 40x40`, !!size && size.width >= 40 && size.height >= 40, size ? `${Math.round(size.width)}x${Math.round(size.height)}` : "not found");
       const closedTabbable = await page.evaluate((n) => {
-        const nav = [...document.querySelectorAll(`nav[aria-label="${n}"]`)].find((x) => x.getBoundingClientRect().right <= 0) ?? null;
+        // The off-canvas copy: laid out (not display:none) but parked left of the screen.
+        const nav = [...document.querySelectorAll(`nav[aria-label="${n}"]`)].find((x) => x.getBoundingClientRect().width > 0 && x.getBoundingClientRect().right <= 0) ?? null;
         if (!nav) return 0;
         return [...nav.querySelectorAll("a[href], button")].filter((a) => !a.closest("[inert]") && getComputedStyle(a).visibility !== "hidden" && a.tabIndex >= 0).length;
       }, navName);
@@ -633,7 +669,7 @@ async function probes(browser, states) {
       await link.click();
       await page.waitForURL(`**${linkHref}`, { timeout: NAV_TIMEOUT }).catch(() => {});
       await page.waitForTimeout(600);
-      const closed = await page.evaluate(() => !document.querySelector('[role="dialog"][aria-modal="true"]'));
+      const closed = await page.evaluate(() => ![...document.querySelectorAll('[role="dialog"][aria-modal="true"]')].some((d) => d.checkVisibility({ checkVisibilityCSS: true })));
       add(`${route} [phone] a menu link navigates and the menu closes`, page.url().endsWith(linkHref) && closed, `url=${page.url().replace(BASE, "")} closed=${closed} linkHeight=${box ? Math.round(box.height) : "?"}`);
       await ctx.close();
     });
@@ -650,7 +686,7 @@ async function probes(browser, states) {
         await page.waitForTimeout(300);
         const st = await page.evaluate(() => {
           const b = document.querySelector('button[aria-label^="Notifications"]');
-          const panel = b.parentElement.querySelector("div.absolute, [role=menu], [role=dialog]");
+          const panel = b.nextElementSibling;
           const r = panel?.getBoundingClientRect();
           return { expanded: b.getAttribute("aria-expanded"), panel: !!panel, left: r ? Math.round(r.left) : null, right: r ? Math.round(r.right) : null, vw: document.documentElement.clientWidth };
         });
@@ -781,7 +817,17 @@ async function main() {
       return recs;
     };
     process.stderr.write(`== ${role} (landed on ${signed.landed}): ${statics.length} static routes\n`);
-    const first = await run(statics);
+    const variants = queryVariants().filter((v) => all.some((r) => patternRe(r.pattern).test(v.split("?")[0])));
+    const first = await run([...statics, ...variants]);
+    // ...and any query-string link the pages themselves show (e.g. a checkout link for one request).
+    const shown = new Set(first.flatMap((r) => r.links || []).map((l) => l.split("#")[0]).filter((l) => l.includes("?") && statics.includes(l.split("?")[0]) && !variants.includes(l)));
+    const perPath = new Map();
+    const extra = [...shown].filter((l) => {
+      const k = l.split("?")[0];
+      perPath.set(k, (perPath.get(k) || 0) + 1);
+      return perPath.get(k) <= 2;
+    });
+    if (extra.length) first.push(...(await run(extra)));
     // Fill dynamic segments from links the pages actually show.
     const seenLinks = new Set(first.flatMap((r) => r.links || []).map((l) => l.split(/[?#]/)[0]));
     const dynamics = [];
@@ -803,11 +849,11 @@ async function main() {
       }
     }
     if (late.length) await run(late);
-    routesByRole[role] = [...statics, ...dynamics, ...late];
+    routesByRole[role] = [...statics, ...variants, ...extra, ...dynamics, ...late];
     for (const c of Object.values(contexts)) await c.close();
   }
 
-  const probeResults = ONLY ? [] : await probes(browser, states);
+  const probeResults = ONLY && !PROBES_ONLY ? [] : await probes(browser, states);
   await browser.close();
 
   // ── Findings ──
@@ -817,7 +863,12 @@ async function main() {
     if (!findings.has(key)) findings.set(key, { level, route, what, detail, where: new Set() });
     findings.get(key).where.add(where);
   };
-  const patternOf = (route) => [...memberRoutes, ...adminRoutes].find((r) => patternRe(r.pattern).test(route.split(/[?#]/)[0]))?.pattern ?? route;
+  const patternOf = (route) => {
+    const [p, q] = route.split("#")[0].split("?");
+    const pat = [...memberRoutes, ...adminRoutes].find((r) => patternRe(r.pattern).test(p))?.pattern ?? p;
+    // Keep the query (minus record ids) so /account/forms?workflow=... is its own row.
+    return q ? `${pat}?${q.replace(/[0-9a-f]{8}-[0-9a-f-]{27}/g, "[id]")}` : pat;
+  };
   const expected = (p) => EXPECTED.find((e) => e.role.test(p.role) && e.route.test(p.route));
 
   // Nav links must point at a real route.

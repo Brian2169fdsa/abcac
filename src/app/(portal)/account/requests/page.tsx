@@ -6,6 +6,9 @@ import { ViewFileButton } from "@/components/view-file-button";
 import { RequestsHistoryList, type RequestHistoryRow } from "@/components/account/requests-history-list";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { staffNote, verificationDecision } from "../staff-decisions";
+import { PayReciprocityFeeButton } from "@/components/pay-reciprocity-fee-button";
+import { paymentsEnabled } from "@/lib/feature-flags";
+import { formatPrice, getProductBySlug } from "@/lib/catalog";
 
 export const metadata = { title: "Requests" };
 export const dynamic = "force-dynamic";
@@ -79,6 +82,8 @@ export default async function RequestsPage() {
     };
   });
 
+  const reciprocityProduct = getProductBySlug("icrc-reciprocity-transfer");
+  const reciprocityFeeLabel = reciprocityProduct ? formatPrice(reciprocityProduct) : null;
   const reciprocityRows: RequestHistoryRow[] = (rec ?? []).map((r) => {
     const dir =
       r.direction === "out_of_az" ? "OUT of AZ" : r.direction === "into_az" ? "INTO AZ" : r.direction ?? "";
@@ -91,6 +96,12 @@ export default async function RequestsPage() {
       label: `${dir}: ${r.credential ?? "Credential"} → ${r.destination ?? ""}${pay}`,
       status: r.status,
       submittedAt: r.submitted_at,
+      // An outbound request whose transfer fee is still unpaid (checkout was
+      // cancelled or abandoned) can be paid from here while it is still open.
+      trailing:
+        paymentsEnabled && r.direction === "out_of_az" && r.payment_status === "unpaid" && ["pending", "in_progress"].includes(r.status ?? "") ? (
+          <PayReciprocityFeeButton requestId={r.id} feeLabel={reciprocityFeeLabel} />
+        ) : undefined,
       // Reviewer note / denial reason (reciprocity_requests.admin_notes).
       note: staffNote(r.admin_notes),
     };

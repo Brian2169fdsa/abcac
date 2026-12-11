@@ -3,6 +3,8 @@ import { paymentsEnabled } from "@/lib/feature-flags";
 import { requestOrigin } from "@/lib/request-origin";
 import { stripe, isStripeConfigured } from "@/lib/stripe";
 import { createSupabaseServerClient, createSupabaseAdminClient } from "@/lib/supabase/server";
+import { stripeMetadata, stripeProductName } from "@/lib/stripe-metadata";
+import { PAYMENT_IN_PROGRESS_BODY, resolveOpenCheckout } from "@/lib/stripe-open-checkout";
 
 export const runtime = "nodejs";
 
@@ -48,6 +50,19 @@ export async function POST(req: Request) {
   const payerPhone = String(user.phone || user.user_metadata?.phone || "Not provided").trim();
   if (!payerEmail) return NextResponse.json({ error: "payment_profile_incomplete" }, { status: 400 });
 
+  // One open Checkout Session per invoice: a second tab or a retry goes back to
+  // the session that is already open, and a payment still being confirmed is
+  // never charged a second time (lib/stripe-open-checkout.ts).
+  const open = await resolveOpenCheckout(admin, stripe, {
+    memberId: user.id,
+    linkedRecordType: "invoices",
+    linkedRecordId: invoice.id,
+    productSlug: "invoice",
+    amountCents: invoice.amount_cents,
+  });
+  if (open.kind === "in_progress") return NextResponse.json(PAYMENT_IN_PROGRESS_BODY, { status: 409 });
+  if (open.kind === "reuse") return NextResponse.json({ url: open.url });
+
   const { data: paymentSubmission, error: submissionError } = await admin.from("payment_submissions").insert({
     member_id: user.id,
     form_type: "invoice",
@@ -85,14 +100,16 @@ export async function POST(req: Request) {
         price_data: {
           currency: invoice.currency ?? "usd",
           unit_amount: invoice.amount_cents,
-          product_data: { name: invoice.description, description: `Invoice ${invoice.invoice_number}` },
+          // Stripe limits a product name to 250 characters and refuses an empty one.
+          product_data: { name: stripeProductName(invoice.description, `Invoice ${invoice.invoice_number}`), description: `Invoice ${invoice.invoice_number}` },
         },
       }],
       ...(customer
         ? { customer }
         : { customer_email: payerEmail, customer_creation: "always" as const }),
       client_reference_id: user.id,
-      metadata: {
+      // Metadata values are limited to 500 characters; a long description is shortened.
+      metadata: stripeMetadata({
         invoice_id: invoice.id,
         member_id: user.id,
         product_name: invoice.description,
@@ -101,7 +118,7 @@ export async function POST(req: Request) {
         form_type: "invoice",
         linked_record_type: "invoices",
         linked_record_id: invoice.id,
-      },
+      }),
       success_url: `${siteUrl}/account/invoices?paid=1`,
       cancel_url: `${siteUrl}/account/invoices`,
     });

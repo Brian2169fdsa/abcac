@@ -8,14 +8,17 @@ import type { ReactNode } from "react";
  */
 export function SignOutButton({
   className,
+  ariaLabel,
   children = "Sign Out",
 }: {
   className?: string;
+  /** Needed where the visible text is hidden on small screens (the portal top bar shows an icon only). */
+  ariaLabel?: string;
   children?: ReactNode;
 }) {
   return (
     <form action="/logout" method="post" className="contents">
-      <button type="submit" className={className}>
+      <button type="submit" aria-label={ariaLabel} className={className}>
         {children}
       </button>
     </form>

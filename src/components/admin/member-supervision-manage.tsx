@@ -140,14 +140,14 @@ function RecordFields({ pending, value }: { pending: boolean; value?: RecordForm
       <input
         name="superviseeName"
         defaultValue={v.superviseeName}
-        placeholder="Supervisee name"
+        aria-label="Supervisee name" placeholder="Supervisee name"
         className={field}
         disabled={pending}
       />
       <input
         name="superviseeCredential"
         defaultValue={v.superviseeCredential}
-        placeholder="Supervisee credential (optional)"
+        aria-label="Supervisee credential (optional)" placeholder="Supervisee credential (optional)"
         className={field}
         disabled={pending}
       />

@@ -66,7 +66,7 @@ export default async function ProfilePage() {
       <Section compact>
         <div className="grid gap-5 lg:grid-cols-2">
           <div className="rounded-xl border border-line bg-surface p-6 shadow-sm">
-            <h3 className="mb-4 font-display text-base font-bold text-ink">Account</h3>
+            <h2 className="tracking-[-0.015em] mb-4 font-display text-base font-bold text-ink">Account</h2>
             <dl className="space-y-4">
               <div>
                 <dt className="text-xs font-semibold uppercase tracking-wide text-muted">Login email</dt>
@@ -96,7 +96,7 @@ export default async function ProfilePage() {
 
       <Section compact>
         <div className="rounded-xl border border-line bg-surface p-6 shadow-sm">
-          <h3 className="mb-2 font-display text-base font-bold text-ink">Your data</h3>
+          <h2 className="tracking-[-0.015em] mb-2 font-display text-base font-bold text-ink">Your data</h2>
           <p className="mb-4 text-sm text-muted">Download a copy of your ABCAC portal data.</p>
           <ExportButton />
         </div>

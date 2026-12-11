@@ -49,7 +49,10 @@ export function CertificationSyncForm({
   certifications,
   preferredMode,
   profile,
+  feePaid = false,
 }: {
+  /** The fee for this request is already paid: no pay button, and say so. */
+  feePaid?: boolean;
   request: ExistingRequest;
   certifications: SyncEligibleCertification[];
   preferredMode: "digital" | "paper";
@@ -74,7 +77,7 @@ export function CertificationSyncForm({
   // The checkout route said card payment is unavailable (flag off, or Stripe
   // not configured): show the offline instructions instead of a pay button.
   const [paymentUnavailable, setPaymentUnavailable] = useState(false);
-  const canPayOnline = paymentsEnabled && !paymentUnavailable;
+  const canPayOnline = paymentsEnabled && !paymentUnavailable && !feePaid;
 
   const pending = requestStatus === "submitted" || requestStatus === "under_review";
 
@@ -179,6 +182,8 @@ export function CertificationSyncForm({
           setPaymentUnavailable(true);
           return;
         }
+        // Refusals with their own plain sentence: already paid, or a payment still being confirmed.
+        if (["already_paid", "payment_in_progress"].includes(data.error) && typeof data.message === "string") throw new Error(data.message);
         throw new Error("Secure checkout could not be started. Your request is still saved.");
       }
       window.location.href = data.url;
@@ -227,7 +232,7 @@ export function CertificationSyncForm({
           <>
             <p className="mt-2 text-muted">
               ABCAC will align {savedPlan.items.length} credential{savedPlan.items.length !== 1 ? "s" : ""} to a new expiration
-              date of <strong>{fmtDate(savedPlan.targetExpiration)}</strong> once approved. Complete the one-time ${total.toFixed(2)} payment if you have not already paid.
+              date of <strong>{fmtDate(savedPlan.targetExpiration)}</strong> once approved. {feePaid ? `Your one-time payment of $${total.toFixed(2)} was received and ABCAC is reviewing the request.` : `Complete the one-time $${total.toFixed(2)} payment if you have not already paid.`}
             </p>
             <ul className="mt-4 space-y-2 text-sm">
               {savedPlan.items.map((item) => (
@@ -245,7 +250,7 @@ export function CertificationSyncForm({
           {canPayOnline && savedPlan && <Button size="lg" onClick={() => checkout(requestId, savedPlan)} disabled={busy === "pay"}>{busy === "pay" ? <Loader2 className="h-5 w-5 animate-spin" aria-hidden /> : `Pay $${total.toFixed(2)} securely`}</Button>}
           <Link href="/account/applications" className={buttonVariants({ variant: "outline", size: "lg" })}>Track request status</Link>
         </div>
-        {!canPayOnline && <div className="mt-6"><OfflinePaymentNotice compact /></div>}
+        {!canPayOnline && !feePaid && <div className="mt-6"><OfflinePaymentNotice compact /></div>}
         {message && <p className="mt-4 rounded-lg border border-line bg-surface p-3 text-sm text-muted">{message}</p>}
         {error && <p className="mt-4 text-sm text-red-600">{error}</p>}
       </div>
@@ -304,7 +309,7 @@ export function CertificationSyncForm({
         </div>
       ) : (
         <div className="mt-7 rounded-xl border border-line bg-bg p-5">
-          <h3>Completed paper request</h3>
+          <h2 className="text-xl font-semibold tracking-[-0.015em]">Completed paper request</h2>
           <p className="mt-2 text-sm text-muted">Download and complete the official form, then upload the signed copy here.</p>
           <a href="/forms/certification-synchronization-request.pdf" download className="mt-4 inline-flex items-center gap-2 font-semibold text-brand hover:underline"><Download className="h-4 w-4" aria-hidden /> Download printable PDF</a>
           <label className="mt-4 flex cursor-pointer items-center gap-3 rounded-xl border border-dashed border-brand/30 bg-surface px-4 py-4 text-sm hover:border-brand">

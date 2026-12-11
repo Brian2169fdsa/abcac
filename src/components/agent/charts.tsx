@@ -144,6 +144,7 @@ export function ChartToggle({
           <button
             key={opt}
             type="button"
+            aria-pressed={active}
             onClick={() => onChange(opt)}
             className={cn(
               "rounded-lg border px-3.5 py-1.5 text-[13px] font-medium transition-colors",
@@ -216,7 +217,7 @@ export function BarChart({
           </div>
 
           {/* Bars */}
-          <div className="absolute inset-0 flex items-end justify-around gap-2 px-1">
+          <div className="absolute inset-0 flex items-end justify-around gap-0.5 px-1 sm:gap-2">
             {data.map((d, i) => {
               const h = top > 0 ? Math.max(2, (d.value / top) * 100) : 0;
               return (
@@ -234,12 +235,12 @@ export function BarChart({
       </div>
 
       {/* X axis labels */}
-      <div className="ml-12 flex justify-around gap-2 px-1 pt-2">
+      <div className="ml-12 flex justify-around gap-0.5 px-1 pt-2 sm:gap-2">
         {data.map((d) => (
           <span
             key={d.label}
             className={cn(
-              "flex-1 text-center text-[11px] text-muted",
+              "min-w-0 flex-1 text-center text-[10px] text-muted sm:text-[11px]",
               rotateLabels && "origin-top -rotate-12 whitespace-nowrap",
             )}
           >

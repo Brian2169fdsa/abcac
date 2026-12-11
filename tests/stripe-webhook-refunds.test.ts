@@ -293,6 +293,26 @@ describe("POST /api/stripe/webhook — refunds", () => {
     expect(sendEmail).not.toHaveBeenCalled();
   });
 
+  it("asks Stripe to redeliver a refund that overtook checkout.session.completed for one of OUR checkouts", async () => {
+    // Stripe does not deliver events in order. The session carries the payment
+    // form our checkout routes attach and is paid, but no payments row exists
+    // yet: answering 200 would lose the refund for good.
+    sessionsList.mockResolvedValue({ data: [{ id: "cs_not_recorded_yet", payment_status: "paid", metadata: { payment_submission_id: "sub-77" } }] });
+    constructEvent.mockReturnValue(refundEvent("evt_refund_early", 25000));
+    const res = await POST(req());
+    expect(res.status).toBe(500);
+    expect(await res.json()).toEqual({ error: "payment_record_failed" });
+    expect(adminClient.calls.filter((c) => c.op === "update" || c.op === "insert")).toHaveLength(0);
+  });
+
+  it("asks Stripe to redeliver a dispute that overtook checkout.session.completed for one of OUR checkouts", async () => {
+    sessionsList.mockResolvedValue({ data: [{ id: "cs_not_recorded_yet", payment_status: "paid", metadata: { payment_submission_id: "sub-77" } }] });
+    constructEvent.mockReturnValue({ id: "evt_dispute_early", type: "charge.dispute.created", data: { object: { id: "dp_1", charge: "ch_1", payment_intent: "pi_1", amount: 15000, currency: "usd", status: "needs_response" } } });
+    const res = await POST(req());
+    expect(res.status).toBe(500);
+    expect(adminClient.calls.filter((c) => c.op === "update" || c.op === "insert")).toHaveLength(0);
+  });
+
   it("ignores a refund for a charge with no checkout session and no invoice", async () => {
     sessionsList.mockResolvedValue({ data: [] });
     constructEvent.mockReturnValue(refundEvent("evt_refund_foreign", 25000));

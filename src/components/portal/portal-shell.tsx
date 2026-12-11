@@ -1,10 +1,12 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
 import { PortalTopbar } from "@/components/portal/portal-topbar";
 import { PortalSidebar } from "@/components/portal/portal-sidebar";
+import { X } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { useDrawerDialog } from "@/lib/use-drawer-dialog";
 import type { Notification } from "@/lib/notifications";
 
 /**
@@ -36,18 +38,13 @@ export function PortalShell({
   // Close the mobile drawer on navigation.
   useEffect(() => setDrawerOpen(false), [pathname]);
 
-  // Lock body scroll while the mobile drawer is open.
-  useEffect(() => {
-    if (!drawerOpen) return;
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      document.body.style.overflow = prev;
-    };
-  }, [drawerOpen]);
+  // The drawer is a modal dialog while open: focus moves in and stays in, Escape
+  // closes it, focus returns to the menu button, the page behind does not scroll.
+  const drawerRef = useRef<HTMLDivElement>(null);
+  useDrawerDialog(drawerOpen, () => setDrawerOpen(false), drawerRef, "(min-width: 1024px)");
 
   return (
-    <div className="min-h-screen bg-bg">
+    <div className="app-shell portal-shell min-h-screen bg-bg">
       {/* Fixed top + brand bars */}
       <div className="fixed inset-x-0 top-0 z-40">
         <PortalTopbar
@@ -56,12 +53,13 @@ export function PortalShell({
           isAdmin={isAdmin}
           notificationCount={notificationCount}
           notifications={notifications}
+          menuOpen={drawerOpen}
           onMenuToggle={() => setDrawerOpen((o) => !o)}
         />
       </div>
 
       {/* Spacer for the fixed chrome (top bar + brand bar heights). */}
-      <div className="h-[88px] md:h-[120px]" aria-hidden />
+      <div className="h-[104px] md:h-[120px]" aria-hidden />
 
       <div className="flex">
         {/* Desktop sidebar (fixed) */}
@@ -69,24 +67,38 @@ export function PortalShell({
 
         {/* Mobile drawer + overlay */}
         {drawerOpen && (
-          <button
-            type="button"
-            aria-label="Close menu"
-            onClick={() => setDrawerOpen(false)}
-            className="fixed inset-0 z-40 bg-black/50 lg:hidden"
-          />
+          <div aria-hidden onClick={() => setDrawerOpen(false)} className="fixed inset-0 z-40 bg-black/50 lg:hidden" />
         )}
+        {/* `invisible` while closed takes the off-canvas links out of the tab order
+            and away from screen readers. */}
         <div
+          ref={drawerRef}
+          id="portal-menu"
+          role={drawerOpen ? "dialog" : undefined}
+          aria-modal={drawerOpen ? true : undefined}
+          aria-label={drawerOpen ? "Member portal menu" : undefined}
           className={cn(
-            "fixed bottom-0 left-0 top-0 z-50 pt-[88px] shadow-xl transition-transform duration-300 lg:hidden",
-            drawerOpen ? "translate-x-0" : "-translate-x-full",
+            "fixed bottom-0 left-0 top-0 z-50 flex w-[280px] max-w-[85vw] flex-col bg-surface shadow-xl duration-300 lg:hidden",
+            // Opening: visible at once (so focus can move in). Closing: hidden only after the slide-out.
+            drawerOpen ? "visible translate-x-0 transition-transform" : "invisible -translate-x-full transition-[transform,visibility]",
           )}
         >
-          <PortalSidebar isAdmin={isAdmin} restricted={restricted} className="h-full" onClose={() => setDrawerOpen(false)} />
+          <div className="flex items-center justify-between border-b border-line py-2 pl-6 pr-3">
+            <span className="text-[11px] font-bold uppercase tracking-[0.14em] text-accent-strong">Menu</span>
+            <button
+              type="button"
+              aria-label="Close menu"
+              onClick={() => setDrawerOpen(false)}
+              className="inline-flex h-11 w-11 items-center justify-center rounded-md text-brand hover:bg-brand/[0.07]"
+            >
+              <X className="h-6 w-6" aria-hidden />
+            </button>
+          </div>
+          <PortalSidebar isAdmin={isAdmin} restricted={restricted} className="min-h-0 w-full flex-1 border-r-0" onClose={() => setDrawerOpen(false)} />
         </div>
 
         {/* Main content */}
-        <main id="main" className="min-w-0 flex-1 px-4 py-5 md:px-8 md:py-8 lg:ml-[280px]">
+        <main id="main" className="min-w-0 flex-1 px-4 pb-24 pt-5 md:px-8 md:pb-24 md:pt-8 lg:ml-[280px]">
           {children}
         </main>
       </div>

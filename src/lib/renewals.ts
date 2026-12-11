@@ -207,9 +207,9 @@ export function buildRenewalPipeline(
 
 export const STAGE_META: Record<RenewalStage, { label: string; tone: string }> = {
   upcoming: { label: "Upcoming", tone: "bg-[#1F5FA8]/10 text-[#1F5FA8]" },
-  invoiced: { label: "Invoiced", tone: "bg-[#C8741F]/10 text-[#C8741F]" },
+  invoiced: { label: "Invoiced", tone: "bg-[#C8741F]/10 text-[#8F4E10]" },
   paid_processing: { label: "Paid — processing", tone: "bg-[#6D28D9]/10 text-[#6D28D9]" },
-  renewed: { label: "Renewed", tone: "bg-[#3E8E41]/10 text-[#3E8E41]" },
+  renewed: { label: "Renewed", tone: "bg-[#3E8E41]/10 text-[#2B6A2E]" },
   lapsed: { label: "Lapsed", tone: "bg-accent/10 text-accent" },
   current: { label: "Current", tone: "bg-muted/15 text-muted" },
 };

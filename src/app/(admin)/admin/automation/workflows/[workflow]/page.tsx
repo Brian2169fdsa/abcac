@@ -84,7 +84,7 @@ export default async function WorkflowDrilldownPage({
       <AutomationTabs />
 
       <nav className="mb-3 text-sm text-muted">
-        <Link href="/admin/automation/workflows" className="text-brand hover:underline">
+        <Link href="/admin/automation/workflows" className="text-brand underline underline-offset-2">
           Workflows
         </Link>
         <span className="mx-1.5">/</span>
@@ -114,7 +114,7 @@ export default async function WorkflowDrilldownPage({
               key={opt}
               href={`/admin/automation/workflows/${workflow}?days=${opt}`}
               className={
-                "rounded-lg border px-3 py-1 text-[13px] font-medium transition-colors " +
+                "inline-flex items-center max-md:min-h-10 rounded-lg border px-3 py-1 text-[13px] font-medium transition-colors " +
                 (active
                   ? "border-ink bg-ink text-white"
                   : "border-line bg-surface text-ink hover:border-ink/40")

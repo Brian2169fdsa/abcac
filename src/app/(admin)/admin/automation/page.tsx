@@ -193,7 +193,7 @@ export default async function AdminAutomation({
         )}
         <Link
           href="/admin/automation/config"
-          className="rounded-full bg-bg px-3 py-1 font-semibold text-brand hover:underline"
+          className="inline-flex items-center max-md:min-h-10 rounded-full bg-bg px-3 py-1 font-semibold text-brand hover:underline"
         >
           {enabledCount} of {workflows.length} workflows enabled → config
         </Link>
@@ -275,7 +275,7 @@ export default async function AdminAutomation({
         )}
       </form>
 
-      <div className="overflow-x-auto rounded-xl border border-line bg-surface">
+      <div className="overflow-x-auto rounded-xl border border-line bg-surface" tabIndex={0} role="group" aria-label="Table: scroll sideways to see every column">
         <table className="w-full text-sm">
           <thead>
             <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-muted">
@@ -344,7 +344,7 @@ export default async function AdminAutomation({
           {page > 1 ? (
             <Link
               href={historyHref(filters, page - 1)}
-              className="rounded-lg border border-line px-4 py-2 font-semibold text-brand hover:bg-bg"
+              className="inline-flex items-center rounded-lg border border-line px-4 py-2 max-md:min-h-10 font-semibold text-brand hover:bg-bg"
             >
               ← Prev
             </Link>
@@ -352,7 +352,7 @@ export default async function AdminAutomation({
           {page < totalPages ? (
             <Link
               href={historyHref(filters, page + 1)}
-              className="rounded-lg border border-line px-4 py-2 font-semibold text-brand hover:bg-bg"
+              className="inline-flex items-center rounded-lg border border-line px-4 py-2 max-md:min-h-10 font-semibold text-brand hover:bg-bg"
             >
               Next →
             </Link>

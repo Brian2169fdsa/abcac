@@ -291,7 +291,7 @@ export function ChatWidget({ surface }: { surface: Surface }) {
           type="button"
           onClick={closePanel}
           aria-label="Close assistant"
-          className="rounded-md p-1 hover:bg-white/10"
+          className="inline-flex h-10 w-10 items-center justify-center rounded-md hover:bg-white/10 focus-visible:outline-white"
         >
           <X className="h-5 w-5" aria-hidden />
         </button>

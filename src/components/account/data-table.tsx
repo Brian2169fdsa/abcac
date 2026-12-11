@@ -17,7 +17,7 @@ export function DataTable({
 }) {
   if (rows.length === 0) return <EmptyState>{empty}</EmptyState>;
   return (
-    <div className="overflow-x-auto rounded-lg border border-line">
+    <div className="overflow-x-auto rounded-lg border border-line" tabIndex={0} role="group" aria-label="Table: scroll sideways to see every column">
       <table className="w-full text-sm">
         <thead>
           <tr className="border-b border-line bg-bg text-left text-xs uppercase tracking-wide text-muted">

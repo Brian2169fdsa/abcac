@@ -1,6 +1,7 @@
 import { CheckCircle2 } from "lucide-react";
 import { stripe, isStripeConfigured } from "@/lib/stripe";
 import { CtaButton } from "@/components/cta-button";
+import { isEmailConfigured } from "@/lib/email";
 
 export const metadata = { title: "Payment Confirmed" };
 
@@ -41,11 +42,16 @@ export default async function CheckoutSuccessPage({
   let isCeu = false;
   let isTesting = false;
   let portalReturnPath: keyof typeof portalDestinations = "/account/payments";
+  // A delayed payment method (bank debit) completes checkout before the money
+  // clears: Stripe sends the member here with payment_status "unpaid" and
+  // confirms or fails the payment later. Do not call that "confirmed".
+  let paymentPending = false;
 
   if (isStripeConfigured && searchParams.session_id) {
     try {
       const session = await stripe.checkout.sessions.retrieve(searchParams.session_id);
       productName = session.metadata?.product_name ?? null;
+      paymentPending = session.payment_status === "unpaid";
       isCeu = Boolean(session.metadata?.ceu_note);
       isTesting = session.metadata?.payment_type === "testing";
       const requestedReturnPath = session.metadata?.portal_return_path;
@@ -61,9 +67,11 @@ export default async function CheckoutSuccessPage({
   return (
     <div className="mx-auto w-full max-w-2xl px-5 py-14 text-center md:px-8 md:py-20">
       <CheckCircle2 className="mx-auto h-14 w-14 text-success" aria-hidden />
-      <h1 className="mt-6">Payment confirmed</h1>
+      <h1 className="mt-6">{paymentPending ? "Payment processing" : "Payment confirmed"}</h1>
       <p className="mt-4 text-lg text-muted">
-        Thank you{productName ? ` for your ${productName} payment` : ""}. A receipt has been emailed to you.
+        {paymentPending
+          ? `Thank you. Your${productName ? ` ${productName}` : ""} payment has been submitted and your bank is still processing it. It is not marked paid yet: we will notify you in the member portal when it clears, or if it does not go through.`
+          : `Thank you${productName ? ` for your ${productName} payment` : ""}. ${isEmailConfigured() ? "A receipt has been emailed to you." : "Your receipt is under Invoices & Receipts in your member account."}`}
       </p>
 
       <div className="mt-8 rounded-xl border border-line bg-surface p-5 text-left sm:p-6">

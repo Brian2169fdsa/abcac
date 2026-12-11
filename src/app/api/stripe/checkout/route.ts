@@ -6,6 +6,8 @@ import { getProductBySlug, getPriceId } from "@/lib/catalog";
 import { createSupabaseAdminClient, createSupabaseServerClient } from "@/lib/supabase/server";
 import { TESTING_PRODUCT_BY_MODE, isTestingMode } from "@/lib/testing-requests";
 import { normalizePaymentIntake, type PaymentIntakeInput } from "@/lib/payment-submissions";
+import { stripeMetadata } from "@/lib/stripe-metadata";
+import { PAYMENT_IN_PROGRESS_BODY, resolveOpenCheckout } from "@/lib/stripe-open-checkout";
 import {
   applicationTypeForProduct,
   feeSlugsForApplication,
@@ -325,6 +327,21 @@ export async function POST(req: Request) {
     lineItems.push({ price: certificationPriceId, quantity: 1 });
   }
 
+  // One open Checkout Session per record: a second tab, the back button or a
+  // retry after "Cancel" goes back to the session that is already open instead
+  // of opening another one that could be paid as well (lib/stripe-open-checkout.ts).
+  if (linkedRecordType && linkedRecordId) {
+    const open = await resolveOpenCheckout(admin, stripe, {
+      memberId,
+      linkedRecordType,
+      linkedRecordId,
+      productSlug: product.slug,
+      metadata: slug === "certification-sync" ? { sync_months: String(checkoutQuantity) } : undefined,
+    });
+    if (open.kind === "in_progress") return NextResponse.json(PAYMENT_IN_PROGRESS_BODY, { status: 409 });
+    if (open.kind === "reuse") return NextResponse.json({ url: open.url });
+  }
+
   const { data: paymentSubmission, error: submissionError } = await admin.from("payment_submissions").insert({
     member_id: memberId,
     form_type: formType,
@@ -348,13 +365,14 @@ export async function POST(req: Request) {
   // decide WHAT a payment settles (invoice ids, request ids, payment_type…) is
   // reserved and set exclusively by the server below — otherwise a member could
   // buy a $25 item and have the webhook mark an unrelated record paid.
-  const forwardedMetadata: Record<string, string> = {};
+  const clientMetadata: Record<string, string> = {};
   if (parsed.metadata && typeof parsed.metadata === "object") {
     for (const [key, value] of Object.entries(parsed.metadata)) {
       if (value == null || RESERVED_METADATA_KEYS.has(key)) continue;
-      forwardedMetadata[key] = String(value);
+      clientMetadata[key] = String(value);
     }
   }
+  const forwardedMetadata: Record<string, string> = {};
   forwardedMetadata.payment_type = "general";
   if (linkedRecordType === "reciprocity_requests") {
     forwardedMetadata.reciprocity_request_id = linkedRecordId!;
@@ -375,7 +393,7 @@ export async function POST(req: Request) {
   }
 
   const productName = testingRequest ? `IC&RC ${testingRequest.exam_code} exam pre-registration` : product.name;
-  const checkoutMetadata: Record<string, string> = {
+  const serverMetadata: Record<string, string> = {
     ...forwardedMetadata,
     payment_submission_id: paymentSubmission.id,
     form_type: formType,
@@ -401,7 +419,11 @@ export async function POST(req: Request) {
           : formType === "application_fee"
             ? "/account/applications"
             : "/account/payments";
-  checkoutMetadata.portal_return_path = portalReturnPath;
+  serverMetadata.portal_return_path = portalReturnPath;
+  // Stripe rejects metadata over its limits (50 keys, 40-character keys,
+  // 500-character values). The server's own keys always fit; what the browser
+  // sent is added only while there is room.
+  const checkoutMetadata = stripeMetadata(serverMetadata, clientMetadata);
   const createSession = (customer: string | null) =>
     stripe.checkout.sessions.create({
       mode: product.mode,

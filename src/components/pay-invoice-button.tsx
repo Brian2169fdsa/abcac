@@ -9,6 +9,7 @@ const CHECKOUT_ERRORS: Record<string, string> = {
   unauthorized: "Your session has expired. Please sign in again.",
   already_paid: "This invoice is already paid. Refresh the page to see its status.",
   invoice_not_payable: "This invoice cannot be paid online. Message ABCAC if you believe it is still due.",
+  payment_in_progress: "A payment for this invoice was just submitted and is still being confirmed. You do not need to pay again — refresh in a minute.",
   payment_profile_incomplete: "Add your email and contact details in your profile, then try again.",
 };
 

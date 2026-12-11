@@ -36,6 +36,7 @@ export function NotificationBell({
   const [open, setOpen] = useState(false);
   const [, startTransition] = useTransition();
   const ref = useRef<HTMLDivElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
   const router = useRouter();
 
   useEffect(() => {
@@ -43,8 +44,18 @@ export function NotificationBell({
     const onClick = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
     };
+    // Escape closes the menu and hands focus back to the bell.
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      setOpen(false);
+      buttonRef.current?.focus();
+    };
     document.addEventListener("mousedown", onClick);
-    return () => document.removeEventListener("mousedown", onClick);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onClick);
+      document.removeEventListener("keydown", onKey);
+    };
   }, [open]);
 
   const markAll = () => startTransition(async () => { await markAllReadAction(); router.refresh(); });
@@ -60,10 +71,11 @@ export function NotificationBell({
     <div className="relative" ref={ref}>
       <button
         type="button"
+        ref={buttonRef}
         onClick={() => setOpen((v) => !v)}
         aria-label={`Notifications${count > 0 ? ` (${count} unread)` : ""}`}
         aria-expanded={open}
-        className="flex items-center gap-1.5 rounded px-2.5 py-1.5 text-[13px] text-white/80 transition-colors hover:bg-white/10 hover:text-white"
+        className="flex min-h-10 min-w-10 items-center justify-center gap-1.5 rounded px-2.5 py-1.5 text-[13px] text-white/80 transition-colors hover:bg-white/10 hover:text-white focus-visible:outline-white"
       >
         <Bell className="h-4 w-4" aria-hidden />
         <span className="hidden sm:inline">Notifications</span>
@@ -71,7 +83,7 @@ export function NotificationBell({
       </button>
 
       {open && (
-        <div className="absolute right-0 z-50 mt-1 w-[22rem] max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-xl border border-line bg-surface text-ink shadow-lg">
+        <div className="fixed inset-x-3 top-12 z-50 mt-1 overflow-hidden rounded-xl border border-line bg-surface text-ink shadow-lg sm:absolute sm:inset-x-auto sm:right-0 sm:top-auto sm:w-[22rem]">
           <div className="flex items-center justify-between border-b border-line px-4 py-2.5">
             <span className="text-sm font-semibold">Notifications</span>
             {count > 0 && (

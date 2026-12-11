@@ -179,7 +179,7 @@ function ArtifactMembers({ members }: { members: AgentMember[] }): ReactNode {
 
   return (
     <div className="rounded-xl border border-line bg-surface">
-      <div className="overflow-x-auto">
+      <div className="overflow-x-auto" tabIndex={0} role="group" aria-label="Table: scroll sideways to see every column">
         <table className="w-full border-collapse text-left text-[13px]">
           <thead>
             <tr className="bg-ink text-white">
@@ -792,7 +792,7 @@ export function AdminAgentWorkspace({ analytics, members, tasks }: WorkspaceData
                 onChange={(e) => setInput(e.target.value)}
                 onKeyDown={onKeyDown}
                 rows={1}
-                placeholder="Ask about members, revenue, tasks, or any admin question…"
+                aria-label="Message to the AI agent" placeholder="Ask about members, revenue, tasks, or any admin question…"
                 className="max-h-32 flex-1 resize-none rounded-xl border border-line bg-bg px-4 py-2.5 text-[14px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
               />
               <button

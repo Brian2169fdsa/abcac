@@ -82,7 +82,7 @@ export default async function AdminLegacyMembers({ searchParams }: { searchParam
             <input
               name="q"
               defaultValue={q}
-              placeholder="Search name, email, or cert number…"
+              aria-label="Search legacy records" placeholder="Search name, email, or cert number…"
               className="h-11 w-full max-w-md rounded-lg border border-line bg-surface px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
             />
           </form>
@@ -91,7 +91,7 @@ export default async function AdminLegacyMembers({ searchParams }: { searchParam
             <p className="mb-3 text-sm text-muted">Showing the first {LIST_LIMIT} records{q ? " that match" : ""}. Search by name, email, or cert number to narrow the list.</p>
           )}
 
-          <div className="overflow-x-auto rounded-xl border border-line bg-surface">
+          <div className="overflow-x-auto rounded-xl border border-line bg-surface" tabIndex={0} role="group" aria-label="Table: scroll sideways to see every column">
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-muted">

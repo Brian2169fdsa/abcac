@@ -112,6 +112,19 @@ async function handleCheckoutCompleted(admin: Admin, event: Stripe.Event): Promi
     ? (applicationFeeProductOk ? meta.application_id || null : null)
     : meta.application_id || meta.sync_application_id || null;
 
+  // One payment per Checkout Session. UNIQUE(stripe_event_id) below stops a
+  // redelivery of the SAME event; this stops a second, differently numbered
+  // event for a session that is already recorded (a completion re-sent from the
+  // Stripe dashboard, or completed + async_payment_succeeded both arriving
+  // "paid") from counting the money twice. A failed lookup falls through: the
+  // insert below is still the record.
+  if (session.id) {
+    try {
+      const { data: existing, error } = await admin.from("payments").select("id").eq("stripe_session_id", session.id).limit(1);
+      if (!error && Array.isArray(existing) && existing.length > 0) return "duplicate";
+    } catch { /* fall through to the insert */ }
+  }
+
   // Record the payment FIRST. The UNIQUE(stripe_event_id) constraint makes this
   // the idempotency point: a redelivered event stops here before any side effect
   // (emails, tasks, record updates) can run twice.
@@ -160,6 +173,35 @@ async function handleCheckoutCompleted(admin: Admin, event: Stripe.Event): Promi
       "/admin/finance",
     );
   });
+
+  // Tell the member in the portal that the money arrived. The receipt email
+  // says the same, but email can be switched off, filtered or delayed; the
+  // portal notice is the one place a member can always check. Sent once: the
+  // payment row above is the idempotency point.
+  await notifyMemberBilling(
+    admin,
+    memberId,
+    "Payment received",
+    `ABCAC received your payment of ${formatMoney(amountCents, session.currency)} for ${meta.product_name || "your ABCAC payment"}. Your receipt is under Invoices & Receipts.`,
+  );
+
+  // The same fee paid twice (two checkout tabs completed, or a card payment
+  // landing after staff recorded a check). The checkout routes refuse a record
+  // that is already paid and reuse an open session, so this should be rare —
+  // but when it happens a person has to refund one of the payments. An exam
+  // registration has its own, more specific alert further down.
+  if (formType !== "testing_preregistration") {
+    const earlier = await earlierPaidSubmission(admin, paymentSubmission, memberId);
+    if (earlier) {
+      await alertStaff(admin, {
+        memberId,
+        title: `Possible duplicate payment: ${meta.product_name || "ABCAC payment"}`,
+        detail: `ABCAC received ${paidLabel}, but the same ${paymentSubmission?.linked_record_type?.replace(/_/g, " ").replace(/s$/, "") ?? "record"} (${paymentSubmission?.linked_record_id}) already had a paid payment${earlier.stripe_session_id ? ` (reference ${earlier.stripe_session_id})` : ""}. Both payments are recorded in Finance. Check with the member and refund the one that is not owed.`,
+        priority: "high",
+        adminPath: "/admin/finance",
+      });
+    }
+  }
 
   // If this checkout was paying an IC&RC reciprocity OUT transfer fee ($150),
   // flip the reciprocity_requests row to paid and record the session id. The
@@ -393,6 +435,33 @@ async function handleCheckoutCompleted(admin: Admin, event: Stripe.Event): Promi
   return "recorded";
 }
 
+/**
+ * Another PAID payment form for the same record as this one (same member, same
+ * linked application / invoice / request), if any. Best effort: a failed lookup
+ * reads as "none" — it only decides whether staff get a duplicate-payment task.
+ */
+async function earlierPaidSubmission(
+  admin: Admin,
+  submission: PaymentSubmission | null,
+  memberId: string | null,
+): Promise<{ id: string; stripe_session_id: string | null } | null> {
+  if (!submission?.linked_record_type || !submission.linked_record_id || !memberId) return null;
+  try {
+    const { data, error } = await admin.from("payment_submissions")
+      .select("id,stripe_session_id")
+      .eq("member_id", memberId)
+      .eq("linked_record_type", submission.linked_record_type)
+      .eq("linked_record_id", submission.linked_record_id)
+      .eq("status", "paid")
+      .neq("id", submission.id)
+      .limit(1);
+    if (error || !Array.isArray(data) || data.length === 0) return null;
+    return data[0] as { id: string; stripe_session_id: string | null };
+  } catch {
+    return null;
+  }
+}
+
 /** What a follow-up update did: changed a row, matched nothing, or failed. */
 type FollowUpResult = "updated" | "no_match" | "error";
 
@@ -448,14 +517,38 @@ async function handleCheckoutClosed(admin: Admin, event: Stripe.Event) {
   const session = event.data.object as Stripe.Checkout.Session;
   const submissionId = session.metadata?.payment_submission_id;
   if (!submissionId) return;
+  let closed = false;
   try {
-    await admin.from("payment_submissions")
+    const { data } = await admin.from("payment_submissions")
       .update({ status: "cancelled", stripe_session_id: session.id })
       .eq("id", submissionId)
-      .in("status", ["draft", "checkout_created"]);
+      .in("status", ["draft", "checkout_created"])
+      .select("id");
+    closed = Array.isArray(data) && data.length > 0;
   } catch (err) {
     console.error("payment submission close skipped:", err);
   }
+
+  // A delayed payment (bank debit) that did not clear: the member left checkout
+  // believing they had paid, so say plainly that they have not. Only when this
+  // delivery is the one that closed the form, so a redelivery does not repeat it.
+  // An expired session needs no notice: the member never completed it.
+  if (event.type === "checkout.session.async_payment_failed" && closed) {
+    const memberId = session.client_reference_id || session.metadata?.member_id || null;
+    const productName = session.metadata?.product_name || "your ABCAC payment";
+    await notifyMemberBilling(
+      admin,
+      memberId,
+      "Payment did not go through",
+      `Your bank did not complete the payment of ${formatMoney(session.amount_total ?? 0, session.currency)} for ${productName}. Nothing was charged and it is still unpaid — please pay again from your member portal.`,
+      safeReturnPath(session.metadata?.portal_return_path),
+    );
+  }
+}
+
+/** Only the portal paths our own checkout routes set; anything else falls back to Invoices & Receipts. */
+function safeReturnPath(value: string | null | undefined): string {
+  return typeof value === "string" && /^\/account\/[a-z-]+$/.test(value) ? value : "/account/invoices";
 }
 
 async function handleInvoicePaid(admin: Admin, event: Stripe.Event): Promise<"recorded" | "duplicate" | "skipped"> {
@@ -510,6 +603,12 @@ async function handleInvoicePaid(admin: Admin, event: Stripe.Event): Promise<"re
   // A concurrent delivery of the same event already recorded this renewal and
   // sent its receipt — do not send the emails a second time.
   if (recorded === "duplicate") return "duplicate";
+  await notifyMemberBilling(
+    admin,
+    memberId,
+    "Renewal payment received",
+    `ABCAC received your renewal payment of ${formatMoney(invoice.amount_paid ?? 0, invoice.currency)} for ${productName}. Your receipt is under Invoices & Receipts.`,
+  );
   await sendPaymentEmails(admin, {
     memberId,
     paymentSubmission,
@@ -592,8 +691,19 @@ async function findPaymentForCharge(
     if (ref.paymentIntentId) {
       // One-time payment: the Checkout Session that created this payment intent.
       const sessions = await stripe.checkout.sessions.list({ payment_intent: ref.paymentIntentId, limit: 1 });
-      const sessionId = sessions.data[0]?.id;
-      if (sessionId) return await findSettledPayment(admin, sessionId);
+      const checkoutSession = sessions.data[0];
+      if (checkoutSession?.id) {
+        const settled = await findSettledPayment(admin, checkoutSession.id);
+        if (settled) return settled;
+        // One of OUR checkouts (it carries the payment form our routes attach)
+        // that has no payment row yet: Stripe does not deliver events in order,
+        // so the refund or dispute overtook checkout.session.completed. Ask for
+        // a redelivery — answering 200 here would lose the refund for good.
+        if (checkoutSession.metadata?.payment_submission_id && checkoutSession.payment_status === "paid") {
+          throw new PaymentRecordError(`payment for checkout session ${checkoutSession.id} is not recorded yet`);
+        }
+        return null;
+      }
 
       // No session and no invoice on the event (newer API versions drop
       // charge.invoice): ask Stripe which invoice the payment intent paid.
@@ -666,7 +776,7 @@ async function alertStaff(
   }
 }
 
-async function notifyMemberBilling(admin: Admin, memberId: string | null, title: string, body: string) {
+async function notifyMemberBilling(admin: Admin, memberId: string | null, title: string, body: string, link = "/account/invoices") {
   if (!memberId) return;
   try {
     const { error } = await admin.from("notifications").insert({
@@ -674,7 +784,7 @@ async function notifyMemberBilling(admin: Admin, memberId: string | null, title:
       category: "billing",
       title,
       body,
-      link: "/account/invoices",
+      link,
     });
     if (error) console.error("billing notification skipped:", error.message);
   } catch (err) {

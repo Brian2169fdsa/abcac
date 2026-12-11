@@ -97,7 +97,7 @@ export function MemberInvoicesPanel({
           No invoices yet. Any charges issued by ABCAC will appear here for the member to pay.
         </div>
       ) : (
-        <div className="overflow-x-auto rounded-xl border border-line bg-surface">
+        <div className="overflow-x-auto rounded-xl border border-line bg-surface" tabIndex={0} role="group" aria-label="Table: scroll sideways to see every column">
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-muted">
@@ -131,7 +131,7 @@ export function MemberInvoicesPanel({
       {payments.length > 0 && (
         <div>
           <div className="mb-2 text-sm font-semibold text-ink">Payments</div>
-          <div className="overflow-x-auto rounded-xl border border-line bg-surface">
+          <div className="overflow-x-auto rounded-xl border border-line bg-surface" tabIndex={0} role="group" aria-label="Table: scroll sideways to see every column">
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-muted">

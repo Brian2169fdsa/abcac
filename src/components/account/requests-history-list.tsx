@@ -49,7 +49,7 @@ export function RequestsHistoryList({
   return (
     <div className="mt-4">
       {title && (
-        <h4 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted">{title}</h4>
+        <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted">{title}</h3>
       )}
       {rows.length === 0 ? (
         <p className="rounded-lg border border-dashed border-line bg-bg px-4 py-3 text-sm text-muted">

@@ -1,6 +1,7 @@
 "use server";
 
 import { createHash, randomBytes, randomUUID } from "crypto";
+import { isOwnUploadPath } from "@/lib/upload-files";
 import { revalidatePath } from "next/cache";
 import { requireUserId } from "@/lib/auth/current-user";
 import { pushTaskToClickUp } from "@/lib/clickup";
@@ -65,6 +66,9 @@ export async function saveDigitalApplication(input: SaveDigitalApplicationInput)
   const submissionMode = input.submissionMode === "paper" ? "paper" : "digital";
   if (input.status === "submitted" && submissionMode === "digital" && !isDigitalPacketComplete(documents, workflow.formKeys)) {
     return { ok: false, error: `Complete and confirm all ${workflow.formKeys.length} required form${workflow.formKeys.length === 1 ? "" : "s"} before submitting this packet.` };
+  }
+  if (input.paperDocumentPath && !isOwnUploadPath(memberId, input.paperDocumentPath)) {
+    return { ok: false, error: "That uploaded file could not be found in your account. Upload your paper packet again." };
   }
   if (input.status === "submitted" && submissionMode === "paper" && !input.paperDocumentPath) {
     return { ok: false, error: "Upload your completed paper packet before submitting it." };

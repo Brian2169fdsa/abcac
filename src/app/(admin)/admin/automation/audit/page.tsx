@@ -142,7 +142,7 @@ export default async function AutomationAuditPage({
         </p>
       )}
 
-      <div className="overflow-x-auto rounded-xl border border-line bg-surface">
+      <div className="overflow-x-auto rounded-xl border border-line bg-surface" tabIndex={0} role="group" aria-label="Table: scroll sideways to see every column">
         <table className="w-full text-sm">
           <thead>
             <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-muted">
@@ -238,7 +238,7 @@ export default async function AutomationAuditPage({
               ← Prev
             </Link>
           ) : (
-            <span className="rounded-lg border border-line px-3 py-1.5 opacity-40">← Prev</span>
+            <span aria-disabled="true" className="rounded-lg border border-line px-3 py-1.5 opacity-40">← Prev</span>
           )}
           <span className="px-2 py-1.5">
             Page {page} / {totalPages}
@@ -251,7 +251,7 @@ export default async function AutomationAuditPage({
               Next →
             </Link>
           ) : (
-            <span className="rounded-lg border border-line px-3 py-1.5 opacity-40">Next →</span>
+            <span aria-disabled="true" className="rounded-lg border border-line px-3 py-1.5 opacity-40">Next →</span>
           )}
         </div>
       </div>

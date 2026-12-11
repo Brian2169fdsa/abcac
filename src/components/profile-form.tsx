@@ -111,7 +111,7 @@ export function ProfileForm({
       )}
 
       <form method="post" onSubmit={saveInfo} className="rounded-xl border border-line bg-surface p-6">
-        <h3 className="mb-4">Personal Information</h3>
+        <h2 className="text-xl font-semibold tracking-[-0.015em] mb-4">Personal Information</h2>
         {namesLocked && (
           <p className="mb-4 rounded-lg border border-line bg-bg px-4 py-3 text-sm text-muted">
             Your legal name is locked because it appears on your ABCAC credential. To change it, submit a{" "}
@@ -136,12 +136,12 @@ export function ProfileForm({
       </form>
 
       <div className="rounded-xl border border-line bg-surface p-6">
-        <h3 className="mb-2">Notification Preferences</h3>
+        <h2 className="text-xl font-semibold tracking-[-0.015em] mb-2">Notification Preferences</h2>
         <p className="text-sm text-muted">Email and reminder preferences are managed in <a href="/account/settings" className="font-semibold text-brand">Account Settings</a>.</p>
       </div>
 
       <form method="post" onSubmit={savePw} className="rounded-xl border border-line bg-surface p-6">
-        <h3 className="mb-4">Change Password</h3>
+        <h2 className="text-xl font-semibold tracking-[-0.015em] mb-4">Change Password</h2>
         <div className="grid gap-4 sm:grid-cols-2">
           <label className="block"><span className="mb-1.5 block text-sm font-semibold">New password</span><input name="pw" type="password" className={field} autoComplete="new-password" /></label>
           <label className="block"><span className="mb-1.5 block text-sm font-semibold">Confirm password</span><input name="pw2" type="password" className={field} autoComplete="new-password" /></label>

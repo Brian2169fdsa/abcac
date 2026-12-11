@@ -27,6 +27,7 @@ export function PortalTopbar({
   isAdmin = false,
   notificationCount = 0,
   notifications = [],
+  menuOpen = false,
   onMenuToggle,
 }: {
   memberName: string;
@@ -34,26 +35,31 @@ export function PortalTopbar({
   isAdmin?: boolean;
   notificationCount?: number;
   notifications?: Notification[];
+  menuOpen?: boolean;
   onMenuToggle: () => void;
 }) {
+  // The global focus outline is maroon, which disappears on the maroon bar: use white there.
+  const bar = "min-h-10 min-w-10 justify-center focus-visible:outline-white";
   return (
     <>
       {/* Maroon top bar */}
       <div className="flex h-12 items-center justify-between gap-2 bg-brand px-3 md:px-6">
         <Link
           href="/"
-          className="flex items-center gap-1.5 rounded px-2.5 py-1.5 text-[13px] text-white/80 transition-colors hover:bg-white/10 hover:text-white"
+          aria-label="Back to Site"
+          className={`flex items-center gap-1.5 rounded px-2.5 py-1.5 text-[13px] text-white/80 transition-colors hover:bg-white/10 hover:text-white ${bar}`}
         >
           <ArrowLeft className="h-4 w-4" aria-hidden />
           <span className="hidden sm:inline">Back to Site</span>
         </Link>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1 sm:gap-2">
         {isAdmin && (
           <>
             <Link
               href="/admin"
-              className="flex items-center gap-1.5 rounded bg-white/15 px-2.5 py-1.5 text-[13px] font-semibold text-white transition-colors hover:bg-white/25"
+              aria-label="Admin Console"
+              className={`flex items-center gap-1.5 rounded bg-white/15 px-2.5 py-1.5 text-[13px] font-semibold text-white transition-colors hover:bg-white/25 ${bar}`}
             >
               <Shield className="h-4 w-4" aria-hidden />
               <span className="hidden sm:inline">Admin Console</span>
@@ -63,7 +69,8 @@ export function PortalTopbar({
         )}
         <Link
           href="/account/messages"
-          className="flex items-center gap-1.5 rounded px-2.5 py-1.5 text-[13px] text-white/80 transition-colors hover:bg-white/10 hover:text-white"
+          aria-label={messageCount > 0 ? `Messages (${messageCount} unread)` : "Messages"}
+          className={`flex items-center gap-1.5 rounded px-2.5 py-1.5 text-[13px] text-white/80 transition-colors hover:bg-white/10 hover:text-white ${bar}`}
         >
           <Mail className="h-4 w-4" aria-hidden />
           <span className="hidden sm:inline">Messages</span>
@@ -76,7 +83,8 @@ export function PortalTopbar({
 
         <Link
           href="/account/settings"
-          className="flex items-center gap-2 rounded px-2.5 py-1.5 text-[13px] font-medium text-white transition-colors hover:bg-white/10"
+          aria-label={`${memberName}, account settings`}
+          className={`flex items-center gap-2 rounded px-2.5 py-1.5 text-[13px] font-medium text-white transition-colors hover:bg-white/10 ${bar}`}
         >
           <span
             className="flex h-7 w-7 items-center justify-center rounded-full bg-accent/20 text-[11px] font-bold text-white"
@@ -89,7 +97,7 @@ export function PortalTopbar({
 
         <div className="h-6 w-px bg-white/15" aria-hidden />
 
-        <SignOutButton className="flex items-center gap-1.5 rounded px-2.5 py-1.5 text-[13px] text-white/80 transition-colors hover:bg-white/10 hover:text-white">
+        <SignOutButton ariaLabel="Sign Out" className={`flex items-center gap-1.5 rounded px-2.5 py-1.5 text-[13px] text-white/80 transition-colors hover:bg-white/10 hover:text-white ${bar}`}>
           <LogOut className="h-4 w-4 sm:hidden" aria-hidden />
           <span className="hidden sm:inline">Sign Out</span>
         </SignOutButton>
@@ -98,17 +106,19 @@ export function PortalTopbar({
 
       {/* Brand bar — mirrors the main site header: maroon wordmark on a
           translucent cream surface with the same backdrop blur. */}
-      <div className="flex items-center gap-3 border-b border-line/80 bg-surface/95 px-3 py-2.5 backdrop-blur-xl md:gap-4 md:px-6">
+      <div className="flex h-14 items-center gap-3 border-b border-line bg-surface px-3 md:h-[72px] md:gap-4 md:px-6">
         <button
           type="button"
           onClick={onMenuToggle}
           aria-label="Open menu"
-          className="inline-flex h-9 w-9 items-center justify-center rounded-md text-brand lg:hidden"
+          aria-expanded={menuOpen}
+          aria-controls="portal-menu"
+          className="inline-flex h-11 w-11 items-center justify-center rounded-md text-brand lg:hidden"
         >
           <Menu className="h-6 w-6" aria-hidden />
         </button>
-        <Link href="/account" aria-label="Member portal home" className="shrink-0">
-          <BrandLogo className="h-9 md:h-12" />
+        <Link href="/account" aria-label="Member portal home" className="flex min-h-10 shrink-0 items-center">
+          <BrandLogo priority className="h-9 md:h-12" />
         </Link>
         <span className="hidden rounded-full border border-brand/20 bg-brand/[0.06] px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.14em] text-brand sm:inline-block">
           Member Portal

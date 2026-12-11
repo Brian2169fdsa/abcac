@@ -24,6 +24,15 @@ export default async function CertificationSyncAccountPage({ searchParams }: { s
     supabase.from("certifications").select("id,cert_type,cert_number,expiration_date,status").eq("member_id", memberId).eq("status", "active").order("expiration_date"),
   ]);
   const fullName = [profile?.first_name, profile?.last_name].filter(Boolean).join(" ");
+  // Has the fee for the open request been paid? (A paid payment form linked to
+  // it: the same rule Application Status uses.) Without this the page kept
+  // offering "Pay securely" after the member had paid.
+  let feePaid = false;
+  if (request?.id) {
+    const { data: paidForms } = await supabase.from("payment_submissions").select("id")
+      .eq("member_id", memberId).eq("linked_record_type", "applications").eq("linked_record_id", request.id).eq("status", "paid").limit(1);
+    feePaid = (paidForms ?? []).length > 0;
+  }
 
   return (
     <>
@@ -35,6 +44,7 @@ export default async function CertificationSyncAccountPage({ searchParams }: { s
             certifications={certifications ?? []}
             preferredMode={searchParams?.mode === "paper" ? "paper" : "digital"}
             profile={{ fullName, phone: profile?.phone ?? "" }}
+            feePaid={feePaid}
           />
         </div>
       </Section>

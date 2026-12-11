@@ -76,7 +76,7 @@ export default async function AccountActivityPage({
         <div className="mb-6 flex flex-wrap gap-2">
           <Link
             href="/account/activity"
-            className={`rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${
+            className={`inline-flex items-center max-md:min-h-10 rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${
               activeType === null
                 ? "border-brand bg-brand/10 text-brand"
                 : "border-line text-muted hover:border-brand/50"
@@ -88,7 +88,7 @@ export default async function AccountActivityPage({
             <Link
               key={t}
               href={`/account/activity?type=${t}`}
-              className={`rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${
+              className={`inline-flex items-center max-md:min-h-10 rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${
                 activeType === t
                   ? "border-brand bg-brand/10 text-brand"
                   : "border-line text-muted hover:border-brand/50"

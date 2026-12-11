@@ -299,7 +299,7 @@ export default async function AdminFinancePage({
               ? `Showing the ${listedPayments.length} most recent of ${matchingPayments.length} payments. Search or filter to narrow the list, or download the Payments CSV for all of them.`
               : `${matchingPayments.length} payment${matchingPayments.length === 1 ? "" : "s"}${filtered ? " match" : ""}.`}
         </p>
-        <div className="overflow-x-auto rounded-xl border border-line bg-surface">
+        <div className="overflow-x-auto rounded-xl border border-line bg-surface" tabIndex={0} role="group" aria-label="Table: scroll sideways to see every column">
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-muted">
@@ -352,7 +352,7 @@ export default async function AdminFinancePage({
       {/* ── Revenue by product ── */}
       <section className="mb-8">
         <SectionHeading>Revenue by product (net of refunds)</SectionHeading>
-        <div className="rounded-xl border border-line bg-surface overflow-x-auto">
+        <div className="rounded-xl border border-line bg-surface overflow-x-auto" tabIndex={0} role="group" aria-label="Table: scroll sideways to see every column">
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-muted">
@@ -385,7 +385,7 @@ export default async function AdminFinancePage({
       {/* ── Revenue by month ── */}
       <section className="mb-8">
         <SectionHeading>Revenue by month (last 12 months, net of refunds, Arizona time)</SectionHeading>
-        <div className="rounded-xl border border-line bg-surface overflow-x-auto">
+        <div className="rounded-xl border border-line bg-surface overflow-x-auto" tabIndex={0} role="group" aria-label="Table: scroll sideways to see every column">
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-muted">

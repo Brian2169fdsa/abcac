@@ -79,5 +79,18 @@ export default defineConfig({
 
     // Public-page crawl specs (owned separately, e2e/public/**). Signed out, no dependencies.
     { name: "public", testMatch: /e2e\/public\/.*\.spec\.ts$/, use: chrome },
+
+    // Payments-ON suite against the local Stripe stand-in (e2e/payments/**). Run it with
+    // scripts/local-stack/e2e-payments.sh, which builds the app with online payment switched on and
+    // starts the stand-in. It creates and removes its own accounts, so it has no dependencies; every
+    // test skips itself unless E2E_PAYMENTS_ENABLED=true. See docs/ship/15-payments-test.md.
+    {
+      name: "payments",
+      testMatch: /e2e\/payments\/.*\.spec\.ts$/,
+      teardown: "payments-cleanup",
+      use: chrome,
+    },
+    // Removes the pay-<label>-<run>@test.local accounts the payments project created.
+    { name: "payments-cleanup", testMatch: /e2e\/payments\/.*\.teardown\.ts$/, use: chrome },
   ],
 });

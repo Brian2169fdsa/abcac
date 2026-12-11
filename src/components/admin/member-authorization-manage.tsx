@@ -158,7 +158,7 @@ function AuthFields({ pending, value }: { pending: boolean; value?: AuthForm }) 
       <input
         name="authorizationType"
         defaultValue={v.authorizationType}
-        placeholder="Authorization type (e.g. Approved Supervisor)"
+        aria-label="Authorization type" placeholder="Authorization type (e.g. Approved Supervisor)"
         className={field}
         disabled={pending}
       />
@@ -166,7 +166,7 @@ function AuthFields({ pending, value }: { pending: boolean; value?: AuthForm }) 
         name="detail"
         rows={2}
         defaultValue={v.detail}
-        placeholder="Detail (optional)"
+        aria-label="Authorization detail (optional)" placeholder="Detail (optional)"
         className={area}
         disabled={pending}
       />
@@ -194,7 +194,7 @@ function AuthFields({ pending, value }: { pending: boolean; value?: AuthForm }) 
         name="adminNotes"
         rows={2}
         defaultValue={v.adminNotes}
-        placeholder="Internal admin notes (optional)"
+        aria-label="Internal admin notes (optional)" placeholder="Internal admin notes (optional)"
         className={area}
         disabled={pending}
       />

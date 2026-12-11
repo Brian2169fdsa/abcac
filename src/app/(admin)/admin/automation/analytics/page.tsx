@@ -93,8 +93,8 @@ export default async function AutomationAnalyticsPage({
               href={`/admin/automation/analytics?days=${d}`}
               className={
                 d === days
-                  ? "rounded-md bg-ink px-3 py-1 text-sm font-semibold text-white"
-                  : "rounded-md px-3 py-1 text-sm font-medium text-muted hover:text-ink"
+                  ? "inline-flex items-center max-md:min-h-10 rounded-md bg-ink px-3 py-1 text-sm font-semibold text-white"
+                  : "inline-flex items-center max-md:min-h-10 rounded-md px-3 py-1 text-sm font-medium text-muted hover:text-ink"
               }
             >
               {d}d
@@ -131,7 +131,7 @@ export default async function AutomationAnalyticsPage({
       {/* Per-workflow table */}
       <section className="mb-8">
         <h2 className="mb-3 text-lg font-bold">By workflow</h2>
-        <div className="overflow-x-auto rounded-xl border border-line bg-surface">
+        <div className="overflow-x-auto rounded-xl border border-line bg-surface" tabIndex={0} role="group" aria-label="Table: scroll sideways to see every column">
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-muted">

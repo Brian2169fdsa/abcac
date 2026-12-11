@@ -220,7 +220,7 @@ export default async function AdminDashboard() {
 
       <div className="mt-8 rounded-xl border border-line bg-surface shadow-sm">
         <div className="border-b border-line px-5 py-3 font-semibold">Credentials expiring within 60 days</div>
-        <div className="overflow-x-auto">
+        <div className="overflow-x-auto" tabIndex={0} role="group" aria-label="Table: scroll sideways to see every column">
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-muted">

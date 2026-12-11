@@ -14,7 +14,6 @@ const PAID_ONLY_HREFS = new Set(["/account/certification-sync", "/account/paymen
 const RESTRICTED_NAV: PortalNavGroup[] = [
   { items: [{ label: "Home", href: "/account" }] },
   { heading: "Getting started", items: [{ label: "Complete Your Profile", href: "/account/onboarding" }] },
-  { divider: true, items: [{ label: "Account Settings", href: "/account/settings" }] },
 ];
 
 /**
@@ -61,8 +60,8 @@ function NavLink({
       className={cn(
         "block border-l-[3px] border-transparent transition-colors",
         variant === "home"
-          ? "px-6 py-2.5 text-[15px] font-semibold text-ink/85"
-          : "py-2.5 pl-7 pr-6 text-sm leading-snug text-muted",
+          ? "px-6 py-3 text-[15px] font-semibold text-ink/85 lg:py-2.5"
+          : "py-3 pl-7 pr-6 text-sm leading-snug text-muted lg:py-2.5",
         "hover:bg-brand/[0.05] hover:text-brand",
         active && "border-brand bg-brand/[0.07] font-semibold text-brand",
       )}

@@ -62,8 +62,9 @@ export function AdminNav({ counts, onNavigate }: { counts: AdminCounts; onNaviga
             key={t.href}
             href={t.href}
             onClick={onNavigate}
+            aria-current={active ? "page" : undefined}
             className={cn(
-              "flex items-center justify-between border-l-[3px] px-5 py-2.5 text-sm transition-colors",
+              "flex items-center justify-between border-l-[3px] px-5 py-3 text-sm transition-colors md:py-2.5",
               active
                 ? "border-brand bg-brand/[0.07] font-semibold text-brand"
                 : "border-transparent text-ink/75 hover:bg-brand/[0.05] hover:text-brand",

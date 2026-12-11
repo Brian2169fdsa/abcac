@@ -152,9 +152,9 @@ function AddOtherCertForm({ memberId }: { memberId: string }) {
     >
       <div className="text-sm font-semibold text-ink">Add certification</div>
       <div className="grid gap-3 sm:grid-cols-2">
-        <input name="credential_title" placeholder="Credential title" className={field} disabled={pending} />
-        <input name="credential_number" placeholder="Credential number (optional)" className={field} disabled={pending} />
-        <input name="issuing_board" placeholder="Issuing board" className={field} disabled={pending} />
+        <input name="credential_title" aria-label="Credential title" placeholder="Credential title" className={field} disabled={pending} />
+        <input name="credential_number" aria-label="Credential number (optional)" placeholder="Credential number (optional)" className={field} disabled={pending} />
+        <input name="issuing_board" aria-label="Issuing board" placeholder="Issuing board" className={field} disabled={pending} />
         <div className="grid grid-cols-2 gap-3">
           <input name="issued_date" type="date" className={field} disabled={pending} aria-label="Issued date" />
           <input name="expiration_date" type="date" className={field} disabled={pending} aria-label="Expiration date" />

@@ -109,7 +109,7 @@ export default async function AdminAuditPage({ searchParams }: { searchParams?: 
         <input
           name="action"
           defaultValue={action}
-          placeholder="Filter by action, e.g. verification, message_sent…"
+          aria-label="Filter by action" placeholder="Filter by action, e.g. verification, message_sent…"
           className="h-11 w-full max-w-md rounded-lg border border-line bg-surface px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
         />
         <button type="submit" className="h-11 rounded-lg bg-brand px-4 text-sm font-semibold text-white hover:bg-brand-600">Filter</button>
@@ -120,7 +120,7 @@ export default async function AdminAuditPage({ searchParams }: { searchParams?: 
           Error loading audit log: {error.message}
         </p>
       )}
-      <div className="overflow-x-auto rounded-xl border border-line bg-surface">
+      <div className="overflow-x-auto rounded-xl border border-line bg-surface" tabIndex={0} role="group" aria-label="Table: scroll sideways to see every column">
         <table className="w-full text-sm">
           <thead>
             <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-muted">

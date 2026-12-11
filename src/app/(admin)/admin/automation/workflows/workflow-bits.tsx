@@ -135,8 +135,8 @@ export function mapRecentRun(row: RawRunRow): RecentRunRow {
 
 const CATEGORY_CHIP_TONE: Record<WorkflowCategory, string> = {
   deterministic: "bg-[#1F5FA8]/10 text-[#1F5FA8]",
-  agent: "bg-[#7A5BD0]/10 text-[#7A5BD0]",
-  human_gate: "bg-[#C8741F]/10 text-[#C8741F]",
+  agent: "bg-[#7A5BD0]/10 text-[#5B3FB5]",
+  human_gate: "bg-[#C8741F]/10 text-[#8F4E10]",
   observational: "bg-muted/15 text-muted",
 };
 
@@ -165,7 +165,7 @@ export function EnabledBadge({ enabled }: { enabled: boolean }) {
 /** Recent-runs table shared by the drilldown (and reusable elsewhere). */
 export function RecentRunsTable({ rows }: { rows: RecentRunRow[] }) {
   return (
-    <div className="overflow-x-auto rounded-xl border border-line bg-surface">
+    <div className="overflow-x-auto rounded-xl border border-line bg-surface" tabIndex={0} role="group" aria-label="Table: scroll sideways to see every column">
       <table className="w-full text-sm">
         <thead>
           <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-muted">

@@ -204,7 +204,7 @@ export default async function CeusPage() {
           <p className="text-muted">No CEU records yet. Use “Log CEU Hours” above to add your first entry.</p>
         ) : (
           <>
-          <div className="hidden overflow-x-auto rounded-xl border border-line bg-surface md:block">
+          <div className="hidden overflow-x-auto rounded-xl border border-line bg-surface md:block" tabIndex={0} role="group" aria-label="Table: scroll sideways to see every column">
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-muted">

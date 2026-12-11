@@ -115,7 +115,7 @@ export default async function AdminDocuments() {
       {/* Open document requests */}
       <h2 className="mb-2 text-xl font-bold">Open Document Requests</h2>
       <p className="mb-4 text-muted">Requests that have not yet been fulfilled by the member, oldest first. Mark one fulfilled once the requested document has arrived (uploaded below, or received another way).</p>
-      <div className="mb-10 overflow-x-auto rounded-xl border border-line bg-surface">
+      <div className="mb-10 overflow-x-auto rounded-xl border border-line bg-surface" tabIndex={0} role="group" aria-label="Table: scroll sideways to see every column">
         <table className="w-full text-sm">
           <thead>
             <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-muted">
@@ -145,7 +145,7 @@ export default async function AdminDocuments() {
       {/* Existing document review table */}
       <h2 className="mb-2 text-xl font-bold">Document Review</h2>
       <p className="mb-4 text-muted">Approve or reject member-uploaded documents. Members are notified on status changes. Pending uploads are listed first (oldest at the top), followed by the {DECIDED_LIMIT} most recently reviewed; a member&apos;s full document history is on their member page.</p>
-      <div className="overflow-x-auto rounded-xl border border-line bg-surface">
+      <div className="overflow-x-auto rounded-xl border border-line bg-surface" tabIndex={0} role="group" aria-label="Table: scroll sideways to see every column">
         <table className="w-full text-sm">
           <thead>
             <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-muted">

@@ -152,8 +152,8 @@ export default async function AdminPaymentDetailPage({ params }: { params: { id:
           <div><span className="font-semibold">Not a card payment.</span> Staff recorded this payment by hand; nothing was charged through Stripe. Record key: {payment.stripe_event_id || "—"}</div>
         ) : (
           <>
-            <div><span className="font-semibold">Stripe session:</span> {payment.stripe_session_id || "—"}</div>
-            <div className="mt-2"><span className="font-semibold">Stripe event:</span> {payment.stripe_event_id || "—"}</div>
+            <div className="break-all"><span className="font-semibold">Stripe session:</span> {payment.stripe_session_id || "—"}</div>
+            <div className="mt-2 break-all"><span className="font-semibold">Stripe event:</span> {payment.stripe_event_id || "—"}</div>
           </>
         )}
       </section>

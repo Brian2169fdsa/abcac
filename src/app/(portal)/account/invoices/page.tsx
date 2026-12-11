@@ -153,7 +153,7 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: { 
             No invoices yet. Any charges issued by ABCAC will appear here for payment and receipts.
           </div>
         ) : (
-          <div className="overflow-x-auto rounded-xl border border-line bg-surface shadow-sm">
+          <div className="overflow-x-auto rounded-xl border border-line bg-surface shadow-sm" tabIndex={0} role="group" aria-label="Table: scroll sideways to see every column">
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-muted">
@@ -213,7 +213,7 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: { 
         {payments.length > 0 && (
           <>
             <h2 className="mb-3 mt-10 font-display text-lg font-bold text-ink">Payments</h2>
-            <div className="overflow-x-auto rounded-xl border border-line bg-surface shadow-sm">
+            <div className="overflow-x-auto rounded-xl border border-line bg-surface shadow-sm" tabIndex={0} role="group" aria-label="Table: scroll sideways to see every column">
               <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-muted">

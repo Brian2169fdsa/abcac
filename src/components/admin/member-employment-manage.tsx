@@ -95,7 +95,7 @@ function EmploymentEditRow({ memberId, row }: { memberId: string; row: any }) {
           <input name="end_date" type="date" defaultValue={row.end_date ?? ""} className={field} disabled={pending} />
         </label>
       </div>
-      <label className="flex items-center gap-2 text-sm text-ink">
+      <label className="flex items-center gap-2 py-1.5 text-sm text-ink">
         <input name="is_current" type="checkbox" defaultChecked={!!row.is_current} disabled={pending} className="h-4 w-4 rounded border-line text-brand focus-visible:ring-brand" />
         Current employer
       </label>
@@ -148,12 +148,12 @@ function AddEmploymentForm({ memberId }: { memberId: string }) {
     >
       <div className="text-sm font-semibold text-ink">Add employment record</div>
       <div className="grid gap-3 sm:grid-cols-2">
-        <input name="employer_name" placeholder="Employer" className={field} disabled={pending} />
-        <input name="position_title" placeholder="Position title" className={field} disabled={pending} />
+        <input name="employer_name" aria-label="Employer" placeholder="Employer" className={field} disabled={pending} />
+        <input name="position_title" aria-label="Position title" placeholder="Position title" className={field} disabled={pending} />
         <input name="start_date" type="date" className={field} disabled={pending} aria-label="Start date" />
         <input name="end_date" type="date" className={field} disabled={pending} aria-label="End date" />
       </div>
-      <label className="flex items-center gap-2 text-sm text-ink">
+      <label className="flex items-center gap-2 py-1.5 text-sm text-ink">
         <input name="is_current" type="checkbox" disabled={pending} className="h-4 w-4 rounded border-line text-brand focus-visible:ring-brand" />
         Current employer
       </label>

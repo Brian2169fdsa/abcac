@@ -78,7 +78,7 @@ export function MessagesPanel() {
   return (
     <div className="space-y-6">
       <form onSubmit={onSend} className="space-y-4 rounded-xl border border-line bg-surface p-6">
-        <h3 className="font-semibold">Send a message to ABCAC</h3>
+        <h2 className="text-xl font-semibold tracking-[-0.015em]">Send a message to ABCAC</h2>
         <label className="block"><span className="mb-1.5 block text-sm font-semibold">Subject *</span><input name="subject" className={field} required /></label>
         <label className="block"><span className="mb-1.5 block text-sm font-semibold">Message</span>
           <textarea name="body" rows={4} className="w-full rounded-lg border border-line bg-bg p-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand" />
