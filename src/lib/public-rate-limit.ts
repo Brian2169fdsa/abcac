@@ -1,12 +1,19 @@
-// Lightweight in-memory abuse protection for the PUBLIC, unauthenticated POST
-// endpoints (/api/contact, /api/verification). This is the v1: a per-IP
-// fixed-window limiter held in module-local memory.
+// Abuse protection for the PUBLIC, unauthenticated endpoints (/api/contact,
+// /api/verification, the /verify and /directory lookups): a per-IP
+// fixed-window limiter in two layers.
 //
-// NOTE: in-memory state is per serverless instance and resets on cold start, so
-// it does NOT provide durable, cross-instance limiting. For production-grade
-// guarantees across Vercel's many instances, back this with Vercel KV / Upstash
-// Redis (atomic INCR + EXPIRE per IP). The interface here is intentionally small
-// so it can be swapped for a KV-backed implementation later.
+//  1. In memory (this file). Per serverless instance, resets on cold start.
+//     It is the first, free gate: an obvious flood against one instance is
+//     refused here and never reaches the database.
+//  2. Durable (src/lib/durable-rate-limit.ts, migration 067). One atomic
+//     counter per IP hash and window in Postgres, shared by every instance.
+//
+// The durable layer fails open: without the service-role key, before migration
+// 067 is applied, on an error or when the database takes longer than ~300 ms,
+// the in-memory answer alone decides. A request is never refused because the
+// database is unavailable.
+
+import { durableRateLimit } from "@/lib/durable-rate-limit";
 
 export interface RateLimitRule {
   /** Max requests permitted within the window. */
@@ -61,11 +68,11 @@ export function getClientIp(req: Request): string {
 }
 
 /**
- * Check (and consume) one unit against the given rules for an IP within a named
- * bucket. Returns `ok: false` with a `retryAfter` (seconds) when any rule is
- * exceeded.
+ * In-memory layer only: check (and consume) one unit against the given rules
+ * for an IP within a named bucket. Returns `ok: false` with a `retryAfter`
+ * (seconds) when any rule is exceeded. Synchronous; per instance.
  */
-export function checkRateLimit(
+export function checkRateLimitInMemory(
   bucket: string,
   ip: string,
   rules: RateLimitRule[] = DEFAULT_RULES,
@@ -93,7 +100,31 @@ export function checkRateLimit(
   return { ok: true, retryAfter: 0 };
 }
 
-/** Test-only: clear all limiter state. */
+/**
+ * Check (and consume) one unit against the given rules for an IP within a named
+ * bucket. Returns `ok: false` with a `retryAfter` (seconds) when any rule is
+ * exceeded. ALWAYS `await` it: an un-awaited call is a Promise, and
+ * `!promise.ok` is always true.
+ *
+ * The in-memory layer runs first; only a request it allows is counted in the
+ * database. When the database gives no answer the in-memory result stands.
+ * (The database counts a request in every window even when one of them then
+ * refuses it; the in-memory layer in front keeps that to a handful per
+ * instance.)
+ */
+export async function checkRateLimit(
+  bucket: string,
+  ip: string,
+  rules: RateLimitRule[] = DEFAULT_RULES,
+): Promise<RateLimitResult> {
+  const local = checkRateLimitInMemory(bucket, ip, rules);
+  if (!local.ok) return local;
+  const durable = await durableRateLimit(bucket, ip, rules);
+  if (durable && !durable.ok) return { ok: false, retryAfter: durable.retryAfter };
+  return local;
+}
+
+/** Test-only: clear all in-memory limiter state. */
 export function __resetRateLimitStore() {
   store.clear();
   lastSweep = 0;

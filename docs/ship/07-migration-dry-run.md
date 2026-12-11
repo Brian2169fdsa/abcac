@@ -6,6 +6,80 @@ inside the build container (Supabase projects run PostgreSQL 15 or 17; 16 was
 the packaged version available. Nothing in 001–063 uses a feature that differs
 between 15, 16 and 17).
 
+> **Note, 2026-12-11 (third run the same day): 068 and the renamed bundle.** The
+> bundle is now `docs/ship/apply-046-068.sql` (the 067 note below describes the
+> bundle as it stood one step earlier). Migration `068_document_packet_lock.sql`
+> is appended after 067 with V10l and summary row 31, so the summary now expects
+> **31 OK and 7 info rows (32 to 38)**; `13-pre-merge-database-check.sql` names
+> the new script and gained one row (65 checks). What 068 closes: with their own
+> sign-in and a direct API call, a member could change (`document_type`,
+> `file_name`, `file_path`) or delete the `documents` row that is the paper
+> packet of an application they had already submitted. The portal's pages refused
+> it; the database did not. `guard_document_write` / `guard_document_delete` now
+> refuse it for any application of the same member that is no longer a draft and
+> whose `member_notes` contains the row's file path (the same test the portal
+> makes), refuse deleting a draft's packet, and keep every column except
+> `document_type` at its stored value on a member's update. Staff, the server
+> and the clean-up after a deleted account (066) are unchanged.
+>
+> Re-run on a fresh throw-away PostgreSQL 16.15 cluster with Supabase-like roles:
+>
+> | Database | Bundle | SUMMARY | Pre-merge check before → after | Behaviour (after the bundle) |
+> |---|---|---|---|---|
+> | repo-shaped 001 → 045 (member policy `members_own_docs`) | exit 0 twice with `psql -f`, exit 0 as one query message; schema dump identical after each | 31 OK, 7 info, 0 PROBLEM (all three runs) | NOT READY: run apply-046-068.sql → READY TO MERGE (65 of 65) | 108 / 11 / 14 / 42 earlier checks pass; 068: 66 of 66 |
+> | original schema + 001 → 045 (member policy `member_all_own_docs`) | same | 31 / 7 / 0 (all three runs) | same | 108 / 11 / 14 / 42; 068: 66 of 66 |
+> | repo-shaped, 046 → 068 applied one file at a time, 068 a second time, then the bundle | 23 files pass; schema dump identical before and after the bundle, and identical to the bundle-only database | 31 / 7 / 0 | with the 067-level guards put back: NOT READY: run apply-046-068.sql (the one 068 row missing) | control: the 068 checks run against the 067-level guards fail 45 of 66 (the hole) |
+>
+> The 66 checks for 068, as the member with their own sign-in unless said: every
+> column of a submitted packet row refuses an update and the row refuses a
+> delete (also for an application under review, a decided one, a Certification
+> Sync request, and a file named by both a draft and a non-draft application);
+> a draft's packet can be relabelled but not deleted or repointed; on a
+> standalone pending document only the label changes, and it can still be
+> deleted; a file name containing `%` or `_`, a path named only in another
+> member's application, a blank path and an application with no notes lock
+> nothing; the workspace sequence (upload, save draft, replace, delete the
+> superseded file, submit) works and locks at submit; another member reaches
+> nothing; staff and the service role change and delete a submitted packet row;
+> deleting the auth user or the profile of a member with locked, draft and
+> reviewed packet rows still removes everything.
+>
+> **Note, 2026-12-11 (later the same day): 067 and the renamed bundle.** The bundle
+> is now `docs/ship/apply-046-067.sql`; wherever this document says
+> `apply-046-066.sql`, "28 OK" or "row 35", that was the bundle as it stood for that
+> run. What changed: migration `067_rate_limit_hits.sql` (durable rate-limit
+> counters: one new server-only table, two functions) is appended after 066 with
+> V10k; the summary gained row 29 (the 064 unique index: `present`, or PROBLEM with
+> the number of duplicate pairs when 064 skipped it) and row 30 (067), so it now
+> expects **30 OK and 7 info rows (31 to 37)**. `13-pre-merge-database-check.sql`
+> names the new script and checks the 067 table and functions (64 checks).
+>
+> Re-run on a fresh throw-away PostgreSQL 16.15 cluster with Supabase-like roles
+> (`postgres` not a superuser), nothing else touched:
+>
+> | Database | Bundle | SUMMARY | Pre-merge check before → after |
+> |---|---|---|---|
+> | repo-shaped 001 → 045 | exit 0 twice with `psql -f`, exit 0 as one query message; schema dump identical after each | 30 OK, 7 info, 0 PROBLEM (all three runs) | NOT READY: run apply-046-067.sql → READY TO MERGE |
+> | original schema + 001 → 045 | same | 30 / 7 / 0 (all three runs) | NOT READY: run … → READY TO MERGE |
+> | repo-shaped 001 → 045 with 3 duplicate (workflow, record) pairs seeded in `automation_runs` (plus entity-less and `invoice_generation` repeats, which must not count) | exit 0 all three runs; 064 NOTICE, index skipped | 29 OK, 7 info, **1 PROBLEM**: row 29 `not created: 3 duplicate (workflow, record) pair(s)`; after deleting the duplicates and running again: 30 / 7 / 0 | → READY TO MERGE (the index stays advisory there) |
+> | repo-shaped, 046 → 067 applied one file at a time, 067 a second time, then the bundle | 22 files pass; schema dump identical before and after the repeat and the bundle, and identical to the bundle-only database | 30 / 7 / 0 | at 066: NOT READY: run apply-046-067.sql (2 rate-limit rows missing) |
+>
+> Behaviour of 067 (42 checks, all pass): `anon` and `authenticated` get
+> "permission denied" for every read and write of `rate_limit_hits` and for both
+> functions; as `service_role` the count goes 1, 2, 3 and starts at 1 for another
+> key, bucket or window length; invalid arguments are refused and store nothing;
+> the first hit of a new window deletes that bucket and key's older windows and
+> nobody else's; `rate_limit_purge()` deletes only rows older than two days.
+> Concurrency: with one session holding its transaction open after its hit, a
+> second session waited and got 2, not 1; eight sessions making 250 hits each on
+> one new key got the 2,000 distinct values 1 to 2000. The earlier suites still
+> pass on both shapes (108 / 11 / 14).
+>
+> One practical change: the bundle is now 136 KB, over the 128 KB a single
+> command-line argument may hold, so `psql -c "$(cat …)"` no longer works for the
+> one-message run; it was sent as one simple-query message by a small script
+> instead. Pasting into the SQL Editor is not affected by that limit.
+
 ## Result in one paragraph
 
 All 61 migration files (001–018, 021–063; there is no 019/020) apply in order
@@ -21,7 +95,10 @@ in the reciprocity guard that shows everywhere. Migration 065 (a fourth
 reciprocity-guard fix, found in code review) was added afterwards and run
 separately: see "Follow-up run: 065" below. Migration 066 (delete guards and
 account deletion, found by click-testing on the local Supabase stack) was
-added after that: see "Follow-up run: 066" at the end of that section.
+added after that: see "Follow-up run: 066" at the end of that section. A third
+round the same day ran the 066 bundle on the original-schema shape, on harsher
+shapes, on existing odd data and as a non-superuser `postgres`, and found one
+more defect in the bundle itself (fixed): see "Runs of 2026-12-11, round 3".
 
 ## Database shape: why two starting points were tested
 
@@ -353,6 +430,7 @@ order, and that 066 differs from the 053 bodies only by the added rule.
 Not repeated for 066: the from-scratch PostgreSQL 16 runs (A–H) and the
 pre-repo-shaped database. 066 only replaces two function bodies; it adds no
 column, constraint, policy or preflight requirement.
+(Both were done later the same day: "Runs of 2026-12-11, round 3" below.)
 
 ### Behaviour tests (108, all pass on both shapes)
 
@@ -480,6 +558,239 @@ reverted); O2–O5 test the statement the runbook gives instead
 commit. It was preferred over `ALTER TABLE … DISABLE TRIGGER` (what 026 / 033
 do) because it takes no table lock, cannot leave the guard switched off if a
 statement fails half-way, and the setting ends with the transaction.
+
+## Runs of 2026-12-11, round 3: original-schema shape, harsher shapes, SQL Editor privileges
+
+Purpose: the bundle had last been run on a database shaped like the original
+schema before 065 and 066 existed. This round re-ran it there, then tried the
+ways the live database could plausibly differ from what was tested. Nothing
+remote was contacted and the Docker test stack was not used: two throw-away
+PostgreSQL 16.15 clusters, Unix socket only, removed afterwards.
+
+| Cluster | `postgres` is | Skeleton |
+|---|---|---|
+| a | the superuser (as in steps A–H) | the skeleton printed at the end of this document |
+| b | **not** a superuser: `CREATEROLE CREATEDB REPLICATION BYPASSRLS`, member of `anon` / `authenticated` / `service_role`, `pg_monitor`, `pg_read_all_data`, `pg_signal_backend` | same objects, Supabase ownership: bootstrap superuser `supabase_admin`; `auth.users` and `auth.uid()/role()/jwt()` owned by `supabase_auth_admin`; `storage.buckets` / `storage.objects` owned by `supabase_storage_admin`; `auth`, `storage`, `cron`, `net`, `vault` schemas owned by `supabase_admin` with the grants Supabase gives `postgres` (ALL on the auth and storage tables, USAGE but not CREATE on those schemas, ALL on `cron.job`); `pg_cron` / `pg_net` stubs pre-created; database and `public` owned by `postgres`; default privileges set `FOR ROLE postgres` |
+
+In cluster b the whole history (original schema, 001 → 045, the bundle, the
+behaviour tests) was run as that non-superuser `postgres`.
+
+### The original-schema database, built as asked
+
+The three SQL blocks of the original portal's build document (schema, RLS
+policies named `member_*`, storage buckets and policies) were extracted and
+applied verbatim; they differ from that repo's `supabase/migrations/20260312…`
+files only in seven comment lines. Then this repo's 001 → 045 were applied one
+file at a time, each stopping at its first error, as pasting each file into the
+SQL Editor would.
+
+- `001_initial_schema.sql` fails at its first table: `ERROR: relation
+  "profiles" already exists`. Nothing of 001 is applied.
+- 002 → 045: 42 of 42 files apply with no error (as superuser and as the
+  non-superuser `postgres`).
+
+This is the same database as step E. A variant (1b) applied 001 with errors
+ignored, statement by statement (16 statements fail, the rest run), so that
+both the `member_*` and the `members_*` policy sets exist.
+
+### Defect found: the bundle could commit and then show an error
+
+PREFLIGHT checked what 046–066 need, but the VERIFY block after `COMMIT` also
+reads `public.legacy_members` (042, 043) and `public.cert_schedules` (016). On
+a database with migrations through 038, 041 or 042 PREFLIGHT passed, every
+change was committed, and then:
+
+```
+ERROR:  relation "public.legacy_members" does not exist        (through 038 / 041)
+ERROR:  column "status" does not exist                          (through 042)
+```
+
+The owner would see an error instead of the summary table, and the script's
+own instructions say an error means nothing was applied. Measured: exit 3, and
+the schema dump had changed. Fix, in the bundle only (no migration changed):
+PREFLIGHT now also requires `legacy_members.claimed_by`, `.invited_at`,
+`.status` and `cert_schedules.id`, so these databases stop before anything is
+changed, with the missing table named. PREFLIGHT also now prints one line per
+missing table instead of one per listed column. The summary still has 28 OK
+and 7 info rows.
+
+### Shapes and results (bundle as it now stands)
+
+Each shape on a fresh database. "×3" = `psql -f` twice, then once more as one
+query message (`psql -c "$(cat …)"`, how the SQL Editor sends it); "dump same" =
+`pg_dump -s` identical after runs 1, 2 and 3. Behaviour = the 108 tests above,
+the 11 tests of 065, and 14 new tests of 066 (table below). Results were the
+same in cluster a and cluster b unless a row says otherwise.
+
+| # | Database shape | Bundle | Summary | Behaviour | `13-pre-merge-database-check.sql` before → after |
+|---|---|---|---|---|---|
+| 1 | original schema + 001 → 045 | exit 0 ×3, dump same | 28 OK, 7 info, 0 PROBLEM | 108 / 11 / 14 pass | NOT READY: run apply-046-066.sql → READY TO MERGE |
+| 1b | original schema + 001 with errors ignored + 002 → 045 | exit 0 ×3, dump same | 28 / 7 / 0 | 108 / 11 / 14 pass | NOT READY: run … → READY TO MERGE |
+| 0 | repo-shaped 001 → 045 (regression) | exit 0 ×3, dump same | 28 / 7 / 0 | 108 / 11 / 14 pass | NOT READY: run … → READY TO MERGE |
+| F | original schema + 001 → 056, then the bundle | exit 0 ×3, dump same | 28 / 7 / 0 | not run | NOT READY: run … → READY TO MERGE |
+| 2a | original schema only, none of 001 → 045 | **PREFLIGHT FAILED**, exit 3; schema dump unchanged | none | n/a | NOT READY: 35 thing(s) are missing that apply-046-066.sql does not add |
+| 2b | original schema + 001 → 036 | **PREFLIGHT FAILED**, exit 3; dump unchanged. Names `application_signer_requests` (037), `testing_requests` (038), `legacy_members` (042) | none | n/a | NOT READY: 9 thing(s) … |
+| 2b′ | … + 001 → 038, → 041, → 042 | **PREFLIGHT FAILED**, exit 3; dump unchanged (before the fix: committed, then the VERIFY error above) | none | n/a | NOT READY: 8 / 4 / 3 thing(s) … |
+| 2b″ | … + 001 → 043 or → 044 (044 / 045 missing) | exit 0 ×3 | 28 / 7 / 0; row 35 = `2: certifications_cert_type_check, profiles_cert_status_check` (or 1) | not run | NOT READY: 2 thing(s) … before **and after** (the bundle does not carry 044 / 045) |
+| 2c | shape 1 + existing odd data (list below) | exit 0 ×3, dump same; no row of the nine data tables compared was changed | 27 OK, 7 info, **1 PROBLEM**: row 10 = 2 (invoice numbers typed in the new style). NOTICE: 064 index not created, 2 duplicate pairs | not run | NOT READY: run … → READY TO MERGE (index row is advisory) |
+| 3a | shape 1, non-superuser `postgres`, member of `supabase_storage_admin` (projects created before 2025) | exit 0 ×3, dump same | 28 / 7 / 0 | 108 / 11 / 14 pass | … → READY TO MERGE |
+| 3b | shape 1, non-superuser `postgres`, **not** a member and no supautils (worst case, see below) | exit 0 ×3, dump same; NOTICE `063: could not drop storage policy member_delete_own_docs (insufficient privilege); remove it under Storage > Policies` | 27 / 7 / **1 PROBLEM**: row 26 = 1 | 107 / 11 / 14 (G2 fails: the member can still delete the file) | … → NOT READY: 1 thing(s) … (the storage policy row) |
+
+The full PREFLIGHT message on shape 2a lists 25 lines (seven missing tables,
+three missing functions, the directory view, and the missing columns of
+`profiles`, `reciprocity_requests` and `verification_requests`); on 2b it is:
+
+```
+ERROR:  PREFLIGHT FAILED - nothing was changed. An earlier migration (before 046) has not been applied. Missing:
+  - table public.application_signer_requests (needed by 052 (table from 037))
+  - table public.testing_requests (needed by 051 (table from 038))
+  - table public.legacy_members (needed by the VERIFY summary and the portal (table from 042))
+```
+
+### Statements that can fail on data rather than schema
+
+Every statement between `BEGIN` and `COMMIT` was read for this, then shape 2c
+was run with: accounts in `account_status` `suspended`, `APPROVED`, `on_hold`
+and empty; payments with status `weird_state` / empty, mode `setup` /
+`offline`, negative and INT-max amounts, no member; invoices numbered
+`INV-001005`, `INV-999999999999999`, a 23-digit number, an empty number, no
+prefix, statuses `void` / `written_off`, zero and negative amounts;
+reciprocity rows with direction `international` / `OUT_OF_AZ` / `sideways`,
+payment_status `waived` / `refunded`, status `in_progress` / `on_hold` / NULL;
+verification requests with status `sent` / `in_review` / `Completed` / NULL;
+CEU records and documents in the original vocabulary (`under_review`,
+`accepted`, NULL); duplicate `automation_runs` (three and two rows on one
+key, plus `invoice_generation` and entity-less duplicates, which the index
+ignores); buckets with other limits.
+
+| Statement | Can existing rows make it fail? | Measured |
+|---|---|---|
+| 049 / 051 / 061 `ADD COLUMN IF NOT EXISTS … REFERENCES` | No: the column is new and empty, so there is nothing to validate | applied |
+| 057 `ADD COLUMN … INTEGER NOT NULL DEFAULT 0` | No: filled from the default, no table rewrite | applied |
+| 056 `ALTER COLUMN member_id DROP NOT NULL` | No | applied |
+| 054 `UPDATE storage.buckets` | No: three rows by id; existing files are not checked | limits set; 0 rows if a bucket is missing (summary row 8 then reads PROBLEM) |
+| 055 sequence + trigger | No. Existing numbers are not touched; a number already in the `INV-00…` style at or above the sequence is reported by summary row 10 | row 10 = 2, PROBLEM, nothing changed |
+| 057 / 059 / 063 `DROP CONSTRAINT IF EXISTS` | No (removing a rule validates nothing) | applied |
+| 058 / 061 / 063 policies, every `CREATE OR REPLACE FUNCTION`, every trigger | No (not evaluated against existing rows) | applied |
+| 062 `CREATE OR REPLACE VIEW` | Not by rows. By shape: if the live view was edited by hand to have other columns: `ERROR: cannot drop columns from view` (measured with an extra column), nothing changed | see errors table |
+| 064 `CREATE UNIQUE INDEX` | **Yes, and it is guarded**: duplicates are counted first and the index is skipped with a NOTICE | skipped, exit 0. The SQL Editor does not show notices and the summary has no row for 064: run the V10h query (or the pre-merge check, row "one automation run per workflow and record") to see whether the index exists |
+| 047 `cron.unschedule` | Only if the job exists but belongs to another database role (real pg_cron refuses to unschedule another role's job). Not measurable with the stub | job removed when owned by `postgres` |
+
+No statement in the bundle validates, rewrites or deletes existing member
+data. After the bundle, two things depend on the data and are worth knowing:
+the public directory lists only accounts whose `account_status` is exactly
+`approved` (in 2c the `APPROVED` and `deactivated` holders are not listed;
+summary rows 29 / 30 give the two counts), and documents / CEU records in any
+status other than `pending` are treated as reviewed (locked for the member).
+
+### What the SQL Editor role may not do (cluster b)
+
+Run as the non-superuser `postgres`, every statement of the original schema,
+of 002 → 045 and of the bundle succeeded, with one exception:
+
+- **`DROP POLICY IF EXISTS "member_delete_own_docs" ON storage.objects` (063).**
+  `storage.objects` belongs to `supabase_storage_admin`. Where `postgres` is a
+  member of that role (3a) it works. Where it is not (3b), plain PostgreSQL
+  answers `must be owner of relation objects`; the bundle already catches that
+  and turns it into the NOTICE above, everything else is applied, and summary
+  row 26 reads PROBLEM. On the hosted platform the supautils extension lets
+  `postgres` manage policies on `storage.objects` without owning it; that
+  cannot be reproduced locally, so which of 3a / 3b the live project behaves
+  like is not known from this run. 002 and 018 created and dropped policies on
+  `storage.objects` there, and 063 applied on the local Supabase stack, so 3a
+  is expected. No change to the bundle was needed.
+
+Checked and fine as non-superuser: `UPDATE storage.buckets` (table grant +
+BYPASSRLS), `cron.unschedule` and reading `cron.job`, `REVOKE` / `GRANT` on the
+directory view, the sequence (app roles receive USAGE through the default
+privileges of `postgres`), every `ALTER TABLE` / trigger / policy on `public`
+tables owned by `postgres`. The bundle touches nothing in `auth` (it only calls
+`auth.uid()` / `auth.role()`), and nothing in `vault` or `net`.
+
+Deleting a user the way Supabase Auth does it (`DELETE FROM auth.users` as
+`supabase_auth_admin`, no JWT) for a member with an approved CEU record and an
+approved document: `DELETE 1`, no profile, CEU or document row left.
+
+The one assumption that would break the bundle: a `public` table, view or
+function it changes being owned by a role other than `postgres` (for example
+created long ago through a tool that ran as `supabase_admin`). Measured by
+handing single objects to `supabase_admin`; each time exit 3 and the schema
+dump unchanged. The pre-merge check has an advisory row that lists any such
+object before the bundle is run.
+
+### Every error the owner could see, and what to do
+
+| Situation | Exact text | Changed? | What to do |
+|---|---|---|---|
+| A migration before 046 is missing | `ERROR: PREFLIGHT FAILED - nothing was changed. An earlier migration (before 046) has not been applied. Missing: …` | nothing | send the whole message on; the missing migrations must be applied first |
+| The database is busy | `ERROR: canceling statement due to lock timeout` (measured: after 15 s, with another session holding `certifications`) | nothing | wait a minute, run the whole file again |
+| A table / function / view the bundle changes is not owned by `postgres` | `ERROR: must be owner of table verification_requests` / `must be owner of function guard_profile_update` / `must be owner of view directory_credentials` | nothing | send on; the object's owner must be changed by Supabase support or the bundle run by that owner |
+| The directory view was edited by hand | `ERROR: cannot drop columns from view` | nothing | send on |
+| Storage policy cannot be dropped | no error; summary row 26 = PROBLEM | everything else applied | delete the policy `member_delete_own_docs` under Storage → Policies |
+| Invoice number already in the new style | no error; summary row 10 = PROBLEM | everything applied | send the row on (a future automatic number would collide) |
+| A bucket does not exist | no error; summary row 8 = PROBLEM | everything else applied | create the bucket, run the file again |
+| Duplicate automation runs | no error, no summary row; a NOTICE the SQL Editor does not show | everything else applied; index not created | not a launch blocker; run V10h or the pre-merge check to see it |
+| 044 / 045 never applied | no error; summary row 35 lists `profiles_cert_status_check` / `certifications_cert_type_check` | everything applied | apply 044 and 045 (two `DROP CONSTRAINT IF EXISTS` and one index); the pre-merge check says NOT READY until then |
+
+### Behaviour tests for 066 (14, all pass on shapes 1, 1b, 0, 3a, 3b)
+
+Run on the same copy as the 108 + 11. On a database with 046 → 065 but not 066,
+K12 and K13 fail with `This CEU record has already been reviewed and can no
+longer be deleted.` and the other twelve pass, so the two tests do detect the
+defect 066 fixes.
+
+| # | Result | Test |
+|---|---|---|
+| K1 | PASS | member DELETE of own approved CEU record is refused with the 053 message; row still there |
+| K2 | PASS | member DELETE of own rejected CEU record is refused |
+| K3 | PASS | member DELETE of own pending CEU record works (1 row) |
+| K4 | PASS | member DELETE of own approved document is refused with the 053 message |
+| K5 | PASS | member DELETE of own rejected / needs_revision documents is refused |
+| K6 | PASS | member DELETE of own pending document works (1 row) |
+| K7 | PASS | member DELETE of own profile removes 0 rows; reviewed rows intact |
+| K8 | PASS | member cannot delete another member's CEU records (0 rows) |
+| K9 | PASS | service role deletes an approved CEU record |
+| K10 | PASS | staff (own JWT) deletes an approved document |
+| K11 | PASS | (observation) a plain SQL Editor `DELETE` of a reviewed CEU record, with no JWT, is refused too |
+| K12 | PASS | `DELETE FROM auth.users` for a member with approved + rejected + pending CEU records and documents, an application, a credential, a verification, name-change and reciprocity request, an invoice, a payment and a message succeeds; no profile or member row left |
+| K13 | PASS | `DELETE FROM public.profiles` for such a member succeeds and removes the CEU / document rows |
+| K14 | PASS | another member's reviewed CEU records and documents are untouched |
+
+K11 matters when cleaning up by hand: to delete one reviewed CEU record or
+document from the SQL Editor, use the Admin Console, or the service-role
+statement pattern the runbook gives for roles.
+
+### `13-pre-merge-database-check.sql`
+
+A single read-only `SELECT` (run here with `default_transaction_read_only =
+on`; it never errors on a missing object, including on an empty database). 62
+checks plus 3 advisory rows, 67 rows in all with the verdict first and last.
+The list was generated from the code, not from the migrations: the 31
+relations named in `supabase.from("…")` under `src/`, the 385 of their columns
+whose names appear in a `src/` file that names the relation (each tagged with
+the migration that adds it, found by applying the migrations one at a time),
+the one `rpc()` the code calls, the three storage buckets, and the triggers,
+functions, staff policies and unique indexes present under the same name on
+both local shapes. Member policies are checked by what they allow, because the
+two shapes name them differently. Results are in the last column of the shapes
+table. The verdict distinguishes what the apply script adds from what it does
+not, so "NOT READY: run apply-046-066.sql" is only shown when running it is
+the whole answer.
+
+Limits: it does not look at data (so not at summary rows 10 and 29–35), and
+the name-based parts were derived from two local shapes; a live object that
+does the same job under a third name would show as MISSING and need a human
+look.
+
+### Not covered by this round
+
+- Whether the live database matches any shape here. That it started from the
+  original schema is still an inference from this repo's migrations.
+- supautils, the real Storage API, real `pg_cron` (job ownership), GoTrue and
+  PostgREST. The local Supabase stack run of 066 above covers the last two on
+  a repo-shaped database only.
+- PostgreSQL 15 / 17 (run on 16.15).
+- Live data volumes and concurrent traffic beyond one lock-timeout test.
 
 ## Stubs — every place real Supabase may differ
 

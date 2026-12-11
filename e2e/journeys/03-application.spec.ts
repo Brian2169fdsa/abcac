@@ -91,6 +91,12 @@ test("applicant starts, uploads a packet, submits, and sees the application list
   if (result.created) {
     await page.goto("/account/documents");
     await expect(page.getByText(runData.applicationPacketFile).first()).toBeVisible();
+    // It is the packet of a submitted (locked) application: it cannot be renamed or deleted here,
+    // even though staff have not reviewed the document itself yet.
+    const packet = page.getByRole("listitem").filter({ hasText: runData.applicationPacketFile }).first();
+    await expect(packet.getByText(/Part of an application packet you submitted/)).toBeVisible();
+    await expect(packet.getByRole("button", { name: "Edit" })).toHaveCount(0);
+    await expect(packet.getByRole("button", { name: "Delete" })).toHaveCount(0);
   }
 });
 

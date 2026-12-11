@@ -8,9 +8,9 @@ import { checkRateLimit, getClientIp } from "@/lib/public-rate-limit";
 export const runtime = "nodejs";
 
 export async function POST(req: Request) {
-  // Per-IP abuse protection (in-memory v1; see public-rate-limit.ts).
+  // Per-IP abuse protection (see public-rate-limit.ts).
   const ip = getClientIp(req);
-  const rl = checkRateLimit("contact", ip);
+  const rl = await checkRateLimit("contact", ip);
   if (!rl.ok) {
     return NextResponse.json(
       { error: "rate_limited", message: "Too many requests. Please wait a moment and try again." },

@@ -2,7 +2,7 @@ import { requireStaff } from "@/lib/auth/current-user";
 import Link from "next/link";
 import { RecordOfflinePayment } from "@/components/admin/record-offline-payment";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { formatCents } from "@/lib/format";
+import { formatMoney } from "@/lib/format";
 import {
   buildRenewalPipeline,
   STAGE_META,
@@ -195,8 +195,8 @@ export default async function AdminRenewalsPage({
           <StatCard label="Invoiced" value={counts.invoiced} />
           <StatCard label="Paid — processing" value={counts.paid_processing} />
           <StatCard label="Renewed" value={counts.renewed} />
-          <StatCard label="Outstanding renewal revenue" value={formatCents(outstandingCents)} />
-          <StatCard label="Collected renewal revenue (net of refunds)" value={formatCents(collectedCents)} />
+          <StatCard label="Outstanding renewal revenue" value={formatMoney(outstandingCents)} />
+          <StatCard label="Collected renewal revenue (net of refunds)" value={formatMoney(collectedCents)} />
         </div>
       </section>
 
@@ -328,12 +328,12 @@ export default async function AdminRenewalsPage({
                     <td className="px-5 py-3">
                       {fee ? (
                         <>
-                          <div className="font-semibold text-success">Paid {formatCents(fee.amountCents)}</div>
+                          <div className="font-semibold text-success">Paid {formatMoney(fee.amountCents)}</div>
                           <div className="text-xs text-muted">{fee.paidOn ? formatBusinessDate(fee.paidOn) : ""} · {fee.label}</div>
                         </>
                       ) : r.invoiceId && r.invoiceStatus === "unpaid" ? (
                         <>
-                          <div className="tabular-nums">Invoice {r.invoiceNumber} · {formatCents(r.invoiceAmountCents ?? 0)}</div>
+                          <div className="tabular-nums">Invoice {r.invoiceNumber} · {formatMoney(r.invoiceAmountCents ?? 0)}</div>
                           <div className="mb-2 text-xs text-muted">{paymentStatusLabel(r.invoiceStatus)}</div>
                           <RecordOfflinePayment compact targetType="invoice" targetId={r.invoiceId} memberId={r.memberId} defaultAmountCents={r.invoiceAmountCents} amountLocked />
                         </>
@@ -363,7 +363,7 @@ export default async function AdminRenewalsPage({
                             currentExpiration={formatBusinessDate(preview.previousExpiration)}
                             newExpiration={formatBusinessDate(preview.newExpiration)}
                             cycleMonths={preview.cycleMonths}
-                            feeSummary={fee ? `${formatCents(fee.amountCents)}${fee.paidOn ? ` paid ${formatBusinessDate(fee.paidOn)}` : ""}` : null}
+                            feeSummary={fee ? `${formatMoney(fee.amountCents)}${fee.paidOn ? ` paid ${formatBusinessDate(fee.paidOn)}` : ""}` : null}
                             ceuShortfall={compliance ? ceuShortfallText(compliance) : null}
                           />
                         </div>

@@ -107,17 +107,17 @@ describe("public lookup rate limit", () => {
     expect(clientIpFromHeaders(h({}))).toBe("unknown");
   });
 
-  it("blocks an IP after the per-minute allowance and leaves other IPs alone", () => {
+  it("blocks an IP after the per-minute allowance and leaves other IPs alone", async () => {
     __resetRateLimitStore();
     const perMinute = VERIFY_LOOKUP_RULES[0].limit;
     const a = h({ "x-forwarded-for": "9.9.9.9" });
-    for (let i = 0; i < perMinute; i++) expect(checkPublicLookup("verify-lookup", a).ok).toBe(true);
-    const blocked = checkPublicLookup("verify-lookup", a);
+    for (let i = 0; i < perMinute; i++) expect((await checkPublicLookup("verify-lookup", a)).ok).toBe(true);
+    const blocked = await checkPublicLookup("verify-lookup", a);
     expect(blocked.ok).toBe(false);
     expect(blocked.retryAfter).toBeGreaterThan(0);
-    expect(checkPublicLookup("verify-lookup", h({ "x-forwarded-for": "8.8.8.8" })).ok).toBe(true);
+    expect((await checkPublicLookup("verify-lookup", h({ "x-forwarded-for": "8.8.8.8" }))).ok).toBe(true);
     // The directory has its own bucket.
-    expect(checkPublicLookup("directory", a).ok).toBe(true);
+    expect((await checkPublicLookup("directory", a)).ok).toBe(true);
     __resetRateLimitStore();
   });
 });

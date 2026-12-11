@@ -4,7 +4,8 @@
 // reminders (90/60/30 days), CEU-deadline alerts, document-request nudges, and
 // task-due reminders — each delivered once (deduped via reminder_log) as both an
 // in-portal message and an email (email no-op until RESEND_API_KEY is set).
-// Deactivated accounts are never sent reminders.
+// Deactivated accounts are never sent reminders. The same run also deletes
+// expired rate-limit counters (public.rate_limit_purge(), migration 067).
 //
 // Auth: Vercel attaches `Authorization: Bearer $CRON_SECRET` to cron requests.
 // We require it, so the endpoint can't be triggered anonymously. Returns 503
@@ -14,6 +15,7 @@ import { createSupabaseAdminClient } from "@/lib/supabase/server";
 import { runRemindersForMembers } from "@/lib/reminders-runner";
 import { collectReminderMemberIds } from "@/lib/automation/reminder-recipients";
 import { runAutomationSweep } from "@/lib/automation/sweep";
+import { purgeRateLimitHits } from "@/lib/durable-rate-limit";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -43,7 +45,10 @@ export async function GET(request: Request): Promise<Response> {
     } catch (err) {
       sweep = { error: err instanceof Error ? err.message : "sweep_failed" };
     }
-    return Response.json({ ok: true, ...summary, sweep });
+    // Daily clean-up of expired rate-limit counters (migration 067). Best-effort:
+    // null when the purge could not run (e.g. 067 not applied yet).
+    const rateLimitRowsPurged = await purgeRateLimitHits(admin);
+    return Response.json({ ok: true, ...summary, sweep, rateLimitRowsPurged });
   } catch (err) {
     return Response.json(
       { ok: false, error: err instanceof Error ? err.message : "reminder_run_failed" },

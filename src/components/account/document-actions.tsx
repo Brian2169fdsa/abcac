@@ -3,9 +3,8 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
-import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
-import { deleteOwnDocument } from "@/app/(portal)/account/documents/actions";
+import { deleteOwnDocument, updateOwnDocumentType } from "@/app/(portal)/account/documents/actions";
 
 // Editing/deleting is only offered for 'pending' documents by the caller —
 // the guard_document_write / guard_document_delete triggers (migration 053)
@@ -22,11 +21,10 @@ export function EditDocumentTypeForm({ id, currentType }: { id: string; currentT
     setError(null);
     setLoading(true);
     try {
-      const supabase = createSupabaseBrowserClient();
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user) { setError("Session expired — sign in again."); return; }
-      const { error: updErr } = await supabase.from("documents").update({ document_type: value.trim() }).eq("id", id).eq("member_id", user.id);
-      if (updErr) throw updErr;
+      // Server action: it refuses a document that is part of a submitted
+      // application packet, which the browser-side write could not know.
+      const result = await updateOwnDocumentType(id, value);
+      if (!result.ok) { setError(result.error); return; }
       setOpen(false);
       router.refresh();
     } catch (err) {

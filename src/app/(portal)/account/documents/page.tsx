@@ -6,6 +6,7 @@ import { OpenRequestsUpload } from "@/components/account/open-requests-upload";
 import { SectionCard, EmptyState } from "@/components/account/section-card";
 import { DocumentRow } from "@/components/account/documents-list-card";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { packetLinkFor, type PacketApplication } from "./packet-lock";
 
 export const metadata = { title: "Documents" };
 export const dynamic = "force-dynamic";
@@ -50,11 +51,17 @@ const CREDENTIAL_CHECKLIST: Record<string, { label: string; match: string }[]> =
 export default async function DocumentsPage() {
   const supabase = createSupabaseServerClient();
   const __authUserId = await requireUserId();
-  const [{ data }, { data: latestApp }, { data: openReqData }] = await Promise.all([
+  const [{ data }, { data: latestApp }, { data: openReqData }, { data: packetApps, error: packetAppsError }] = await Promise.all([
     supabase.from("documents").select("*").eq("member_id", __authUserId).order("uploaded_at", { ascending: false }),
     supabase.from("applications").select("cert_type").eq("member_id", __authUserId).order("submitted_at", { ascending: false }).limit(1).maybeSingle(),
     supabase.from("document_requests").select("id,document_type,note,created_at").eq("member_id", __authUserId).eq("status", "open").order("created_at", { ascending: false }),
+    // Which documents are application packets (packet-lock.ts): those rows get no Edit/Delete.
+    supabase.from("applications").select("id,status,member_notes").eq("member_id", __authUserId),
   ]);
+  const packetApplications = (packetApps as PacketApplication[] | null) ?? [];
+  // If the applications could not be read, offer no controls on any document
+  // rather than guess that none of them is a packet (the server action decides anyway).
+  const packetFor = (d: Doc) => (packetAppsError ? { locked: true } : packetLinkFor(d.file_path, packetApplications));
   const docs = (data as Doc[]) ?? [];
   const openRequests = (openReqData as DocumentRequest[]) ?? [];
   const credential: string | null = (latestApp?.cert_type as string | null) ?? null;
@@ -100,11 +107,11 @@ export default async function DocumentsPage() {
           {docs.length === 0 ? (
             <EmptyState>No documents uploaded yet. Use the upload form below to add your first file.</EmptyState>
           ) : (
-            <div className="space-y-3">
+            <ul className="space-y-3">
               {docs.map((d) => (
-                <DocumentRow key={d.id} doc={d} />
+                <DocumentRow key={d.id} doc={d} packet={packetFor(d)} />
               ))}
-            </div>
+            </ul>
           )}
         </SectionCard>
       </Section>

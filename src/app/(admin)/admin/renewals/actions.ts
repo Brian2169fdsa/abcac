@@ -10,6 +10,7 @@ import type { CertSchedule } from "@/lib/schedules";
 import {
   decideRenewal,
   priorApprovalsFromAudit,
+  renewalApplicationToClose,
   RENEWAL_APPROVED_ACTION,
   type RenewalApplicationRow,
   type RenewalCert,
@@ -100,14 +101,28 @@ export async function approveRenewal(input: ApproveRenewalInput): Promise<Approv
   });
   if (!decision.ok) return decision;
 
+  // The member's open renewal application this approval settles (if exactly
+  // one can be identified — see renewalApplicationToClose).
+  const settles = renewalApplicationToClose({
+    cert,
+    applications: (applicationsRes.data ?? []) as RenewalApplicationRow[],
+    feeApplicationId: decision.fee?.applicationId ?? null,
+  });
+
   // Compare-and-set on the expiration date that was read: two staff clicking at
   // once (or a double click) cannot both extend the credential. An expired
   // credential becomes active again. When the fee was paid on a renewal
   // application, the credential points at that application, which marks it as
   // fulfilled (migration 049) so it stops showing as "needs a certificate".
+  // The same link is made to the open renewal application this approval
+  // settles when the fee came another way (e.g. a separately created invoice):
+  // without it the application, once approved below, would sit on the
+  // Applications list as "approved, credential not yet renewed" for ever. The
+  // application the credential pointed at before is kept in the audit entry.
   const patch: Record<string, unknown> = { expiration_date: decision.newExpiration };
   if (cert.status !== "active") patch.status = "active";
-  if (decision.fee?.applicationId) patch.source_application_id = decision.fee.applicationId;
+  const linkedApplicationId = decision.fee?.applicationId ?? settles.close?.id ?? null;
+  if (linkedApplicationId) patch.source_application_id = linkedApplicationId;
   const { data: changed, error: writeError } = await admin
     .from("certifications")
     .update(patch)
@@ -120,7 +135,44 @@ export async function approveRenewal(input: ApproveRenewalInput): Promise<Approv
     return fail("changed", "This credential changed while you were working (someone may have just renewed it). Reload the page and check its expiration date.");
   }
 
-  let warning: string | undefined;
+  const warnings: string[] = [];
+
+  // Close the member's open renewal application for this credential: the
+  // renewal it asked for is done. Without this it kept reading "Submitted",
+  // "Fee: Not recorded" and the pay-by-check notice on the member's
+  // Application Status page after the credential had been renewed. Guarded on
+  // the status that was read, so a decision a colleague just made is never
+  // overwritten. The member is told by the database (migration 005 email,
+  // trg_notify_application_status in-app notice). The renewal above is already
+  // saved, so a failure here is a warning, not a failed approval.
+  let closedApplicationId: string | null = null;
+  const closedPreviousStatus = settles.close?.status ?? null;
+  if (settles.close) {
+    const write = admin
+      .from("applications")
+      .update({ status: "approved", reviewed_at: new Date().toISOString() })
+      .eq("id", settles.close.id)
+      .eq("member_id", memberId)
+      .eq("app_type", "renewal");
+    const { data: closed, error: closeError } = await (closedPreviousStatus === null
+      ? write.is("status", null)
+      : write.eq("status", closedPreviousStatus)
+    ).select("id");
+    if (closeError || !closed || (closed as unknown[]).length === 0) {
+      if (closeError) console.error("renewal approved but the renewal application could not be closed:", closeError);
+      warnings.push("The renewal was saved, but the member's renewal application could not be marked approved (it may have just been changed). Open it on the Applications page and set its status.");
+    } else {
+      closedApplicationId = settles.close.id;
+    }
+  }
+  if (settles.leftOpen.length > 0) {
+    warnings.push(
+      settles.close || decision.fee?.applicationId
+        ? `The member has ${settles.leftOpen.length === 1 ? "another open renewal application" : `${settles.leftOpen.length} other open renewal applications`} for ${cert.cert_type ?? "this credential"}. ${settles.leftOpen.length === 1 ? "It was" : "They were"} left as ${settles.leftOpen.length === 1 ? "it is" : "they are"} — decide ${settles.leftOpen.length === 1 ? "it" : "them"} on the Applications page.`
+        : `The member has ${settles.leftOpen.length} open renewal applications for ${cert.cert_type ?? "this credential"}, so none was closed automatically. Decide them on the Applications page.`,
+    );
+  }
+
   const { error: auditError } = await admin.from("admin_audit_log").insert({
     admin_id: user.id,
     action: RENEWAL_APPROVED_ACTION,
@@ -138,7 +190,10 @@ export async function approveRenewal(input: ApproveRenewalInput): Promise<Approv
       fee_ref: decision.fee?.ref ?? null,
       fee_amount_cents: decision.fee?.amountCents ?? null,
       fee_paid_on: decision.fee?.paidOn ?? null,
-      renewal_application_id: decision.fee?.applicationId ?? null,
+      renewal_application_id: linkedApplicationId,
+      closed_application_id: closedApplicationId,
+      closed_application_previous_status: closedApplicationId ? closedPreviousStatus : null,
+      open_renewal_applications_left: settles.leftOpen.map((a) => a.id),
       previous_source_application_id: cert.source_application_id ?? null,
       override_unpaid: decision.overrideUnpaid,
       override_reason: decision.overrideReason,
@@ -146,8 +201,31 @@ export async function approveRenewal(input: ApproveRenewalInput): Promise<Approv
   });
   if (auditError) {
     console.error("renewal approved but audit entry failed:", auditError);
-    warning = "The renewal was saved, but its audit entry could not be written. Tell an administrator: without it this renewal is not on record.";
+    warnings.push("The renewal was saved, but its audit entry could not be written. Tell an administrator: without it this renewal is not on record.");
   }
+  // The application's own history (Applications page) gets the same entry a
+  // manual status change writes (applications/actions.ts). Best-effort.
+  if (closedApplicationId) {
+    try {
+      await admin.from("admin_audit_log").insert({
+        admin_id: user.id,
+        action: "application_status",
+        target_table: "applications",
+        target_id: closedApplicationId,
+        details: {
+          member_id: memberId,
+          app_type: "renewal",
+          previous_status: closedPreviousStatus,
+          status: "approved",
+          via: RENEWAL_APPROVED_ACTION,
+          certification_id: certificationId,
+        },
+      });
+    } catch {
+      /* best-effort */
+    }
+  }
+  const warning = warnings.length > 0 ? warnings.join(" ") : undefined;
 
   // The member's in-app notice ("Credential renewed … new expiration date") is
   // raised by the database when the expiration date moves forward
@@ -171,6 +249,8 @@ export async function approveRenewal(input: ApproveRenewalInput): Promise<Approv
   revalidatePath("/admin/renewals");
   revalidatePath(`/admin/members/${memberId}`);
   revalidatePath("/admin/applications");
+  if (closedApplicationId) revalidatePath(`/admin/applications/${closedApplicationId}`);
+  revalidatePath("/account/applications");
   revalidatePath("/account/certifications");
   revalidatePath("/account/renewals");
   return { ok: true, previousExpiration: decision.previousExpiration, newExpiration: decision.newExpiration, ...(warning ? { warning } : {}) };

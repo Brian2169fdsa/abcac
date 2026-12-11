@@ -71,7 +71,11 @@ Each run adds new, uniquely named records and leaves the seeded ones alone, with
 | 6 exam | candidate: one remote ADC testing request (awaiting payment) | none |
 | 7 requests | holder: one name change, one verification, one reciprocity request | none |
 | 8 records | holder: one message to ABCAC | seeded message becomes read |
-| 9 staff | Approves the run's signup account, the application, the CEU; creates and marks paid a $150 "E2E Renewal fee <run>" invoice for the holder; denies the name change; marks the verification verified; records the reciprocity fee and approves it; sends the holder a message | **Approves the holder's renewal: the seeded credential's expiration moves out by one cycle.** If the signup account is not in the queue it approves the seeded **pending** account instead. |
+| 9 staff | Approves, and at the end **deactivates**, the run's signup account; approves the application and the CEU; creates and marks paid a $150 "E2E Renewal fee <run>" invoice for the holder; denies the name change; marks the verification verified; records the reciprocity fee and approves it; records the fee on the run's remote exam request and pre-registers it; accepts the applicant's packet and rejects the holder's recertification packet; sends the holder a message | **Approves the holder's renewal: the seeded credential's expiration moves out by one cycle.** If the signup account is not in the queue it approves the seeded **pending** account instead. |
+
+Seeding removes every `e2e-signup-<run>@test.local` account along with the fixed test accounts
+(staff accounts first have their audit trail cleared, because the audit log keeps a reference to
+the acting staff member that would otherwise block the delete).
 
 **Reseed between runs** (`node scripts/seed-test-data.mjs`) to get a full run every time. The suite
 is written to tolerate a second run without a reseed, with these differences: "staff approve the

@@ -8,7 +8,7 @@ vi.mock("@/lib/supabase/server", () => ({
   createSupabaseAdminClient: () => createSupabaseAdminClient(),
 }));
 
-const checkRateLimit = vi.fn(() => ({ ok: true, retryAfter: 0 }));
+const checkRateLimit = vi.fn(async () => ({ ok: true, retryAfter: 0 }));
 const getClientIp = vi.fn(() => "1.2.3.4");
 vi.mock("@/lib/public-rate-limit", () => ({
   checkRateLimit: (...a: unknown[]) => checkRateLimit(...(a as [])),
@@ -38,7 +38,7 @@ beforeEach(() => {
   fromMock.mockClear();
   createSupabaseAdminClient.mockClear();
   checkRateLimit.mockReset();
-  checkRateLimit.mockReturnValue({ ok: true, retryAfter: 0 });
+  checkRateLimit.mockResolvedValue({ ok: true, retryAfter: 0 });
   getClientIp.mockReturnValue("1.2.3.4");
   delete process.env.RESEND_API_KEY;
 });
@@ -70,7 +70,7 @@ describe("POST /api/contact", () => {
   });
 
   it("returns 429 and does not insert when rate-limited", async () => {
-    checkRateLimit.mockReturnValue({ ok: false, retryAfter: 30 });
+    checkRateLimit.mockResolvedValue({ ok: false, retryAfter: 30 });
     const res = await POST(makeReq(valid));
     expect(res.status).toBe(429);
     expect(res.headers.get("Retry-After")).toBe("30");

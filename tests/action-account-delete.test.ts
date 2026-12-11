@@ -101,7 +101,7 @@ describe("deleteOwnDocument", () => {
     });
     const result = await deleteOwnDocument("d1");
     expect(result).toMatchObject({ ok: false });
-    expect((result as { error: string }).error).toMatch(/paper packet/);
+    expect((result as { error: string }).error).toMatch(/application packet you have submitted/);
     expect(serverRef.current!.callsFor("documents", "delete")).toHaveLength(0);
     expect(removed).toHaveLength(0);
   });

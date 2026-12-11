@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  AUTH_DEACTIVATED_MESSAGE,
   AUTH_GENERIC_MESSAGE,
   AUTH_UNREACHABLE_MESSAGE,
   friendlyAuthError,
@@ -9,6 +10,14 @@ import {
 } from "@/lib/auth/friendly-error";
 
 describe("friendlyAuthError", () => {
+  it.each([
+    ["code", { code: "user_banned", message: "User is banned", status: 400 }],
+    ["message only", { message: "User is banned" }],
+  ])("tells a deactivated member what happened and who to contact (%s)", (_label, error) => {
+    expect(friendlyAuthError(error)).toBe(AUTH_DEACTIVATED_MESSAGE);
+    expect(AUTH_DEACTIVATED_MESSAGE).not.toMatch(/banned/i);
+  });
+
   it.each([
     ["Chrome", new TypeError("Failed to fetch")],
     ["Firefox", new TypeError("NetworkError when attempting to fetch resource.")],

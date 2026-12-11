@@ -55,7 +55,7 @@ vi.mock("@/lib/supabase/server", () => ({
 }));
 
 // Rate-limit + length guards: default to permissive; individual tests override.
-const checkRateLimit = vi.fn(() => ({ ok: true, retryAfter: 0 }));
+const checkRateLimit = vi.fn(async () => ({ ok: true, retryAfter: 0 }));
 const checkConversationLength = vi.fn(() => ({ ok: true as boolean, error: undefined as string | undefined }));
 
 vi.mock("@/lib/assistant/rate-limit", () => ({
@@ -85,7 +85,7 @@ beforeEach(() => {
   authUser = null;
   profileRow = null;
   create.mockResolvedValue(endTurn("hello from assistant"));
-  checkRateLimit.mockReturnValue({ ok: true, retryAfter: 0 });
+  checkRateLimit.mockResolvedValue({ ok: true, retryAfter: 0 });
   checkConversationLength.mockReturnValue({ ok: true, error: undefined });
 });
 
@@ -142,7 +142,7 @@ describe("POST /api/assistant — website (public) surface", () => {
   });
 
   it("429 when the per-IP rate limit is exceeded", async () => {
-    checkRateLimit.mockReturnValue({ ok: false, retryAfter: 30 });
+    checkRateLimit.mockResolvedValue({ ok: false, retryAfter: 30 });
     const res = await POST(req({ surface: "website", messages: [{ role: "user", content: "hi" }] }));
     expect(res.status).toBe(429);
     expect(res.headers.get("Retry-After")).toBe("30");
@@ -168,7 +168,7 @@ describe("POST /api/assistant — authenticated surfaces", () => {
   it("429 rate-limits authed callers per user id", async () => {
     authUser = { id: "user-1" };
     // First call (per the route) is the auth user limit.
-    checkRateLimit.mockReturnValue({ ok: false, retryAfter: 15 });
+    checkRateLimit.mockResolvedValue({ ok: false, retryAfter: 15 });
     const res = await POST(req({ surface: "member", messages: [{ role: "user", content: "hi" }] }));
     expect(res.status).toBe(429);
     expect(checkRateLimit).toHaveBeenCalledWith("user:user-1");

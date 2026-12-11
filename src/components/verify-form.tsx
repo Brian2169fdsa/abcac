@@ -101,7 +101,7 @@ export function VerifyForm() {
         </div>
         <div>
           <label htmlFor="subjectCertNumber" className="mb-1.5 block text-sm font-semibold">
-            Certification number
+            Counselor&rsquo;s certification number
           </label>
           <input id="subjectCertNumber" name="subjectCertNumber" className={field} />
         </div>

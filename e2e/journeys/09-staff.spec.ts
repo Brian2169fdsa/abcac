@@ -76,7 +76,7 @@ test.describe.configure({ mode: "default" });
 
 test("staff sign in and reach the dashboard", async ({ browser }) => {
   // A real sign-in (the other tests reuse the saved session).
-  const context = await browser.newContext({ baseURL: BASE_URL });
+  const context = await browser.newContext({ baseURL: BASE_URL, storageState: { cookies: [], origins: [] } });
   const page = await context.newPage();
   try {
     await login(page, staff);
@@ -375,8 +375,8 @@ test("staff approve the holder's renewal", async ({ page, browser }) => {
   // the pipeline credits it to this credential's current cycle: the row is "Paid — processing",
   // names the invoice, and the approval rests on that fee (no "approve without a fee" override).
   await expect(row).toContainText("Paid — processing");
-  await expect(row).toContainText(new RegExp(`Paid \\$150.* · Invoice \\S+ — ${staffInvoice.description}`));
-  await expect(row.getByText(/^Renewal fee on file: \$150 paid [A-Z][a-z]{2} \d{1,2}, \d{4}\.$/)).toBeVisible();
+  await expect(row).toContainText(new RegExp(`Paid \\$150\\.00.* · Invoice \\S+ — ${staffInvoice.description}`));
+  await expect(row.getByText(/^Renewal fee on file: \$150\.00 paid [A-Z][a-z]{2} \d{1,2}, \d{4}\.$/)).toBeVisible();
   await expect(row.getByRole("checkbox", { name: "Approve without a recorded renewal fee" })).toHaveCount(0);
   // The holder is short of the 40 hours; staff are told, and the decision stays theirs.
   await expect(row.getByText(/^Continuing education is not complete: \d+(\.\d+)? more hours needed \(\d+(\.\d+)? of 40 approved\)\. Approving does not check this for you\.$/)).toBeVisible();
@@ -571,7 +571,8 @@ test("staff accept one uploaded document and reject another; each member sees th
     const item = member.getByRole("listitem").filter({ hasText: runData.renewalPacketFile });
     await expect(item).toHaveCount(1);
     await expect(item.getByText("rejected", { exact: true })).toBeVisible();
-    await expect(item).toContainText(runData.documentRejection);
+    await expect(item).toContainText(`Review notes: ${runData.documentRejection}`);
+    await expect(item.getByRole("button", { name: "Delete" })).toHaveCount(0);
   });
 });
 
@@ -584,7 +585,8 @@ test("staff deactivate an account and that member can no longer sign in", async 
   await expect(row.getByText("approved", { exact: true })).toBeVisible();
 
   // Before: the member can sign in.
-  const context = await browser.newContext({ baseURL: BASE_URL });
+  const signedOut = { cookies: [], origins: [] };
+  const context = await browser.newContext({ baseURL: BASE_URL, storageState: signedOut });
   const memberPage = await context.newPage();
   try {
     await login(memberPage, { role: "pending", firstName: signupAccount.firstName, lastName: signupAccount.lastName, fullName: signupAccount.fullName, email: signupAccount.email, password: signupAccount.password });
@@ -611,7 +613,8 @@ test("staff deactivate an account and that member can no longer sign in", async 
   try {
     await freshPage.goto("/login");
     await submitLogin(freshPage, signupAccount.email, signupAccount.password);
-    await expect(freshPage.locator("p.text-red-600")).toHaveText(/banned|deactivated|disabled/i);
+    await expect(freshPage.getByText("This account has been deactivated. Contact ABCAC at abcac@abcac.org or 480-980-1770 to restore access.", { exact: true })).toBeVisible();
+    await expect(freshPage.getByText(/banned/i)).toHaveCount(0);
     await expect(freshPage).toHaveURL(/\/login$/);
     await freshPage.goto("/account");
     await expect(freshPage).toHaveURL(/\/portal\?next=%2Faccount$/);

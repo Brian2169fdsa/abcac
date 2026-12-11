@@ -1,7 +1,7 @@
 "use client";
 
 import { Suspense, useEffect, useState } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { Loader2 } from "lucide-react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
@@ -14,7 +14,6 @@ import { friendlyAuthError } from "@/lib/auth/friendly-error";
 const field = "h-11 w-full rounded-lg border border-line bg-bg px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";
 
 function LoginInner() {
-  const router = useRouter();
   const params = useSearchParams();
   const next = safeInternalPath(params.get("next"));
   const [loading, setLoading] = useState(false);
@@ -53,8 +52,12 @@ function LoginInner() {
         setLoading(false);
         return;
       }
-      router.push(next);
-      router.refresh();
+      // Full navigation, not router.push + router.refresh: the client router
+      // can replay a signed-out redirect it cached before the session cookie
+      // existed, landing the member back on /portal?next=…. A document load
+      // always reaches the server with the new cookie. `next` is already
+      // constrained to a same-origin path by safeInternalPath (no open redirect).
+      window.location.assign(next);
     } catch (err) {
       setError(friendlyAuthError(err));
       setLoading(false);

@@ -9,6 +9,7 @@ import { paymentOptionsForApplication } from "@/lib/portal-routing";
 import { getWorkflowForApplication } from "@/lib/form-library";
 import { paymentsEnabled } from "@/lib/feature-flags";
 import { OfflinePaymentNotice } from "@/components/account/offline-payment-notice";
+import { feeStatusFor, showsPaymentPrompt } from "./fee-status";
 
 export const metadata = { title: "Application Status" };
 export const dynamic = "force-dynamic";
@@ -102,11 +103,18 @@ export default async function ApplicationsPage() {
   const __authUserId = await requireUserId();
   const uid = __authUserId;
 
-  const [{ data: apps }, { data: paymentSubmissions }, { count: docCount }] = await Promise.all([
+  const [{ data: apps }, { data: paymentSubmissions }, { count: docCount }, { data: linkedCerts }] = await Promise.all([
     supabase.from("applications").select("*").eq("member_id", uid).order("submitted_at", { ascending: false }),
     supabase.from("payment_submissions").select("linked_record_id,status").eq("member_id", uid).eq("linked_record_type", "applications"),
     supabase.from("documents").select("*", { count: "exact", head: true }).eq("member_id", uid),
+    // Credentials that point back at an application: that application is fulfilled (fee-status.ts).
+    supabase.from("certifications").select("source_application_id").eq("member_id", uid).not("source_application_id", "is", null),
   ]);
+  const fulfilledApplicationIds = new Set(
+    ((linkedCerts as { source_application_id: string | null }[] | null) ?? [])
+      .map((c) => c.source_application_id)
+      .filter((id): id is string => Boolean(id)),
+  );
   const applications = (apps as Application[]) ?? [];
   const submissions = (paymentSubmissions as PaymentSubmission[]) ?? [];
 
@@ -123,7 +131,11 @@ export default async function ApplicationsPage() {
           </div>
         ) : (
           <div className="space-y-6">
-            {applications.map((a) => (
+            {applications.map((a) => {
+              const paid = feePaid(a.id, submissions);
+              const fee = feeStatusFor({ application: a, paid, fulfilledApplicationIds });
+              const askForPayment = showsPaymentPrompt(a, paid);
+              return (
               <div key={a.id} className="rounded-xl border border-line bg-surface p-6">
                 <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
                   <div>
@@ -141,14 +153,8 @@ export default async function ApplicationsPage() {
                 <div className="mt-6 grid gap-3 sm:grid-cols-3">
                   <div className="rounded-lg border border-line bg-bg p-3 text-sm">
                     <div className="text-muted">Fee</div>
-                    <div
-                      className={`font-semibold ${
-                        feePaid(a.id, submissions)
-                          ? "text-success"
-                          : "text-amber-600"
-                      }`}
-                    >
-                      {feePaid(a.id, submissions) ? "Paid" : "Not recorded"}
+                    <div className={`font-semibold ${fee.kind === "paid" ? "text-success" : fee.kind === "settled" ? "text-ink" : "text-amber-600"}`}>
+                      {fee.label}
                     </div>
                   </div>
                   <div className="rounded-lg border border-line bg-bg p-3 text-sm">
@@ -168,10 +174,10 @@ export default async function ApplicationsPage() {
                   </div>
                 )}
 
-                {(a.status === null || a.status === "submitted") && !feePaid(a.id, submissions) && !paymentsEnabled && paymentOptionsForApplication(a.app_type ?? "", a.id, a.cert_type).length > 0 && (
+                {askForPayment && !paymentsEnabled && paymentOptionsForApplication(a.app_type ?? "", a.id, a.cert_type).length > 0 && (
                   <div className="mt-4"><OfflinePaymentNotice compact /></div>
                 )}
-                {(a.status === null || a.status === "submitted") && !feePaid(a.id, submissions) && paymentsEnabled && (
+                {askForPayment && paymentsEnabled && (
                   <div className="mt-4 rounded-xl border border-brand/15 bg-brand/[0.04] p-4">
                     <p className="text-sm font-semibold text-ink">Complete the payment linked to this application</p>
                     <p className="mt-1 text-sm text-muted">Choose the correct option below. The payment will be recorded against this exact application.</p>
@@ -184,7 +190,8 @@ export default async function ApplicationsPage() {
                   </div>
                 )}
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </Section>

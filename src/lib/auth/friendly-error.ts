@@ -13,6 +13,20 @@ export const AUTH_UNREACHABLE_MESSAGE =
 
 export const AUTH_GENERIC_MESSAGE = "Something went wrong. Please try again.";
 
+/**
+ * Shown when staff have deactivated the account (the auth service reports it
+ * as code `user_banned`, message "User is banned", which reads as an accusation
+ * and tells the member nothing about what to do next).
+ */
+export const AUTH_DEACTIVATED_MESSAGE =
+  "This account has been deactivated. Contact ABCAC at abcac@abcac.org or 480-980-1770 to restore access.";
+
+export function isDeactivatedAccount(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const { code, message } = error as { code?: unknown; message?: unknown };
+  return code === "user_banned" || (typeof message === "string" && /^user is banned$/i.test(message.trim()));
+}
+
 const NETWORK_PATTERN = /failed to fetch|networkerror|load failed|network request failed|fetch failed/i;
 
 export function isNetworkFailure(error: unknown): boolean {
@@ -33,6 +47,7 @@ export function isNetworkFailure(error: unknown): boolean {
  */
 export function friendlyAuthError(error: unknown): string {
   if (isNetworkFailure(error)) return AUTH_UNREACHABLE_MESSAGE;
+  if (isDeactivatedAccount(error)) return AUTH_DEACTIVATED_MESSAGE;
   if (typeof error === "string" && error.trim()) return error;
   if (error && typeof error === "object") {
     const message = (error as { message?: unknown }).message;

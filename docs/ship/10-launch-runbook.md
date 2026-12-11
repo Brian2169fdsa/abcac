@@ -9,7 +9,8 @@ It follows and stays consistent with:
 
 - `docs/LAUNCH-CHECKLIST-2026-09.md` (the agreed plan: open the portal with online payment off, turn payments on later)
 - `docs/ship/06-verified-state-2026-12.md` (what was actually found in production on 2026-12-11)
-- the apply script `docs/ship/apply-046-066.sql` (the only SQL file in `docs/ship`; it replaces the earlier `apply-046-048`, `-060`, `-061`, `-064` and `-065` scripts, which have been removed)
+- the apply script `docs/ship/apply-046-068.sql` (the only SQL file in `docs/ship` that changes anything; it replaces the earlier `apply-046-048`, `-060`, `-061`, `-064`, `-065`, `-066` and `-067` scripts, which have been removed)
+- the read-only check `docs/ship/13-pre-merge-database-check.sql` (the other SQL file in `docs/ship`; it only reads and says whether the database is ready for the new code)
 
 Related guides: [08-staff-guide.md](08-staff-guide.md) for staff, [09-member-guide.md](09-member-guide.md) for members.
 
@@ -70,18 +71,20 @@ If your Supabase dashboard offers the newer "publishable / secret" keys instead,
 
 **Where to click**
 
-1. In the repository, open `docs/ship/apply-046-066.sql` and copy the **entire** file.
+1. In the repository, open `docs/ship/apply-046-068.sql` and copy the **entire** file.
 2. Supabase → **SQL Editor** → **New query**.
 3. Paste the whole file. Click **Run**. It should finish in a few seconds.
+
+To double-check at any time, before or after, paste `docs/ship/13-pre-merge-database-check.sql` into a new query the same way: it only reads, and its first and last rows say either **READY TO MERGE** or **NOT READY** with the missing pieces listed in between. Do not merge the new code until it says READY TO MERGE.
 
 **How to confirm it worked**
 
 The table shown at the end is the VERIFY summary. Read the **result** column.
 
-- Every row must say **OK** or **info**. There are 28 OK rows (numbered 1 to 28) and 7 info rows (29 to 35).
+- Every row must say **OK** or **info**. There are 31 OK rows (numbered 1 to 31) and 7 info rows (32 to 38).
 - Rows marked **info** are just counts for your records (approved accounts, active credentials, accounts created but not yet emailed, roster rows still needing review, credential schedules). Write them down. You will use two of them in steps 10 and 11.
-- The last row (35, "Rules from the original database nobody has reviewed yet") should show 0. If it shows anything else, nothing is broken: send that row to the developer.
-- If any row says **PROBLEM**, stop and send the developer a screenshot of the table.
+- The last row (38, "Rules from the original database nobody has reviewed yet") should show 0. If it shows anything else, nothing is broken: send that row to the developer.
+- If any row says **PROBLEM**, stop and send the developer a screenshot of the table. One case is not urgent: row 29 ("064: one automation run per workflow and record") says PROBLEM with a number of duplicate pairs when old duplicate automation runs kept one index from being created. Everything else was still applied; send the row on and carry on.
 
 **If it shows an error instead of a table**
 

@@ -10,6 +10,7 @@ import { createSupabaseServerClient } from "@/lib/supabase/server";
 export async function POST(req: Request) {
   try {
     const supabase = createSupabaseServerClient();
+    // Current behaviour: default scope is "global", so this ends every session of the account on all devices; the alternative is signOut({ scope: "local" }) to end only this device's session (owner decision pending).
     await supabase.auth.signOut();
   } catch {
     // ignore — clear and redirect regardless

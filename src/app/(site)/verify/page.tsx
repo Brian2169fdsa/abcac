@@ -51,7 +51,7 @@ export default async function VerifyPage({
 
   // Per-IP limit on the lookups themselves (opening the page costs nothing).
   const searching = wanted === "cert" || wanted === "name";
-  const limited = searching && !checkPublicLookup("verify-lookup", headers()).ok;
+  const limited = searching && !(await checkPublicLookup("verify-lookup", headers())).ok;
   const mode = limited ? "limited" : wanted;
 
   // Run the relevant anon-readable lookup (the directory view is granted to anon).
@@ -93,7 +93,7 @@ export default async function VerifyPage({
             <form method="get" className="space-y-4">
               <div>
                 <label htmlFor="cert" className="mb-1.5 block text-sm font-semibold">
-                  Certification number
+                  Look up a certification number
                 </label>
                 <input
                   id="cert"

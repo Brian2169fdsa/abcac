@@ -54,7 +54,8 @@ export function decideMode(q: Pick<VerifyQuery, "cert" | "name">): VerifyMode {
 // /verify and /directory are unauthenticated GET pages over the public register.
 // They only ever return public fields, but a per-IP limit keeps the register
 // from being scraped or the cert-number lookup from being brute-forced at speed.
-// Same in-memory, per-instance limiter as the public POST endpoints.
+// Same limiter as the public POST endpoints (in-memory gate, then the durable
+// database counter; see public-rate-limit.ts).
 
 /** /verify lookups: 20 a minute, 200 an hour per IP. */
 export const VERIFY_LOOKUP_RULES: RateLimitRule[] = [
@@ -74,11 +75,14 @@ export function clientIpFromHeaders(h: { get(name: string): string | null }): st
   return first || h.get("x-real-ip")?.trim() || "unknown";
 }
 
-/** Consume one public-lookup unit for the caller's IP in the named bucket. */
-export function checkPublicLookup(
+/**
+ * Consume one public-lookup unit for the caller's IP in the named bucket.
+ * Async (the durable counter is in the database): callers must `await` it.
+ */
+export async function checkPublicLookup(
   bucket: "verify-lookup" | "directory",
   h: { get(name: string): string | null },
-): RateLimitResult {
+): Promise<RateLimitResult> {
   return checkRateLimit(bucket, clientIpFromHeaders(h), bucket === "directory" ? DIRECTORY_RULES : VERIFY_LOOKUP_RULES);
 }
 

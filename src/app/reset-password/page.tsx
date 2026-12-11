@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { Loader2 } from "lucide-react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
@@ -12,7 +11,6 @@ import { friendlyAuthError } from "@/lib/auth/friendly-error";
 const field = "h-11 w-full rounded-lg border border-line bg-bg px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";
 
 export default function ResetPasswordPage() {
-  const router = useRouter();
   const [ready, setReady] = useState(false);
   const [hasSession, setHasSession] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -46,7 +44,9 @@ export default function ResetPasswordPage() {
       const { error } = await supabase.auth.updateUser({ password: pw });
       if (error) { setError(friendlyAuthError(error)); setLoading(false); return; }
       setDone(true);
-      setTimeout(() => { router.push("/account"); router.refresh(); }, 1500);
+      // Full navigation so no signed-out redirect cached by the client router
+      // is replayed (same reason as the login page).
+      setTimeout(() => { window.location.assign("/account"); }, 1500);
     } catch (err) {
       setError(friendlyAuthError(err));
       setLoading(false);

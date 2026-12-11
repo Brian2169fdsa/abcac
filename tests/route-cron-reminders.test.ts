@@ -96,6 +96,8 @@ describe("cron reminders route — authorized run", () => {
       remindersSent: 5,
       emailsSent: 2,
       sweep: { ceu_review: { skipped: "disabled" } },
+      // This admin client has no rpc(): the purge reports null and the run still succeeds.
+      rateLimitRowsPurged: null,
     });
     // Runs against the admin client it constructed.
     expect(createSupabaseAdminClient).toHaveBeenCalledTimes(1);
@@ -104,6 +106,33 @@ describe("cron reminders route — authorized run", () => {
     // (no staff sender).
     expect(collectReminderMemberIds).toHaveBeenCalledWith({ __admin: true });
     expect(runRemindersForAll).toHaveBeenCalledWith({ __admin: true }, ["m1", "m2", "m3"], null);
+  });
+
+  it("purges expired rate-limit counters on the same run and reports how many", async () => {
+    process.env.CRON_SECRET = "s3cret";
+    runRemindersForAll.mockResolvedValue({ membersProcessed: 0, remindersSent: 0, emailsSent: 0 });
+    const rpc = vi.fn(async () => ({ data: 7, error: null }));
+    createSupabaseAdminClient.mockReturnValue({ __admin: true, rpc } as never);
+
+    const res = await GET(req({ authorization: "Bearer s3cret" }));
+
+    expect(res.status).toBe(200);
+    expect((await res.json()).rateLimitRowsPurged).toBe(7);
+    expect(rpc).toHaveBeenCalledWith("rate_limit_purge");
+  });
+
+  it("a failing purge never fails the reminder run", async () => {
+    process.env.CRON_SECRET = "s3cret";
+    runRemindersForAll.mockResolvedValue({ membersProcessed: 1, remindersSent: 1, emailsSent: 0 });
+    const rpc = vi.fn(async () => {
+      throw new Error("database is down");
+    });
+    createSupabaseAdminClient.mockReturnValue({ __admin: true, rpc } as never);
+
+    const res = await GET(req({ authorization: "Bearer s3cret" }));
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ ok: true, remindersSent: 1, rateLimitRowsPurged: null });
   });
 
   it("returns 500 when the runner throws, surfacing the message", async () => {

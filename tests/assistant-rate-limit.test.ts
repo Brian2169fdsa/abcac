@@ -1,23 +1,28 @@
 import { describe, it, expect } from "vitest";
 import {
   checkRateLimit,
+  checkRateLimitInMemory,
   checkConversationLength,
   callerIp,
   MAX_MESSAGES,
   MAX_MESSAGE_CHARS,
 } from "@/lib/assistant/rate-limit";
 
+// No SUPABASE_SERVICE_ROLE_KEY in the unit-test environment: the durable layer
+// answers "unavailable" and these exercise the in-memory layer through the
+// async entry point. tests/durable-rate-limit.test.ts covers the database path.
 describe("rate limiter (WP-D)", () => {
-  it("allows the first N requests then 429s within a minute", () => {
+  it("allows the first N requests then 429s within a minute", async () => {
     const key = `test:${Math.random()}`;
     let lastOk = true;
     let blocked = false;
     for (let i = 0; i < 30; i++) {
-      const r = checkRateLimit(key);
+      const r = await checkRateLimit(key);
       if (!r.ok) {
         blocked = true;
+        expect(i).toBe(12); // 12 a minute: the 13th is refused
         expect(r.retryAfter).toBeGreaterThan(0);
-        expect(r.reason).toBeDefined();
+        expect(r.reason).toBe("per_minute");
         break;
       }
       lastOk = r.ok;
@@ -26,13 +31,18 @@ describe("rate limiter (WP-D)", () => {
     expect(blocked).toBe(true);
   });
 
-  it("keys are isolated per caller", () => {
+  it("keys are isolated per caller", async () => {
     const a = `a:${Math.random()}`;
     const b = `b:${Math.random()}`;
     // Exhaust a's minute budget.
-    for (let i = 0; i < 30; i++) checkRateLimit(a);
+    for (let i = 0; i < 30; i++) await checkRateLimit(a);
     // b should still be allowed on its first request.
-    expect(checkRateLimit(b).ok).toBe(true);
+    expect((await checkRateLimit(b)).ok).toBe(true);
+  });
+
+  it("the synchronous in-memory layer is still available on its own", () => {
+    const key = `mem:${Math.random()}`;
+    expect(checkRateLimitInMemory(key)).toEqual({ ok: true, retryAfter: 0 });
   });
 });
 

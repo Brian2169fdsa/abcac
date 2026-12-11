@@ -179,6 +179,46 @@ export function availableRenewalFees(args: {
   return fees.sort((a, b) => (a.paidOn ?? "").localeCompare(b.paidOn ?? ""));
 }
 
+/** An application the member has submitted and staff have not yet decided. */
+export function isOpenApplicationStatus(status: string | null | undefined): boolean {
+  return status == null || status === "submitted" || status === "under_review";
+}
+
+/**
+ * Which of the member's renewal applications an approval of this credential
+ * settles, so it stops reading "Submitted / fee not recorded" to the member
+ * after the credential has been renewed.
+ *
+ *   • The fee was paid ON a renewal application: that application (when it is
+ *     still open). Other open renewal applications for the credential are left
+ *     alone and reported.
+ *   • The fee came another way (a separately created invoice, the catalog
+ *     product, or an override): the member's open renewal application naming
+ *     THIS credential — but only when there is exactly one. Several open
+ *     applications for the same credential are all left alone and reported:
+ *     staff decide which one this renewal answers.
+ * Drafts (never submitted) and decided applications are never touched, nor is
+ * an application that names another credential or none.
+ */
+export function renewalApplicationToClose(args: {
+  cert: RenewalCert;
+  applications: readonly RenewalApplicationRow[];
+  /** RenewalFee.applicationId of the fee this approval rests on, if any. */
+  feeApplicationId?: string | null;
+}): { close: RenewalApplicationRow | null; leftOpen: RenewalApplicationRow[] } {
+  const { cert } = args;
+  const open = args.applications.filter(
+    (a) => a.member_id === cert.member_id && a.app_type === "renewal" && isOpenApplicationStatus(a.status),
+  );
+  const forCredential = open.filter((a) => Boolean(a.cert_type) && same(a.cert_type, cert.cert_type));
+  if (args.feeApplicationId) {
+    const paidOn = open.find((a) => a.id === args.feeApplicationId) ?? null;
+    return { close: paidOn, leftOpen: forCredential.filter((a) => a.id !== args.feeApplicationId) };
+  }
+  if (forCredential.length === 1) return { close: forCredential[0], leftOpen: [] };
+  return { close: null, leftOpen: forCredential };
+}
+
 export type RenewalRefusal =
   | "not_renewable"
   | "no_expiration"

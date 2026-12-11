@@ -200,7 +200,7 @@ export async function POST(req: Request): Promise<Response> {
   // ── PUBLIC (Level 1) surface ────────────────────────────────────────────
   // No session required, NO personal-data tools, never reads any member's data.
   if (requested === "website") {
-    const limit = checkRateLimit(`ip:${callerIp(req)}`);
+    const limit = await checkRateLimit(`ip:${callerIp(req)}`);
     if (!limit.ok) return rateLimited(limit.retryAfter);
 
     try {
@@ -227,7 +227,7 @@ export async function POST(req: Request): Promise<Response> {
   }
 
   // WP-D: rate-limit authed callers per user id.
-  const limit = checkRateLimit(`user:${user.id}`);
+  const limit = await checkRateLimit(`user:${user.id}`);
   if (!limit.ok) return rateLimited(limit.retryAfter);
 
   // Resolve role + the requested surface (member vs admin). The role comes

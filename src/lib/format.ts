@@ -24,6 +24,16 @@ export function formatCents(cents: number): string {
   return `$${(cents / 100).toLocaleString("en-US")}`;
 }
 
+/**
+ * Cents → "$1,234.50": always two decimals, en-US grouping (non-finite → "$0.00").
+ * The one formatter for an amount of money shown to a person, so the same fee
+ * never reads "$150" in one place and "$150.00" in another.
+ */
+export function formatMoney(cents: number | null | undefined): string {
+  const value = typeof cents === "number" && Number.isFinite(cents) ? cents : 0;
+  return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(value / 100);
+}
+
 /** Whole-dollar amount → "$1,234" (en-US grouping, rounded; non-finite → "$0"). */
 export function formatUsd(amount: number): string {
   return `$${Math.round(Number.isFinite(amount) ? amount : 0).toLocaleString("en-US")}`;

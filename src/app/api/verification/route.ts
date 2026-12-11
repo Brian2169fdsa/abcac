@@ -13,9 +13,9 @@ export const runtime = "nodejs";
 // the service-role client (RLS: anon has no INSERT policy — service role only),
 // mark it source='public', and email the requester a best-effort confirmation.
 export async function POST(req: Request) {
-  // Per-IP abuse protection (in-memory v1; see public-rate-limit.ts).
+  // Per-IP abuse protection (see public-rate-limit.ts).
   const ip = getClientIp(req);
-  const rl = checkRateLimit("verification", ip);
+  const rl = await checkRateLimit("verification", ip);
   if (!rl.ok) {
     return NextResponse.json(
       { error: "rate_limited", message: "Too many requests. Please wait a moment and try again." },

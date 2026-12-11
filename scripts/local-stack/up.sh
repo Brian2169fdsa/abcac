@@ -24,7 +24,7 @@ if ! docker info >/dev/null 2>&1; then
 fi
 
 # 2. Supabase services. Left out: studio, image transforms, logs, edge functions, realtime, pooler.
-#    Migrations 001-066 are applied by the CLI the first time the database is created.
+#    Migrations 001-068 are applied by the CLI the first time the database is created.
 echo "Starting Supabase (first run pulls ~2 GB of images) ..."
 supabase start -x studio,imgproxy,logflare,vector,edge-runtime,realtime,postgres-meta,supavisor >"$STATE/start.log" 2>&1 \
   || { tail -30 "$STATE/start.log" >&2; echo "supabase start failed; full log: $STATE/start.log" >&2; exit 1; }

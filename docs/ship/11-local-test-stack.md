@@ -88,7 +88,8 @@ run unless the Supabase address is `localhost` or `127.0.0.1`. Password for all:
 | `staff@test.local` | Staff admin | `portal_role = admin` |
 | `superadmin@test.local` | Superadmin | `portal_role = superadmin` |
 
-Running the seed again deletes and re-creates these seven accounts only. `--clean` removes them.
+Running the seed again deletes and re-creates these seven accounts, and deletes the
+`e2e-signup-<run>@test.local` accounts the browser tests registered. `--clean` removes them.
 
 ## What is and is not the same as production
 
@@ -123,6 +124,7 @@ Different:
 |---|---|
 | `supabase/config.jsonc` | Local stack settings (ports, sign-in rules, email templates). Local only; not linked to any hosted project. |
 | `scripts/local-stack/up.sh`, `down.sh`, `dev.sh`, `mail.sh` | Start, stop, run the app, read caught email |
+| `scripts/local-stack/e2e.sh` | The browser tests in one command: stack up, re-seed, build the app from a copy, run `npm run e2e` (`--fresh --runs 2` for a clean double run). See `e2e/README.md` |
 | `scripts/local-stack/smoke.mjs` | Browser smoke test of the main paths |
 | `scripts/local-stack/templates/*.html` | Auth email bodies copied from `email-templates.md` |
 | `scripts/seed-test-data.mjs` | Test accounts |
@@ -143,7 +145,19 @@ affected; staff trying to remove an account in the dashboard would be. The seed 
 it by deleting those rows first.
 
 Fixed by migration `066_delete_guards_allow_cascade.sql` (in the apply script
-`apply-046-066.sql`). A stack that was started before 066 existed needs it applied once:
+`apply-046-068.sql`). A stack that was started before 066 existed needs it applied once:
 `psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -f supabase/migrations/066_delete_guards_allow_cascade.sql`
 (done on the stack described here on 2026-12-11; `up.sh --reset` picks it up automatically). The
 seed script's workaround is now unnecessary but harmless.
+
+Migration `067_rate_limit_hits.sql` (durable rate limiting, also in the apply script) is picked up
+by `up.sh --reset` in the same way. A stack that was created before 067 existed does not have its
+table and functions; the app still works there, because the limiter falls back to its in-memory
+counters when the database function is missing. To exercise the database counters on such a stack,
+apply it once: `psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -f supabase/migrations/067_rate_limit_hits.sql`.
+
+Migration `068_document_packet_lock.sql` (a member can no longer change or delete, through the API,
+the paper packet of an application they have submitted; also in the apply script) is likewise picked
+up by `up.sh --reset`. On a stack created before 068 existed the Documents page still refuses these
+changes, but a direct API call with the member's own sign-in does not, until it is applied once:
+`psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -f supabase/migrations/068_document_packet_lock.sql`.

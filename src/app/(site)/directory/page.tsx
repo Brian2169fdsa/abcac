@@ -127,7 +127,7 @@ export default async function DirectoryPage({
   const params = parseParams(searchParams);
 
   // Per-IP limit so the register cannot be paged through at machine speed.
-  const limited = !checkPublicLookup("directory", headers()).ok;
+  const limited = !(await checkPublicLookup("directory", headers())).ok;
 
   const sb = createSupabaseServerClient();
   const { rows, total, unavailable } = limited

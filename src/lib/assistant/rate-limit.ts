@@ -1,12 +1,15 @@
 /**
  * WP-D — Rate limiting + spend/length guardrails for /api/assistant.
  *
- * IN-MEMORY v1. This limiter lives in module scope, so it is per-instance only.
- * On Vercel (multiple serverless instances / cold starts) the counters are NOT
- * shared, so this is a best-effort soft limit, not a hard guarantee. For durable
- * multi-instance limiting, back this with Vercel KV / Upstash Redis (swap the
- * `bump()` storage for an atomic INCR + EXPIRE). The shape below is intentionally
- * simple so that swap is localized.
+ * Two layers:
+ *  1. In memory (module scope, per serverless instance; resets on cold start).
+ *     The first, free gate: a flood against one instance is refused here and
+ *     never reaches the database.
+ *  2. Durable (src/lib/durable-rate-limit.ts, migration 067): one atomic
+ *     counter per caller hash and window in Postgres, shared by every
+ *     instance. Fails open: without the service-role key, before 067 is
+ *     applied, on an error or after ~300 ms without an answer, the in-memory
+ *     result alone decides.
  *
  * Applies to ALL surfaces (public/member/admin):
  *  - Per-caller rate limit: N requests / minute (key = IP for public, user id for
@@ -17,13 +20,22 @@
  *    per-request token ceiling is enforced separately by ASSISTANT_MAX_TOKENS.
  */
 
-/** Requests allowed per caller per rolling minute. */
+import { durableRateLimit, type DurableRule } from "@/lib/durable-rate-limit";
+
+/** Requests allowed per caller per minute. */
 const PER_MINUTE_LIMIT = 12;
-/** Soft cap: requests allowed per caller per rolling 24h. */
+/** Soft cap: requests allowed per caller per day. */
 const PER_DAY_LIMIT = 200;
 
 const MINUTE_MS = 60_000;
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** The same two limits for the durable layer, in the order they are reported. */
+const DURABLE_RULES: DurableRule[] = [
+  { limit: PER_MINUTE_LIMIT, windowMs: MINUTE_MS },
+  { limit: PER_DAY_LIMIT, windowMs: DAY_MS },
+];
+const DURABLE_REASONS = ["per_minute", "per_day"] as const;
 
 /** Max number of sanitized history messages the route will accept. */
 export const MAX_MESSAGES = 40;
@@ -71,10 +83,10 @@ export interface RateLimitResult {
 }
 
 /**
- * Record one request for `key` and decide whether it is allowed. Call exactly
- * once per inbound request, BEFORE doing expensive work.
+ * In-memory layer only: record one request for `key` and decide whether it is
+ * allowed. Synchronous; per instance.
  */
-export function checkRateLimit(key: string): RateLimitResult {
+export function checkRateLimitInMemory(key: string): RateLimitResult {
   const now = Date.now();
   sweep(now);
 
@@ -98,6 +110,29 @@ export function checkRateLimit(key: string): RateLimitResult {
     };
   }
   return { ok: true, retryAfter: 0 };
+}
+
+/**
+ * Record one request for `key` (`ip:<address>` for public callers,
+ * `user:<id>` for signed-in ones) and decide whether it is allowed. Call
+ * exactly once per inbound request, BEFORE doing expensive work, and ALWAYS
+ * `await` it.
+ *
+ * The in-memory layer runs first; only a request it allows is counted in the
+ * database. When the database gives no answer the in-memory result stands.
+ */
+export async function checkRateLimit(key: string): Promise<RateLimitResult> {
+  const local = checkRateLimitInMemory(key);
+  if (!local.ok) return local;
+  const durable = await durableRateLimit("assistant", key, DURABLE_RULES);
+  if (durable && !durable.ok) {
+    return {
+      ok: false,
+      retryAfter: durable.retryAfter,
+      reason: DURABLE_REASONS[durable.exceededRule] ?? "per_minute",
+    };
+  }
+  return local;
 }
 
 /** Best-effort client IP from common proxy headers (Vercel sets x-forwarded-for). */

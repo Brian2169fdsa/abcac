@@ -1,6 +1,6 @@
 -- ============================================================================
--- ABCAC — APPLY MIGRATIONS 046 THROUGH 066 TO THE LIVE DATABASE
--- (replaces the earlier apply-046-048 / -060 / -061 / -064 / -065 scripts, which are removed)
+-- ABCAC — APPLY MIGRATIONS 046 THROUGH 068 TO THE LIVE DATABASE
+-- (replaces the earlier apply-046-048 / -060 / -061 / -064 / -065 / -066 / -067 scripts, which are removed)
 --
 -- WHAT THIS DOES, IN PLAIN ENGLISH
 --   Brings the live database up to date with the portal code. It adds safety
@@ -72,18 +72,29 @@
 --        longer fails with "Database error deleting user" when that member
 --        has a reviewed CEU record or reviewed document. A member still
 --        cannot delete a reviewed CEU record or document themselves.
+--   067  The limits on how often one visitor may use the contact form, the
+--        verification form, the public look-ups and the assistant are now
+--        counted in the database, so they hold across all servers. Adds one
+--        new, empty table (rate_limit_hits) that only the server can use; it
+--        stores no IP address or name, and old rows are deleted every day.
+--   068  Once a member has submitted an application, the paper packet they
+--        uploaded for it can no longer be changed or deleted by them (before,
+--        only the portal's own pages refused this; the database now does too),
+--        and the packet of a draft cannot be deleted out from under it. A
+--        member can also no longer point one of their document records at a
+--        different stored file. Staff are not affected.
 --
 -- HOW TO RUN
 --   Supabase → SQL Editor → New query → paste this ENTIRE file → Run. Once.
 --   It should finish in a few seconds (well under a minute).
 --   The result table shown at the end is the VERIFY summary: every row should
 --   say OK (rows marked "info" are just counts for your records; if the last
---   row, 35, is not 0, copy that row and send it on — nothing is broken).
+--   row, 38, is not 0, copy that row and send it on — nothing is broken).
 --
 -- SAFE TO RUN MORE THAN ONCE
 --   Every statement checks before it changes anything ("if not exists",
 --   "drop if exists then create", "create or replace"). It does not matter
---   which of 046–066 were already applied; running it again changes nothing.
+--   which of 046–068 were already applied; running it again changes nothing.
 --
 -- IF ANYTHING ERRORS
 --   STOP. Everything between BEGIN and COMMIT is one all-or-nothing unit, so an
@@ -94,7 +105,7 @@
 --   busy. Nothing was changed. Wait a minute and run the whole file again.
 --
 -- TECHNICAL NOTES (for whoever maintains this)
---   * Body = supabase/migrations/046 … 066 concatenated verbatim, in order.
+--   * Body = supabase/migrations/046 … 068 concatenated verbatim, in order.
 --     Added by this bundle only: BEGIN/COMMIT, SET LOCAL lock_timeout, the
 --     read-only PREFLIGHT block, banners, and the read-only VERIFY block.
 --   * One transaction is correct here: every statement is transaction-safe
@@ -110,7 +121,11 @@
 --     059 redefines (061 must come after 059); 065 redefines
 --     guard_reciprocity_write that 063 redefines (065 must come after 063); 066
 --     redefines guard_ceu_delete / guard_document_delete that 053 creates
---     (066 must come after 053).
+--     (066 must come after 053). 067 depends on nothing: it only creates a new
+--     table and two functions. 068 redefines guard_document_write (053) and
+--     guard_document_delete (066), so it must come after both; it reads
+--     applications.member_notes (005) and relies on 058 (members cannot write
+--     applications).
 --     PREFLIGHT checks all pre-046
 --     prerequisites and stops with a readable list if any is missing. It also
 --     checks the two older tables only the VERIFY block reads (legacy_members
@@ -133,6 +148,11 @@
 --     rewritten and no rows are scanned or backfilled, so they are held for
 --     milliseconds. lock_timeout makes the script give up (changing nothing)
 --     instead of queueing behind a long-running query and stalling the portal.
+--     067 touches no existing table. 068 replaces two functions only.
+--   * 064 skips its unique index (NOTICE, not an error) when duplicate
+--     automation runs already exist. Summary row 29 makes that visible: it
+--     reads PROBLEM with the number of duplicate pairs. Everything else is
+--     still applied; resolve the duplicates and run this file again.
 -- ============================================================================
 
 BEGIN;
@@ -140,7 +160,7 @@ BEGIN;
 SET LOCAL lock_timeout = '15s';
 
 -- ############################################################################
--- PREFLIGHT (read-only) — everything 046–066 relies on from migrations 001–045
+-- PREFLIGHT (read-only) — everything 046–068 relies on from migrations 001–045
 -- must already exist. If anything is missing this raises one clear error and
 -- the whole script is rolled back with nothing changed.
 -- ############################################################################
@@ -218,6 +238,11 @@ BEGIN
       ('public.reciprocity_requests',         'payment_status',       '063/065 (added in 017)'),
       ('public.reciprocity_requests',         'fee_cents',            '065 (added in 017)'),
       ('public.reciprocity_requests',         'stripe_session_id',    '065 (added in 017)'),
+      ('public.documents',                    'file_path',            '068'),
+      ('public.documents',                    'related_cert',         '068'),
+      ('public.documents',                    'file_size_kb',         '068'),
+      ('public.documents',                    'uploaded_at',          '068'),
+      ('public.applications',                 'member_notes',         '068 (added in 005)'),
       -- Read by the VERIFY block after COMMIT (and by the portal). Checked here so
       -- that VERIFY can never stop with an error after the changes are committed.
       ('public.legacy_members',               'claimed_by',           'the VERIFY summary and the portal (table from 042)'),
@@ -1646,6 +1671,271 @@ BEGIN
   RETURN OLD;
 END; $$;
 
+-- ############################################################################
+-- 067 — supabase/migrations/067_rate_limit_hits.sql
+-- ############################################################################
+-- 067_rate_limit_hits.sql
+--
+-- Durable rate limiting for the public endpoints and the assistant.
+--
+-- WHY
+--   The per-IP limits on POST /api/contact, POST /api/verification, the
+--   /verify and /directory lookups (src/lib/public-rate-limit.ts) and the
+--   per-caller limit on POST /api/assistant (src/lib/assistant/rate-limit.ts)
+--   were counted in memory, per serverless instance. On Vercel a burst is
+--   spread over many instances and every cold start begins at zero, so the
+--   real limit was "N per instance", not "N per caller".
+--
+-- WHAT
+--   * public.rate_limit_hits — one row per (bucket, key, fixed window) with a
+--     counter. `key` is a SHA-256 hash made by the server
+--     (src/lib/durable-rate-limit.ts); no IP address or user id is stored.
+--   * public.rate_limit_hit(bucket, key, window_seconds) — counts one request
+--     in the current window and returns the new count, in ONE atomic
+--     INSERT … ON CONFLICT DO UPDATE, so two instances can never both read
+--     "1". When it opens a new window it also deletes that bucket + key's
+--     older windows. Windows are aligned to the clock of the database
+--     (floor(epoch / window_seconds)), so every instance agrees on them.
+--     The caller must use one window length per bucket name (the server puts
+--     the length in the name, e.g. "contact:60s"): the clean-up treats every
+--     earlier row of the same bucket + key as expired.
+--   * public.rate_limit_purge() — deletes every row whose window started more
+--     than two days ago (the longest window is one day) and returns how many.
+--     Called once a day from the existing Vercel cron route
+--     (/api/cron/reminders). pg_cron is deliberately not used: 047 retired
+--     the only pg_cron schedule and the Vercel cron is the supported path.
+--
+-- WHO MAY USE IT
+--   Only the server (service_role). The table has row-level security ON and
+--   NO policy, and every privilege is revoked from anon / authenticated, so a
+--   browser can neither read nor write it. Both functions are SECURITY DEFINER
+--   with a pinned search_path and EXECUTE is granted to service_role only.
+--
+-- The portal keeps working without this migration: when the function is
+-- missing or slow the server falls back to the in-memory counters.
+--
+-- Idempotent: safe to run any number of times. Nothing existing is changed.
+
+CREATE TABLE IF NOT EXISTS public.rate_limit_hits (
+  bucket       TEXT        NOT NULL,
+  key          TEXT        NOT NULL,
+  window_start TIMESTAMPTZ NOT NULL,
+  count        INTEGER     NOT NULL DEFAULT 1,
+  PRIMARY KEY (bucket, key, window_start)
+);
+
+COMMENT ON TABLE public.rate_limit_hits IS
+  'Fixed-window request counters for rate limiting. key is a SHA-256 hash (no IP address or user id is stored). Server only: RLS on, no policies. Migration 067.';
+
+-- The daily purge deletes by age alone.
+CREATE INDEX IF NOT EXISTS idx_rate_limit_hits_window_start
+  ON public.rate_limit_hits (window_start);
+
+ALTER TABLE public.rate_limit_hits ENABLE ROW LEVEL SECURITY;
+
+-- No policy on purpose: with RLS on and no policy, anon / authenticated can
+-- reach no row. The revoke takes away the table privileges as well.
+REVOKE ALL ON TABLE public.rate_limit_hits FROM PUBLIC, anon, authenticated;
+
+CREATE OR REPLACE FUNCTION public.rate_limit_hit(
+  p_bucket         TEXT,
+  p_key            TEXT,
+  p_window_seconds INTEGER
+)
+RETURNS INTEGER LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE
+  v_window_start TIMESTAMPTZ;
+  v_count        INTEGER;
+BEGIN
+  IF p_bucket IS NULL OR p_bucket = '' OR length(p_bucket) > 64
+     OR p_key IS NULL OR p_key = '' OR length(p_key) > 128
+     OR p_window_seconds IS NULL OR p_window_seconds < 1 OR p_window_seconds > 86400 THEN
+    RAISE EXCEPTION 'rate_limit_hit: invalid bucket, key or window';
+  END IF;
+
+  v_window_start := to_timestamp(
+    floor(extract(epoch FROM clock_timestamp()) / p_window_seconds) * p_window_seconds
+  );
+
+  INSERT INTO public.rate_limit_hits AS h (bucket, key, window_start, count)
+  VALUES (p_bucket, p_key, v_window_start, 1)
+  ON CONFLICT (bucket, key, window_start) DO UPDATE SET count = h.count + 1
+  RETURNING h.count INTO v_count;
+
+  -- First request of a new window: drop this caller's finished windows.
+  IF v_count = 1 THEN
+    DELETE FROM public.rate_limit_hits
+    WHERE bucket = p_bucket AND key = p_key AND window_start < v_window_start;
+  END IF;
+
+  RETURN v_count;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.rate_limit_purge()
+RETURNS INTEGER LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE
+  v_deleted INTEGER;
+BEGIN
+  DELETE FROM public.rate_limit_hits
+  WHERE window_start < now() - INTERVAL '2 days';
+  GET DIAGNOSTICS v_deleted = ROW_COUNT;
+  RETURN v_deleted;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.rate_limit_hit(TEXT, TEXT, INTEGER) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.rate_limit_purge()                  FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.rate_limit_hit(TEXT, TEXT, INTEGER) TO service_role;
+GRANT EXECUTE ON FUNCTION public.rate_limit_purge()                  TO service_role;
+
+-- ############################################################################
+-- 068 — supabase/migrations/068_document_packet_lock.sql
+-- ############################################################################
+-- ABCAC — lock an application's paper packet in the database, and pin the
+-- file a document row points at.
+--
+-- WHY
+--   A paper packet uploaded for an application (or a Certification Sync
+--   request) is stored twice: as a row in `documents`, and as
+--   "paperDocumentPath" inside the application's member_notes JSON. The
+--   application locks the moment it leaves 'draft' (members can only read
+--   applications since 058; every save goes through the portal's server, which
+--   refuses to rewrite a submitted packet). The portal's Documents page follows
+--   the same rule (account/documents/packet-lock.ts + actions.ts): a document
+--   that is part of a submitted application's packet cannot be renamed or
+--   deleted, and the packet of a draft cannot be deleted.
+--
+--   The database did not follow it. A member's policy on documents is FOR ALL
+--   on their own rows (members_own_docs; member_all_own_docs on a database
+--   built from the original schema), and guard_document_write /
+--   guard_document_delete (053, 066) only looked at the document's own status.
+--   A packet is still 'pending' while ABCAC reviews the application, so with
+--   their own sign-in and a direct API call a member could
+--     * DELETE the documents row of a packet they had already submitted, or
+--     * UPDATE it (document_type, file_name, and file_path — pointing the row
+--       at a different stored file than the one they submitted),
+--   hollowing out or swapping a packet that staff are reviewing.
+--
+-- WHAT (for a signed-in member; staff and the server are not affected)
+--   1. A document whose file_path appears in the member_notes of one of the
+--      SAME member's applications is that application's packet.
+--        * application status is anything but 'draft' (submitted, under
+--          review, decided …): the row can be neither changed nor deleted.
+--        * application is still a 'draft': the row cannot be deleted (the
+--          draft would point at nothing; a replacement is uploaded from the
+--          application, which stores a new row and re-points the draft). Its
+--          label can still be changed, as on the Documents page.
+--      The match is the one packet-lock.ts makes: the trimmed file_path is
+--      looked for as plain text inside member_notes (position(), not LIKE, so
+--      % and _ in a file name mean nothing). It is deliberately not narrowed
+--      to the JSON key "paperDocumentPath": member_notes is free text for some
+--      application types and is not guaranteed to parse, the app does not
+--      narrow it either, and a second, stricter rule here would let the two
+--      disagree. A false lock would need one of the member's own application
+--      notes to contain the full stored path of an unrelated file of theirs
+--      (paths start with the member's id and carry an upload timestamp); and
+--      if it ever happened the row is merely kept, never lost.
+--      A member cannot unlock a packet by other means: they cannot write
+--      applications (058), and file_path is pinned below.
+--   2. On every member UPDATE of a document, only the label (document_type)
+--      can change — that is the one column the portal's member update sends
+--      (updateOwnDocumentType). id, member_id, related_cert, file_name,
+--      file_path, file_size_kb and uploaded_at keep their stored values, as
+--      status / admin_notes / reviewed_at already did (046). A member can no
+--      longer repoint a document at another stored file, on any row.
+--   Member INSERTs are untouched (the application workspace, the Documents
+--   page, Certification Sync and the assistant all insert rows; none of them
+--   updates or deletes one from the browser).
+--
+--   Everything else is the current body unchanged (053 for
+--   guard_document_write, 066 for guard_document_delete): same SECURITY
+--   DEFINER, search_path, admin / service_role bypass, the 066 rule that lets
+--   the clean-up after a deleted account through (checked BEFORE the packet
+--   rule, so deleting a user with a submitted packet still works), the same
+--   "already been reviewed" messages, and the same triggers
+--   (tr_guard_document_write, tr_guard_document_delete — not recreated here).
+--   SECURITY DEFINER is what lets the guards read applications regardless of
+--   the caller's policies.
+--
+-- Safe to run more than once (CREATE OR REPLACE only; no data is changed).
+
+CREATE OR REPLACE FUNCTION public.guard_document_write()
+RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE
+  v_path TEXT;
+BEGIN
+  IF public.is_admin() OR (SELECT auth.role()) = 'service_role' THEN
+    RETURN NEW;
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    NEW.status      := 'pending';
+    NEW.admin_notes := NULL;
+    NEW.reviewed_at := NULL;
+  ELSE
+    IF OLD.status <> 'pending' THEN
+      RAISE EXCEPTION 'This document has already been reviewed and can no longer be changed.';
+    END IF;
+    -- Part of the packet of an application that has left 'draft' (see header).
+    v_path := btrim(COALESCE(OLD.file_path, ''), E' \t\n\r\f\v');
+    IF v_path <> '' AND EXISTS (
+         SELECT 1 FROM public.applications a
+         WHERE a.member_id = OLD.member_id
+           AND a.status IS DISTINCT FROM 'draft'
+           AND a.member_notes IS NOT NULL
+           AND position(v_path IN a.member_notes) > 0) THEN
+      RAISE EXCEPTION 'This document is part of an application packet you have submitted and can no longer be changed.';
+    END IF;
+    -- A member may change the label (document_type) only.
+    NEW.id           := OLD.id;
+    NEW.member_id    := OLD.member_id;
+    NEW.related_cert := OLD.related_cert;
+    NEW.file_name    := OLD.file_name;
+    NEW.file_path    := OLD.file_path;
+    NEW.file_size_kb := OLD.file_size_kb;
+    NEW.uploaded_at  := OLD.uploaded_at;
+    NEW.status      := OLD.status;
+    NEW.admin_notes := OLD.admin_notes;
+    NEW.reviewed_at := OLD.reviewed_at;
+  END IF;
+  RETURN NEW;
+END; $$;
+
+CREATE OR REPLACE FUNCTION public.guard_document_delete()
+RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE
+  v_path   TEXT;
+  v_locked BOOLEAN;
+BEGIN
+  IF public.is_admin() OR (SELECT auth.role()) = 'service_role' THEN
+    RETURN OLD;
+  END IF;
+  -- Clean-up after the owning profile / auth user was deleted (see header).
+  IF pg_trigger_depth() > 1
+     AND NOT EXISTS (SELECT 1 FROM public.profiles WHERE id = OLD.member_id) THEN
+    RETURN OLD;
+  END IF;
+  IF OLD.status <> 'pending' THEN
+    RAISE EXCEPTION 'This document has already been reviewed and can no longer be deleted.';
+  END IF;
+  -- Part of an application's packet (see header): never deletable by the
+  -- member. When several applications refer to the file, a submitted one wins.
+  v_path := btrim(COALESCE(OLD.file_path, ''), E' \t\n\r\f\v');
+  IF v_path <> '' THEN
+    SELECT bool_or(a.status IS DISTINCT FROM 'draft') INTO v_locked
+    FROM public.applications a
+    WHERE a.member_id = OLD.member_id
+      AND a.member_notes IS NOT NULL
+      AND position(v_path IN a.member_notes) > 0;
+    IF v_locked THEN
+      RAISE EXCEPTION 'This document is part of an application packet you have submitted and can no longer be deleted.';
+    ELSIF v_locked IS NOT NULL THEN
+      RAISE EXCEPTION 'This document is the paper packet for one of your draft applications and cannot be deleted here. Upload a replacement from the application instead.';
+    END IF;
+  END IF;
+  RETURN OLD;
+END; $$;
+
 COMMIT;
 
 -- ============================================================================
@@ -1887,11 +2177,24 @@ WHERE schemaname = 'storage' AND tablename = 'objects' AND cmd IN ('DELETE','ALL
 
 SELECT pg_get_functiondef('public.guard_reciprocity_write()'::regprocedure) LIKE '%NEW.status        := ''pending'';%' AS reciprocity_starts_pending;
 
--- V10h. Automation run uniqueness (064) — information only.
---   EXPECT 1 row. If 0 rows, duplicates existed and the index was skipped;
---   that does not block launch. Send the notice text on.
+-- V10h. Automation run uniqueness (064).
+--   First query: EXPECT 1 row (uq_automation_runs_workflow_entity).
+--   Second query: EXPECT duplicate_pairs = 0.
+--   If the first query shows no row, the index was skipped because duplicate
+--   runs already existed (the second query says how many (workflow, record)
+--   pairs). Nothing else was held back. List them with
+--     SELECT workflow, entity_id, count(*) FROM public.automation_runs
+--     WHERE entity_id IS NOT NULL AND workflow <> 'invoice_generation'
+--     GROUP BY 1, 2 HAVING count(*) > 1;
+--   send that list on, and run this file again once they are resolved.
 SELECT indexname FROM pg_indexes
 WHERE schemaname = 'public' AND tablename = 'automation_runs' AND indexdef ILIKE '%UNIQUE%' AND indexdef ILIKE '%workflow%';
+
+SELECT CASE WHEN to_regclass('public.automation_runs') IS NULL THEN NULL
+            ELSE (xpath('/row/n/text()', query_to_xml(
+                   'SELECT count(*) AS n FROM (SELECT 1 FROM public.automation_runs WHERE entity_id IS NOT NULL AND workflow <> ''invoice_generation'' GROUP BY workflow, entity_id HAVING count(*) > 1) d',
+                   false, true, '')))[1]::text::int
+       END AS duplicate_pairs;
 
 -- V10i. Reciprocity payment pin (065).
 --   EXPECT payment_pinned = true (a member-filed out-of-Arizona request is
@@ -1909,6 +2212,50 @@ SELECT p.proname,
        p.prosrc LIKE '%can no longer be deleted%' AS still_refuses_member
 FROM pg_proc p JOIN pg_namespace ns ON ns.oid = p.pronamespace
 WHERE ns.nspname = 'public' AND p.proname IN ('guard_ceu_delete','guard_document_delete')
+ORDER BY 1;
+
+-- V10k. Durable rate limiting (067).
+--   First query: EXPECT 1 row with rls_on = true, policies = 0,
+--   anon_can_use = false, signed_in_can_use = false (only the server may
+--   touch the table).
+--   Second query: EXPECT 2 rows (rate_limit_hit, rate_limit_purge), each with
+--   security_definer = true, server_can_run = true, anon_can_run = false,
+--   signed_in_can_run = false.
+SELECT c.relname AS table_name,
+       c.relrowsecurity AS rls_on,
+       (SELECT count(*) FROM pg_policies WHERE schemaname = 'public' AND tablename = 'rate_limit_hits') AS policies,
+       has_table_privilege('anon', c.oid, 'SELECT, INSERT, UPDATE, DELETE') AS anon_can_use,
+       has_table_privilege('authenticated', c.oid, 'SELECT, INSERT, UPDATE, DELETE') AS signed_in_can_use
+FROM pg_class c
+WHERE c.oid = to_regclass('public.rate_limit_hits');
+
+SELECT p.proname,
+       p.prosecdef AS security_definer,
+       has_function_privilege('service_role', p.oid, 'EXECUTE') AS server_can_run,
+       has_function_privilege('anon', p.oid, 'EXECUTE') AS anon_can_run,
+       has_function_privilege('authenticated', p.oid, 'EXECUTE') AS signed_in_can_run
+FROM pg_proc p
+WHERE p.oid IN (to_regprocedure('public.rate_limit_hit(text,text,integer)'), to_regprocedure('public.rate_limit_purge()'))
+ORDER BY 1;
+
+-- V10l. Application packets are locked in the database (068).
+--   EXPECT 2 rows (guard_document_delete, guard_document_write), each with
+--   packet_locked = true and staff_and_server_exempt = true;
+--   guard_document_write also file_pinned = true, guard_document_delete also
+--   draft_packet_kept = true and cascade_allowed = true.
+SELECT p.proname,
+       (p.prosrc LIKE '%a.status IS DISTINCT FROM ''draft''%'
+        AND p.prosrc LIKE '%position(v_path IN a.member_notes) > 0%'
+        AND p.prosrc LIKE '%part of an application packet you have submitted%') AS packet_locked,
+       p.prosrc LIKE '%IF public.is_admin() OR (SELECT auth.role()) = ''service_role'' THEN%' AS staff_and_server_exempt,
+       CASE WHEN p.proname = 'guard_document_write'
+            THEN p.prosrc LIKE '%NEW.file_path    := OLD.file_path;%' AND p.prosrc LIKE '%NEW.file_name    := OLD.file_name;%' END AS file_pinned,
+       CASE WHEN p.proname = 'guard_document_delete'
+            THEN p.prosrc LIKE '%paper packet for one of your draft applications%' END AS draft_packet_kept,
+       CASE WHEN p.proname = 'guard_document_delete'
+            THEN p.prosrc LIKE '%pg_trigger_depth() > 1%AND NOT EXISTS (SELECT 1 FROM public.profiles WHERE id = OLD.member_id)%' END AS cascade_allowed
+FROM pg_proc p JOIN pg_namespace ns ON ns.oid = p.pronamespace
+WHERE ns.nspname = 'public' AND p.proname IN ('guard_document_write','guard_document_delete') AND p.prosecdef
 ORDER BY 1;
 
 -- V11. Launch population (information only — there is no "right" answer; note
@@ -1944,7 +2291,7 @@ WHERE contype = 'c' AND connamespace = 'public'::regnamespace
 ORDER BY 1, 2;
 
 -- V12. SUMMARY — this is the table you see after pressing Run.
---      EXPECT: 28 rows with result = OK, then 7 rows with result = info.
+--      EXPECT: 31 rows with result = OK, then 7 rows with result = info.
 --      Any row that says PROBLEM: stop and send that row (and the matching
 --      V-query's output above) on. Do not try to fix it by hand.
 WITH checks(n, what, expected, actual) AS (
@@ -2127,25 +2474,66 @@ WITH checks(n, what, expected, actual) AS (
             AND p.prosrc LIKE '%pg_trigger_depth() > 1%AND NOT EXISTS (SELECT 1 FROM public.profiles WHERE id = OLD.member_id)%'
             AND p.prosrc LIKE '%can no longer be deleted%')
   UNION ALL
-  SELECT 29, 'Launch population: approved accounts', NULL,
+  SELECT 29, '064: one automation run per workflow and record (unique index uq_automation_runs_workflow_entity)', 'present',
+         (SELECT CASE
+                   WHEN to_regclass('public.uq_automation_runs_workflow_entity') IS NOT NULL THEN 'present'
+                   WHEN to_regclass('public.automation_runs') IS NULL THEN 'not created: table automation_runs does not exist'
+                   ELSE 'not created: ' ||
+                        (xpath('/row/n/text()', query_to_xml(
+                           'SELECT count(*) AS n FROM (SELECT 1 FROM public.automation_runs WHERE entity_id IS NOT NULL AND workflow <> ''invoice_generation'' GROUP BY workflow, entity_id HAVING count(*) > 1) d',
+                           false, true, '')))[1]::text ||
+                        ' duplicate (workflow, record) pair(s) - see V10h, then run this file again'
+                 END)
+  UNION ALL
+  SELECT 30, '067: rate-limit table is server-only (RLS on, no policy, no access for visitors or members) and its 2 functions run for the server only', 'true',
+         (SELECT (COALESCE((SELECT c.relrowsecurity
+                               AND NOT has_table_privilege('anon', c.oid, 'SELECT, INSERT, UPDATE, DELETE')
+                               AND NOT has_table_privilege('authenticated', c.oid, 'SELECT, INSERT, UPDATE, DELETE')
+                            FROM pg_class c WHERE c.oid = to_regclass('public.rate_limit_hits')), false)
+                  AND NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'rate_limit_hits')
+                  AND (SELECT count(*) FROM pg_proc p
+                       WHERE p.oid IN (to_regprocedure('public.rate_limit_hit(text,text,integer)'),
+                                       to_regprocedure('public.rate_limit_purge()'))
+                         AND p.prosecdef
+                         AND has_function_privilege('service_role', p.oid, 'EXECUTE')
+                         AND NOT has_function_privilege('anon', p.oid, 'EXECUTE')
+                         AND NOT has_function_privilege('authenticated', p.oid, 'EXECUTE')) = 2)::text)
+  UNION ALL
+  SELECT 31, '068: a submitted application''s packet cannot be changed or deleted by the member, a draft''s packet cannot be deleted, and a member cannot repoint a document at another file', '2',
+         (SELECT count(*)::text FROM pg_proc p JOIN pg_namespace ns ON ns.oid = p.pronamespace
+          WHERE ns.nspname = 'public' AND p.prosecdef
+            AND p.prosrc LIKE '%IF public.is_admin() OR (SELECT auth.role()) = ''service_role'' THEN%'
+            AND p.prosrc LIKE '%a.status IS DISTINCT FROM ''draft''%'
+            AND p.prosrc LIKE '%position(v_path IN a.member_notes) > 0%'
+            AND p.prosrc LIKE '%part of an application packet you have submitted%'
+            AND (   (p.proname = 'guard_document_write'
+                     AND p.prosrc LIKE '%NEW.file_path    := OLD.file_path;%'
+                     AND p.prosrc LIKE '%NEW.file_name    := OLD.file_name;%'
+                     AND p.prosrc LIKE '%can no longer be changed%')
+                 OR (p.proname = 'guard_document_delete'
+                     AND p.prosrc LIKE '%paper packet for one of your draft applications%'
+                     AND p.prosrc LIKE '%pg_trigger_depth() > 1%AND NOT EXISTS (SELECT 1 FROM public.profiles WHERE id = OLD.member_id)%'
+                     AND p.prosrc LIKE '%can no longer be deleted%')))
+  UNION ALL
+  SELECT 32, 'Launch population: approved accounts', NULL,
          (SELECT count(*)::text FROM public.profiles WHERE account_status = 'approved')
   UNION ALL
-  SELECT 30, 'Launch population: accounts not yet approved', NULL,
+  SELECT 33, 'Launch population: accounts not yet approved', NULL,
          (SELECT count(*)::text FROM public.profiles WHERE account_status <> 'approved')
   UNION ALL
-  SELECT 31, 'Launch population: active credentials', NULL,
+  SELECT 34, 'Launch population: active credentials', NULL,
          (SELECT count(*)::text FROM public.certifications WHERE status = 'active')
   UNION ALL
-  SELECT 32, 'Launch population: accounts created but not yet emailed', NULL,
+  SELECT 35, 'Launch population: accounts created but not yet emailed', NULL,
          (SELECT count(*)::text FROM public.legacy_members WHERE claimed_by IS NOT NULL AND invited_at IS NULL)
   UNION ALL
-  SELECT 33, 'Launch population: roster rows still needing review', NULL,
+  SELECT 36, 'Launch population: roster rows still needing review', NULL,
          (SELECT count(*)::text FROM public.legacy_members WHERE status = 'review')
   UNION ALL
-  SELECT 34, 'Launch population: credential schedules seeded', NULL,
+  SELECT 37, 'Launch population: credential schedules seeded', NULL,
          (SELECT count(*)::text FROM public.cert_schedules)
   UNION ALL
-  SELECT 35, 'Rules from the original database nobody has reviewed yet (0 is ideal; otherwise send this row on, see V13)', NULL,
+  SELECT 38, 'Rules from the original database nobody has reviewed yet (0 is ideal; otherwise send this row on, see V13)', NULL,
          (SELECT count(*)::text || COALESCE(': ' || string_agg(conname, ', ' ORDER BY conname), '')
           FROM pg_constraint
           WHERE contype = 'c' AND connamespace = 'public'::regnamespace

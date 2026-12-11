@@ -124,9 +124,13 @@ test.describe("store → sign in", () => {
 test.describe("public credential lookup", () => {
   test("Verify: the holder's certification number shows Verified — Active", async ({ page }) => {
     await page.goto("/verify");
-    // The "request a written verification" form further down has a field with the same label, so scope to the lookup form.
+    // The two certification-number fields on this page carry distinct labels: the public lookup
+    // and the written-verification request form further down.
+    await expect(page.getByLabel("Look up a certification number", { exact: true })).toHaveCount(1);
+    await expect(page.getByLabel("Counselor’s certification number", { exact: true })).toHaveCount(1);
+    await expect(page.getByLabel("Certification number", { exact: true })).toHaveCount(0);
     const lookup = page.locator("form").filter({ has: page.getByRole("button", { name: "Look up" }) });
-    await lookup.getByLabel("Certification number").fill(seed.holder.certNumber);
+    await lookup.getByLabel("Look up a certification number", { exact: true }).fill(seed.holder.certNumber);
     await lookup.getByRole("button", { name: "Look up" }).click();
     await expect(page).toHaveURL(new RegExp(`/verify\\?.*cert=${encodeURIComponent(seed.holder.certNumber)}`));
     await expect(page.getByText("Verified — Active", { exact: true })).toBeVisible();
