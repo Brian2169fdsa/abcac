@@ -9,6 +9,7 @@ import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { computeCompliance, requirementsFromSchedule } from "@/lib/ceu-compliance";
 import { type CertSchedule, findScheduleFor } from "@/lib/schedules";
 import { ceuDecision } from "../staff-decisions";
+import { ViewFileButton } from "@/components/view-file-button";
 
 export const metadata = { title: "CEU Tracker" };
 export const dynamic = "force-dynamic";
@@ -17,6 +18,8 @@ interface Ceu {
   id: string; course_name: string | null; provider: string | null; hours: number | null;
   category: string | null; completion_date: string | null; status: string | null;
   admin_notes: string | null;
+  /** Path of the uploaded certificate in the private `ceu-certificates` bucket, if any. */
+  certificate_url?: string | null;
 }
 function fmt(d: string | null) {
   return d ? new Date(d).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" }) : "—";
@@ -214,6 +217,7 @@ export default async function CeusPage() {
                   <tr key={r.id} className="border-b border-line last:border-0 align-top">
                     <td className="px-4 py-3 text-ink">
                       {r.course_name ?? "—"}
+                      {r.certificate_url && <div className="mt-1"><ViewFileButton bucket="ceu-certificates" path={r.certificate_url} label="View certificate" /></div>}
                       <DecisionNote record={r} />
                     </td>
                     <td className="px-4 py-3 text-muted">{r.provider ?? "—"}</td>
@@ -245,6 +249,7 @@ export default async function CeusPage() {
                   <Field label="Completed">{fmt(r.completion_date)}</Field>
                   <Field label="Status"><span className={`capitalize ${statusClass(r.status)}`}>{r.status ?? "—"}</span></Field>
                 </dl>
+                {r.certificate_url && <div className="mt-3"><ViewFileButton bucket="ceu-certificates" path={r.certificate_url} label="View certificate" /></div>}
                 <DecisionNote record={r} />
                 {r.status === "pending" && (
                   <div className="mt-3 flex flex-wrap gap-1 border-t border-line pt-3">

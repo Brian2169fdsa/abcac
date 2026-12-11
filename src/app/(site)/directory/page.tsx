@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { headers } from "next/headers";
 import Link from "next/link";
 import { Search, ShieldCheck } from "lucide-react";
 import { PageHero } from "@/components/page-hero";
@@ -6,10 +7,13 @@ import { Section } from "@/components/section";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import {
   searchDirectory,
-  isCurrentlyValid,
+  publicStatus,
+  verifyPath,
+  PUBLIC_STATUS_LABEL,
   CREDENTIAL_TYPES,
   type PublicCredential,
 } from "@/lib/directory";
+import { checkPublicLookup, formatCredDate } from "@/lib/verify-lookup";
 import {
   parseParams,
   pageOffset,
@@ -30,20 +34,10 @@ export const metadata: Metadata = {
 
 type SearchParams = Record<string, string | string[] | undefined>;
 
-/** "Jan 5, 2026" or an em dash when missing. */
-function formatDate(d: string | null): string {
-  if (!d) return "—";
-  const t = Date.parse(d);
-  if (Number.isNaN(t)) return "—";
-  return new Date(t).toLocaleDateString("en-US", {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-  });
-}
-
 function CredentialCard({ cred }: { cred: PublicCredential }) {
-  const valid = isCurrentlyValid(cred);
+  // Same derived status as /verify: Active, or Expired once the date has passed.
+  const status = publicStatus(cred);
+  const valid = status === "active";
   return (
     <div className="flex flex-col rounded-xl border border-line bg-surface p-5">
       <div className="flex items-start justify-between gap-3">
@@ -55,7 +49,7 @@ function CredentialCard({ cred }: { cred: PublicCredential }) {
           </span>
         ) : (
           <span className="inline-flex items-center rounded-full border border-line bg-bg px-2.5 py-0.5 text-xs font-semibold text-muted">
-            Inactive
+            {PUBLIC_STATUS_LABEL[status]}
           </span>
         )}
       </div>
@@ -69,12 +63,12 @@ function CredentialCard({ cred }: { cred: PublicCredential }) {
           <dd className="font-mono text-ink">{cred.cert_number}</dd>
         </div>
         <div className="flex justify-between gap-3">
-          <dt>Expires</dt>
-          <dd className="text-ink">{formatDate(cred.expiration_date)}</dd>
+          <dt>{status === "expired" ? "Expired" : "Expires"}</dt>
+          <dd className="text-ink">{formatCredDate(cred.expiration_date)}</dd>
         </div>
       </dl>
       <Link
-        href={`/verify?cert=${encodeURIComponent(cred.cert_number)}`}
+        href={verifyPath(cred.cert_number, cred.cert_type)}
         className="mt-4 inline-flex min-h-[44px] items-center text-sm font-semibold text-brand hover:underline"
       >
         Verify this credential
@@ -95,6 +89,7 @@ function FilterControls({ params }: { params: DirectoryParams }) {
             name="q"
             defaultValue={params.q}
             placeholder="Counselor name"
+            maxLength={64}
             className="h-11 w-full rounded-lg border border-line bg-bg pl-9 pr-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
           />
         </div>
@@ -131,13 +126,18 @@ export default async function DirectoryPage({
 }) {
   const params = parseParams(searchParams);
 
+  // Per-IP limit so the register cannot be paged through at machine speed.
+  const limited = !checkPublicLookup("directory", headers()).ok;
+
   const sb = createSupabaseServerClient();
-  const { rows, total } = await searchDirectory(sb, {
-    name: params.q,
-    certType: params.type,
-    limit: PAGE_SIZE,
-    offset: pageOffset(params.page),
-  });
+  const { rows, total } = limited
+    ? { rows: [] as PublicCredential[], total: 0 }
+    : await searchDirectory(sb, {
+        name: params.q,
+        certType: params.type,
+        limit: PAGE_SIZE,
+        offset: pageOffset(params.page),
+      });
 
   const pages = totalPages(total);
   // Clamp the displayed page so prev/next math stays in range.
@@ -153,13 +153,21 @@ export default async function DirectoryPage({
       <PageHero
         eyebrow="Public registry"
         title="Certified Counselor Directory"
-        intro="Browse Arizona Board for Certification of Addiction Counselors (ABCAC) counselors in good standing. The directory lists only active, certified counselors who have not opted out of public listing — no contact details are shown."
+        intro="Browse Arizona Board for Certification of Addiction Counselors (ABCAC) counselors in good standing. The directory lists credentials of approved ABCAC accounts that have not opted out of public listing; a credential past its expiration date is marked Expired. No contact details are shown."
       />
       <Section>
         <FilterControls params={params} />
 
         <div className="mt-8">
-          {rows.length === 0 ? (
+          {limited ? (
+            <div className="rounded-xl border border-line bg-surface p-8 text-center" role="status">
+              <p className="text-lg font-semibold text-ink">Too many requests</p>
+              <p className="mx-auto mt-2 max-w-md text-muted">
+                You have loaded a lot of directory pages in a short time. Please wait a minute and
+                try again.
+              </p>
+            </div>
+          ) : rows.length === 0 ? (
             <div className="rounded-xl border border-line bg-surface p-8 text-center">
               <p className="text-lg font-semibold text-ink">No counselors match your search</p>
               <p className="mx-auto mt-2 max-w-md text-muted">
@@ -175,7 +183,7 @@ export default async function DirectoryPage({
               </p>
               <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 {rows.map((cred) => (
-                  <CredentialCard key={cred.cert_number} cred={cred} />
+                  <CredentialCard key={`${cred.cert_type}:${cred.cert_number}`} cred={cred} />
                 ))}
               </div>
 
@@ -214,8 +222,9 @@ export default async function DirectoryPage({
         </div>
 
         <p className="mt-10 border-t border-line pt-6 text-sm text-muted">
-          This directory shows only active credentials whose holders have opted in to
-          public listing. For formal written confirmation of a counselor&apos;s standing,
+          This directory shows credentials ABCAC has on record as issued and not withdrawn,
+          for holders who have not opted out of public listing; each card shows whether the
+          credential is currently active or expired. For formal written confirmation of a counselor&apos;s standing,
           use our{" "}
           <Link href="/verify" className="font-semibold text-brand hover:underline">
             certification verification

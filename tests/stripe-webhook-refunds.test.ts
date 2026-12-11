@@ -52,6 +52,8 @@ type Call = { table: string; op: string; payload?: Row; filters: [string, string
 
 function makeAdmin(opts: {
   payments?: Row[];
+  invoices?: Row[];
+  paymentSubmissions?: Row[];
   profiles?: Row[];
   failPaymentsUpdate?: boolean;
   failPaymentsRead?: boolean;
@@ -60,6 +62,8 @@ function makeAdmin(opts: {
   const calls: Call[] = [];
   const payments: Row[] = (opts.payments ?? []).map((p) => ({ ...p }));
   const profiles: Row[] = opts.profiles ?? [];
+  const invoices: Row[] = (opts.invoices ?? []).map((i) => ({ ...i }));
+  const paymentSubmissions: Row[] = opts.paymentSubmissions ?? [];
 
   const matches = (row: Row, filters: [string, string, unknown][]) =>
     filters.every(([kind, col, val]) => {
@@ -103,11 +107,27 @@ function makeAdmin(opts: {
         return { data: payments.find((row) => matches(row, filters)) ?? null, error: null };
       }
       if (table === "profiles") return { data: profiles.find((row) => matches(row, filters)) ?? null, error: null };
+      if (table === "payment_submissions") {
+        calls.push({ table, op: "select", filters });
+        return { data: paymentSubmissions.find((row) => matches(row, filters)) ?? null, error: null };
+      }
       return { data: null, error: null };
     };
     // Awaiting an UPDATE builder (with or without .select()) applies it.
     b.then = (resolve: (v: unknown) => unknown) => {
-      if (op !== "update") return resolve({ data: null, error: null });
+      if (op !== "update") {
+        // Awaiting a SELECT builder lists the matching rows.
+        if (table === "invoices") {
+          calls.push({ table, op: "select", filters });
+          return resolve({ data: invoices.filter((row) => matches(row, filters)).map((row) => ({ id: row.id })), error: null });
+        }
+        return resolve({ data: null, error: null });
+      }
+      if (table === "invoices") {
+        const hit = invoices.filter((row) => matches(row, filters));
+        hit.forEach((row) => Object.assign(row, payload));
+        return resolve({ data: hit.map((row) => ({ id: row.id })), error: null });
+      }
       if (table === "payments") {
         if (opts.failPaymentsUpdate) return resolve({ data: null, error: { message: "connection refused" } });
         const hit = payments.filter((row) => matches(row, filters));
@@ -119,7 +139,7 @@ function makeAdmin(opts: {
     return b;
   }
 
-  return { from: vi.fn(from), calls, payments };
+  return { from: vi.fn(from), calls, payments, invoices };
 }
 
 function req(): Request {
@@ -143,6 +163,9 @@ const PAID = {
   refunded_cents: 0,
 };
 
+/** The admin-issued invoice PAID settled, stamped by the webhook with the payment intent. */
+const INVOICE = { id: "inv-1", member_id: "user-1", stripe_payment_intent: "pi_1", status: "paid", refunded_cents: 0 };
+
 function refundEvent(id: string, amountRefunded: number, extra: Row = {}) {
   return {
     id,
@@ -164,7 +187,7 @@ const callsFor = (table: string, op: string) => adminClient.calls.filter((c) => 
 beforeEach(() => {
   vi.clearAllMocks();
   process.env.STRIPE_WEBHOOK_SECRET = "whsec_test";
-  adminClient = makeAdmin({ payments: [PAID] });
+  adminClient = makeAdmin({ payments: [PAID], invoices: [INVOICE] });
   sessionsList.mockResolvedValue({ data: [{ id: "cs_1" }] });
   paymentIntentsRetrieve.mockResolvedValue({ id: "pi_1", invoice: null });
   invoicesRetrieve.mockResolvedValue({ id: "in_1", subscription: null });
@@ -192,8 +215,13 @@ describe("POST /api/stripe/webhook — refunds", () => {
     // The invoice is matched by payment intent and scoped to the paying member.
     const invoiceUpdate = callsFor("invoices", "update")[0];
     expect(invoiceUpdate.payload).toEqual({ status: "refunded", refunded_cents: 25000 });
-    expect(invoiceUpdate.filters).toContainEqual(["eq", "stripe_payment_intent", "pi_1"]);
+    expect(invoiceUpdate.filters).toContainEqual(["in", "id", ["inv-1"]]);
     expect(invoiceUpdate.filters).toContainEqual(["eq", "member_id", "user-1"]);
+    expect(adminClient.invoices[0]).toMatchObject({ status: "refunded", refunded_cents: 25000 });
+    // The lookup that found it was member-scoped too.
+    const invoiceLookup = callsFor("invoices", "select")[0];
+    expect(invoiceLookup.filters).toContainEqual(["eq", "member_id", "user-1"]);
+    expect(invoiceLookup.filters).toContainEqual(["in", "stripe_payment_intent", ["pi_1", "cs_1"]]);
 
     // The intake record Finance lists follows the payment.
     expect(callsFor("payment_submissions", "update")[0].payload).toEqual({ status: "refunded" });
@@ -363,7 +391,7 @@ describe("POST /api/stripe/webhook — disputes", () => {
   });
 
   it("marks a lost dispute dispute_lost", async () => {
-    adminClient = makeAdmin({ payments: [{ ...PAID, status: "disputed" }] });
+    adminClient = makeAdmin({ payments: [{ ...PAID, status: "disputed" }], invoices: [{ ...INVOICE, status: "disputed" }] });
     constructEvent.mockReturnValue(disputeEvent("evt_dispute_lost", "charge.dispute.closed", "lost"));
     const res = await POST(req());
     expect(res.status).toBe(200);
@@ -415,6 +443,141 @@ describe("POST /api/stripe/webhook — disputes", () => {
     const res = await POST(req());
     expect(res.status).toBe(500);
     expect(callsFor("member_tasks", "insert")).toHaveLength(0);
+  });
+});
+
+describe("POST /api/stripe/webhook — refund / dispute → invoice link", () => {
+  // How an invoice gets tied to a payment depends on who marked it paid:
+  //   pi_…                    the webhook, for an invoice paid from the invoice page
+  //   cs_… (payment's own id) the payment-reconciliation automation
+  //   offline:invoice:<id>    staff recording a check / cash payment
+  const invoiceUpdates = () => callsFor("invoices", "update");
+
+  it("refunds an invoice the reconciliation automation settled (stamped with the cs_ session id)", async () => {
+    adminClient = makeAdmin({
+      payments: [{ ...PAID, payment_submission_id: null }],
+      invoices: [{ id: "inv-rec", member_id: "user-1", stripe_payment_intent: "cs_1", status: "paid", refunded_cents: 0 }],
+    });
+    constructEvent.mockReturnValue(refundEvent("evt_refund_reconciled", 25000));
+    const res = await POST(req());
+    expect(res.status).toBe(200);
+    expect(adminClient.payments[0]).toMatchObject({ status: "refunded", refunded_cents: 25000 });
+    expect(adminClient.invoices[0]).toMatchObject({ status: "refunded", refunded_cents: 25000 });
+  });
+
+  it("marks a reconciled invoice disputed, and restores it when the dispute is won", async () => {
+    adminClient = makeAdmin({
+      payments: [{ ...PAID, payment_submission_id: null }],
+      invoices: [{ id: "inv-rec", member_id: "user-1", stripe_payment_intent: "cs_1", status: "paid", refunded_cents: 0 }],
+    });
+    constructEvent.mockReturnValue(disputeEvent("evt_dispute_rec_open", "charge.dispute.created", "needs_response"));
+    await POST(req());
+    expect(adminClient.invoices[0]).toMatchObject({ status: "disputed" });
+    constructEvent.mockReturnValue(disputeEvent("evt_dispute_rec_won", "charge.dispute.closed", "won"));
+    await POST(req());
+    expect(adminClient.invoices[0]).toMatchObject({ status: "paid" });
+  });
+
+  it("records a partial refund on a reconciled invoice and never lowers the figure on a late event", async () => {
+    adminClient = makeAdmin({
+      payments: [{ ...PAID, payment_submission_id: null }],
+      invoices: [{ id: "inv-rec", member_id: "user-1", stripe_payment_intent: "cs_1", status: "paid", refunded_cents: 0 }],
+    });
+    constructEvent.mockReturnValue(refundEvent("evt_part_1", 10000));
+    await POST(req());
+    expect(adminClient.invoices[0]).toMatchObject({ status: "partially_refunded", refunded_cents: 10000 });
+    constructEvent.mockReturnValue(refundEvent("evt_part_stale", 5000));
+    await POST(req());
+    expect(adminClient.invoices[0]).toMatchObject({ status: "partially_refunded", refunded_cents: 10000 });
+  });
+
+  it("finds the invoice through the payment's attached form when no reference was stamped", async () => {
+    adminClient = makeAdmin({
+      payments: [PAID],
+      paymentSubmissions: [{ id: "ps-1", linked_record_type: "invoices", linked_record_id: "inv-form" }],
+      invoices: [{ id: "inv-form", member_id: "user-1", stripe_payment_intent: "", status: "paid", refunded_cents: 0 }],
+    });
+    constructEvent.mockReturnValue(refundEvent("evt_refund_form", 25000));
+    await POST(req());
+    expect(adminClient.invoices[0]).toMatchObject({ status: "refunded", refunded_cents: 25000 });
+  });
+
+  it("does not follow an attached form that points at something other than an invoice", async () => {
+    adminClient = makeAdmin({
+      payments: [PAID],
+      paymentSubmissions: [{ id: "ps-1", linked_record_type: "applications", linked_record_id: "inv-other" }],
+      invoices: [{ id: "inv-other", member_id: "user-1", stripe_payment_intent: "pi_unrelated", status: "paid", refunded_cents: 0 }],
+    });
+    constructEvent.mockReturnValue(refundEvent("evt_refund_app", 25000));
+    await POST(req());
+    expect(adminClient.payments[0]).toMatchObject({ status: "refunded" });
+    expect(adminClient.invoices[0]).toMatchObject({ status: "paid", refunded_cents: 0 });
+    expect(invoiceUpdates()).toHaveLength(0);
+  });
+
+  it("resolves an offline payment's invoice from its offline:invoice:<id> key", async () => {
+    // Offline payments are not Stripe charges, so this path is defensive: the
+    // row is reachable only if it somehow carries a Stripe reference.
+    adminClient = makeAdmin({
+      payments: [{ ...PAID, payment_submission_id: null, stripe_event_id: "offline:invoice:inv-off" }],
+      invoices: [{ id: "inv-off", member_id: "user-1", stripe_payment_intent: "offline:invoice:inv-off", status: "paid", refunded_cents: 0 }],
+    });
+    constructEvent.mockReturnValue(refundEvent("evt_refund_offline", 25000));
+    await POST(req());
+    expect(adminClient.invoices[0]).toMatchObject({ status: "refunded" });
+  });
+
+  it("NEVER touches another member's invoice, whichever way it appears to be linked", async () => {
+    adminClient = makeAdmin({
+      payments: [{ ...PAID, stripe_event_id: "offline:invoice:inv-theirs-3" }],
+      paymentSubmissions: [{ id: "ps-1", linked_record_type: "invoices", linked_record_id: "inv-theirs-2" }],
+      invoices: [
+        // Same references / ids, but owned by somebody else.
+        { id: "inv-theirs-1", member_id: "user-2", stripe_payment_intent: "cs_1", status: "paid", refunded_cents: 0 },
+        { id: "inv-theirs-2", member_id: "user-2", stripe_payment_intent: "pi_1", status: "paid", refunded_cents: 0 },
+        { id: "inv-theirs-3", member_id: "user-2", stripe_payment_intent: "", status: "paid", refunded_cents: 0 },
+        // An unrelated paid invoice of the paying member with the same amount.
+        { id: "inv-mine-unrelated", member_id: "user-1", stripe_payment_intent: "cs_other", status: "paid", refunded_cents: 0 },
+      ],
+    });
+    constructEvent.mockReturnValue(refundEvent("evt_refund_cross", 25000));
+    const res = await POST(req());
+    expect(res.status).toBe(200);
+    expect(adminClient.payments[0]).toMatchObject({ status: "refunded" });
+    for (const invoice of adminClient.invoices) {
+      expect(invoice).toMatchObject({ status: "paid", refunded_cents: 0 });
+    }
+    expect(invoiceUpdates()).toHaveLength(0);
+    // Every invoice read was scoped to the paying member.
+    for (const lookup of callsFor("invoices", "select")) {
+      expect(lookup.filters).toContainEqual(["eq", "member_id", "user-1"]);
+    }
+  });
+
+  it("links nothing for a payment with no member", async () => {
+    adminClient = makeAdmin({
+      payments: [{ ...PAID, member_id: null }],
+      invoices: [{ id: "inv-x", member_id: "user-2", stripe_payment_intent: "pi_1", status: "paid", refunded_cents: 0 }],
+    });
+    constructEvent.mockReturnValue(refundEvent("evt_refund_nomember", 25000));
+    await POST(req());
+    expect(adminClient.invoices[0]).toMatchObject({ status: "paid" });
+    expect(callsFor("invoices", "select")).toHaveLength(0);
+    expect(invoiceUpdates()).toHaveLength(0);
+  });
+});
+
+describe("POST /api/stripe/webhook — staff alert email", () => {
+  it("uses the shared template with an absolute Finance link", async () => {
+    constructEvent.mockReturnValue(refundEvent("evt_refund_mail", 25000));
+    await POST(req());
+    const mail = sendEmail.mock.calls[0][0] as unknown as { subject: string; html: string; text: string };
+    expect(mail.subject).toBe("Refund recorded: Initial Certification");
+    expect(mail.html).toMatch(/href="https?:\/\/[^"]+\/admin\/finance\/payments\/pay-1"/);
+    expect(mail.text).toContain("/admin/finance/payments/pay-1");
+    // The ClickUp task gets the same absolute link.
+    const pushed = (pushTaskToClickUp.mock.calls[0] as unknown as [{ adminUrl: string }])[0];
+    expect(pushed.adminUrl).toMatch(/^https?:\/\/[^/]+\/admin\/finance\/payments\/pay-1$/);
   });
 });
 

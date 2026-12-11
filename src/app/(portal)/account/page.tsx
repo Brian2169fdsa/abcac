@@ -21,6 +21,7 @@ import { type CertSchedule, findScheduleFor, computeDueFromExpiration } from "@/
 import { isAdminRole } from "@/lib/auth/roles";
 import { agentWorkspaceEnabled, paymentsEnabled } from "@/lib/feature-flags";
 import { buildDecisionActionItems, type DecisionDocument } from "./staff-decisions";
+import { examsAwaitingPayment, summarizeUnpaidInvoices, type OpenInvoiceRow } from "./money-owed";
 
 export const metadata = { title: "My Account" };
 export const dynamic = "force-dynamic";
@@ -101,6 +102,8 @@ export default async function AccountPage() {
   let schedules: CertSchedule[] = [];
   let memberTasks: MemberTask[] = [];
   let reviewedDocuments: DecisionDocument[] = [];
+  let invoiceRows: OpenInvoiceRow[] = [];
+  let testingRows: { status: string | null }[] = [];
   let unreadMessages = 0;
   let openDocRequests = 0;
   let backendReady = true;
@@ -173,6 +176,27 @@ export default async function AccountPage() {
       } catch {
         reviewedDocuments = [];
       }
+      // Money the member still owes: unpaid invoices and exam requests saved
+      // but not paid. Best-effort like the reads above; both are the member's
+      // own rows under row-level security (read-only for them).
+      try {
+        const { data: invs } = await supabase
+          .from("invoices")
+          .select("id, status, amount_cents")
+          .eq("member_id", userId);
+        invoiceRows = (invs as OpenInvoiceRow[]) ?? [];
+      } catch {
+        invoiceRows = [];
+      }
+      try {
+        const { data: exams } = await supabase
+          .from("testing_requests")
+          .select("id, status")
+          .eq("member_id", userId);
+        testingRows = (exams as { status: string | null }[]) ?? [];
+      } catch {
+        testingRows = [];
+      }
       unreadMessages = msgCount ?? 0;
       openDocRequests = docCount ?? 0;
     } catch {
@@ -223,8 +247,12 @@ export default async function AccountPage() {
     documents: reviewedDocuments,
     applications,
   });
+  // Money owed. Same rule as Invoices & Receipts for what counts as unpaid.
+  const unpaidInvoices = summarizeUnpaidInvoices(invoiceRows);
+  const examsToPay = examsAwaitingPayment(testingRows);
   const hasActionItems =
-    unreadMessages > 0 || openDocRequests > 0 || showCeuActionItem || expiringCerts.length > 0 || decisionItems.length > 0;
+    unreadMessages > 0 || openDocRequests > 0 || showCeuActionItem || expiringCerts.length > 0 || decisionItems.length > 0 ||
+    unpaidInvoices.count > 0 || examsToPay > 0;
 
   // ── Home dashboard (KPI cards + quick actions + activity) ──────────────────
   const firstName = profile?.first_name?.trim() || displayName.split(" ")[0] || "Member";
@@ -283,10 +311,14 @@ export default async function AccountPage() {
         : c.expiration_date ?? null;
     return { cert_type: c.cert_type, status: c.status, expiration_date: nextDue };
   });
+  // The "application" step is about getting certified, so it follows the
+  // latest certification application — not a sync request, an accommodations
+  // form or a board packet, which are also rows in `applications`.
+  const latestCertApp = applications.find((a) => a.app_type === "initial" || a.app_type === "renewal");
   const planAccountStatus: AccountStatus =
     activeCerts.length > 0
       ? "active"
-      : ((latestApp?.status as AccountStatus | undefined) ?? "none");
+      : ((latestCertApp?.status as AccountStatus | undefined) ?? "none");
   const planSteps = buildMemberPlan({
     profileCompleteness: profilePct,
     accountStatus: planAccountStatus,
@@ -294,6 +326,11 @@ export default async function AccountPage() {
     ceuCompliance,
     missingDocuments: openDocRequests,
     formerHolder,
+    // The same items the Action Items list below shows, so the two agree.
+    attentionItems: decisionItems,
+    unpaidInvoices,
+    examsAwaitingPayment: examsToPay,
+    onlinePaymentsOpen: paymentsEnabled,
   });
 
   const quickActions = [
@@ -504,6 +541,43 @@ export default async function AccountPage() {
                 <span className="font-semibold text-amber-700 dark:text-amber-400">{item.cta}</span>
               </Link>
             ))}
+            {unpaidInvoices.count > 0 && (
+              <Link
+                href={paymentsEnabled ? "/account/invoices" : "/account/payments"}
+                className="flex items-center justify-between rounded-xl border border-amber-400/60 bg-amber-50/60 p-5 transition-colors hover:border-amber-500 dark:bg-amber-900/10"
+              >
+                <div>
+                  <h3 className="text-base font-semibold text-amber-800 dark:text-amber-300">
+                    {unpaidInvoices.count} unpaid invoice{unpaidInvoices.count !== 1 ? "s" : ""}
+                    {unpaidInvoices.totalCents > 0 ? ` — ${money(unpaidInvoices.totalCents)} due` : ""}
+                  </h3>
+                  <p className="mt-0.5 text-sm text-amber-700 dark:text-amber-400">
+                    {paymentsEnabled
+                      ? "Pay from Invoices & Receipts."
+                      : "Online payment is not open yet. See how to pay by check or money order — ABCAC staff will mark it paid."}
+                  </p>
+                </div>
+                <span className="font-semibold text-amber-700 dark:text-amber-400">{paymentsEnabled ? "Pay →" : "How to pay →"}</span>
+              </Link>
+            )}
+            {examsToPay > 0 && (
+              <Link
+                href="/account/testing"
+                className="flex items-center justify-between rounded-xl border border-amber-400/60 bg-amber-50/60 p-5 transition-colors hover:border-amber-500 dark:bg-amber-900/10"
+              >
+                <div>
+                  <h3 className="text-base font-semibold text-amber-800 dark:text-amber-300">
+                    {examsToPay === 1 ? "Your exam registration is awaiting payment" : `${examsToPay} exam registrations are awaiting payment`}
+                  </h3>
+                  <p className="mt-0.5 text-sm text-amber-700 dark:text-amber-400">
+                    {paymentsEnabled
+                      ? "Your request is saved. ABCAC starts your pre-registration once the fee is paid."
+                      : "Your request is saved. Online payment is not open yet — see how to pay by check or money order; ABCAC staff will mark it paid."}
+                  </p>
+                </div>
+                <span className="font-semibold text-amber-700 dark:text-amber-400">{paymentsEnabled ? "Complete payment →" : "How to pay →"}</span>
+              </Link>
+            )}
             {showCeuActionItem && (
               <Link
                 href="/account/ceus"
@@ -639,7 +713,7 @@ export default async function AccountPage() {
           </div>
         )}
         {certifications.length === 0 && (
-          <CtaButton href="/account/apply" className="mt-6">Apply for Certification</CtaButton>
+          <CtaButton href="/account/certification" className="mt-6">Apply for Certification</CtaButton>
         )}
       </Section>
 

@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { paymentStatusLabel } from "@/lib/payment-status";
 import type { AssistantTool, ToolExecutor } from "./run";
 import {
   computeCompliance,
@@ -247,6 +248,14 @@ export function getMemberTools(): AssistantTool[] {
   ];
 }
 
+/** Rows with their snake_case status spelled out ("under_review" → "under review"). */
+function readableStatus(rows: unknown[] | null | undefined): Record<string, unknown>[] {
+  return ((rows ?? []) as Record<string, unknown>[]).map((r) => ({
+    ...r,
+    status: typeof r.status === "string" ? r.status.replace(/_/g, " ") : r.status,
+  }));
+}
+
 export function getMemberExecutors(ctx: MemberToolContext): Record<string, ToolExecutor> {
   const { sb, uid } = ctx;
 
@@ -361,7 +370,7 @@ export function getMemberExecutors(ctx: MemberToolContext): Record<string, ToolE
         .select("document_type,file_name,status,uploaded_at")
         .eq("member_id", uid)
         .order("uploaded_at", { ascending: false });
-      return JSON.stringify({ documents: data ?? [] });
+      return JSON.stringify({ documents: readableStatus(data) });
     },
 
     async get_my_invoices() {
@@ -370,7 +379,14 @@ export function getMemberExecutors(ctx: MemberToolContext): Record<string, ToolE
         .select("invoice_number,description,amount_cents,status,created_at,paid_at")
         .eq("member_id", uid)
         .order("created_at", { ascending: false });
-      return JSON.stringify({ invoices: data ?? [] });
+      // Same wording the Billing page shows (refunded, partially refunded,
+      // payment disputed, …) instead of the raw status code.
+      return JSON.stringify({
+        invoices: ((data ?? []) as Record<string, unknown>[]).map((i) => ({
+          ...i,
+          status: paymentStatusLabel(i.status as string | null),
+        })),
+      });
     },
 
     async get_my_messages() {
@@ -400,9 +416,9 @@ export function getMemberExecutors(ctx: MemberToolContext): Record<string, ToolE
             .eq("member_id", uid),
         ]);
       return JSON.stringify({
-        name_change_requests: nameChanges ?? [],
-        verification_requests: verifications ?? [],
-        reciprocity_requests: reciprocity ?? [],
+        name_change_requests: readableStatus(nameChanges),
+        verification_requests: readableStatus(verifications),
+        reciprocity_requests: readableStatus(reciprocity),
       });
     },
 

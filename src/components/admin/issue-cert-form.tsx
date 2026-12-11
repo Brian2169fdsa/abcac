@@ -1,11 +1,14 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
 import { issueCertification } from "@/app/(admin)/admin/members/[id]/cert-actions";
 import { searchMembers } from "@/app/(admin)/admin/members/member-search-actions";
+import { businessToday } from "@/lib/admin-reports";
+import { addMonths } from "@/lib/schedules";
 
 const field =
   "h-11 w-full rounded-lg border border-line bg-bg px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";
@@ -21,7 +24,11 @@ const ERRORS: Record<string, string> = {
   bad_request: "Check the form and try again.",
 };
 
-/** An approved initial/renewal application with no certificate issued for it yet. */
+/**
+ * An approved INITIAL application with no certificate issued for it yet.
+ * Approved renewals are not offered here: they extend the existing credential
+ * on the Renewals page.
+ */
 export interface PendingIssuance {
   id: string;
   certType: string;
@@ -29,15 +36,29 @@ export interface PendingIssuance {
   reviewedAt: string | null;
 }
 
-function todayISO() {
-  return new Date().toISOString().slice(0, 10);
+/** A notice about the `issueFor` link when its application cannot be issued here. */
+export interface IssueForNotice {
+  text: string;
+  href?: string;
+  linkLabel?: string;
 }
 
-/** Adds `months` calendar months to an ISO date, returned as an ISO date. */
-function addMonthsISO(dateISO: string, months: number): string {
-  const d = new Date(dateISO + "T00:00:00Z");
-  d.setUTCMonth(d.getUTCMonth() + months);
-  return d.toISOString().slice(0, 10);
+/**
+ * The credential's renewal cycle from cert_schedules, or null when it has no
+ * usable schedule. There is no default: without a schedule staff enter the
+ * expiration date themselves.
+ */
+function cycleMonthsFor(scheduleMonths: Record<string, number>, certType: string): number | null {
+  const key = certType.trim().toLowerCase();
+  const found = Object.entries(scheduleMonths).find(([type]) => type.trim().toLowerCase() === key)?.[1];
+  return typeof found === "number" && Number.isInteger(found) && found > 0 ? found : null;
+}
+
+/** Issue date (today, Arizona) and the schedule-based expiration ("" without a schedule). */
+function prefillDates(scheduleMonths: Record<string, number>, certType: string): { issued: string; expiration: string } {
+  const issued = businessToday();
+  const months = cycleMonthsFor(scheduleMonths, certType);
+  return { issued, expiration: months === null ? "" : addMonths(issued, months) };
 }
 
 /**
@@ -47,30 +68,44 @@ function addMonthsISO(dateISO: string, months: number): string {
  * On a member page pass `defaultMemberId` (+ that member in `members` for the
  * label): the member is fixed. Without it the form shows a search-by-name/email
  * lookup (searchMembers) instead of loading every profile into a dropdown.
+ *
+ * `issueFor` (the member page's `?issueFor=<applicationId>` link from the
+ * Applications pages) preselects that approved application: the credential,
+ * the issue date and — when the credential has a cert_schedules row — the
+ * expiration date are filled in.
  */
 export function IssueCertForm({
   members = [],
   defaultMemberId,
   pendingApplications = [],
   scheduleMonths = {},
+  issueFor = null,
+  issueForNotice = null,
 }: {
   /** Labels for known members; only needed with `defaultMemberId`. */
   members?: { id: string; label: string }[];
   /** The member page's member: fixes the recipient and hides the lookup. */
   defaultMemberId?: string;
-  /** Approved applications for this member still awaiting a certificate. */
+  /** Approved INITIAL applications for this member still awaiting a certificate. */
   pendingApplications?: PendingIssuance[];
-  /** credential_type -> renewal_cycle_months, from cert_schedules (falls back to 24). */
+  /** credential_type -> renewal_cycle_months, from cert_schedules. No entry = no default expiration. */
   scheduleMonths?: Record<string, number>;
+  /** Application id from `?issueFor=`; preselected when it is in `pendingApplications`. */
+  issueFor?: string | null;
+  /** Shown when `issueFor` names an application that cannot be issued here. */
+  issueForNotice?: IssueForNotice | null;
 }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [isError, setIsError] = useState(false);
-  const [sourceApplicationId, setSourceApplicationId] = useState<string | null>(null);
-  const [credential, setCredential] = useState("");
-  const [issuedDate, setIssuedDate] = useState("");
-  const [expirationDate, setExpirationDate] = useState("");
+  // Preselect the application named in the URL (member page only).
+  const preselected = issueFor ? pendingApplications.find((app) => app.id === issueFor) ?? null : null;
+  const [initialDates] = useState(() => (preselected ? prefillDates(scheduleMonths, preselected.certType) : { issued: "", expiration: "" }));
+  const [sourceApplicationId, setSourceApplicationId] = useState<string | null>(preselected?.id ?? null);
+  const [credential, setCredential] = useState(preselected?.certType ?? "");
+  const [issuedDate, setIssuedDate] = useState(initialDates.issued);
+  const [expirationDate, setExpirationDate] = useState(initialDates.expiration);
 
   // Member lookup (only when no member comes from the page).
   const fixedMember = defaultMemberId
@@ -110,14 +145,24 @@ export function IssueCertForm({
   }
 
   function quickIssue(app: PendingIssuance) {
-    const issued = todayISO();
-    const months = scheduleMonths[app.certType] ?? 24;
+    const dates = prefillDates(scheduleMonths, app.certType);
     setSourceApplicationId(app.id);
     setCredential(app.certType);
-    setIssuedDate(issued);
-    setExpirationDate(addMonthsISO(issued, months));
+    setIssuedDate(dates.issued);
+    setExpirationDate(dates.expiration);
     setMsg(null);
   }
+
+  // Choosing a different credential by hand drops the link to the application.
+  function onCredentialChange(next: string) {
+    setCredential(next);
+    const linked = pendingApplications.find((app) => app.id === sourceApplicationId);
+    if (linked && linked.certType !== next) setSourceApplicationId(null);
+  }
+
+  const noSchedule = Boolean(credential) && cycleMonthsFor(scheduleMonths, credential) === null;
+  // The application's credential may not be one of the standard options.
+  const credentialOptions: string[] = credential && !(CREDENTIALS as readonly string[]).includes(credential) ? [credential, ...CREDENTIALS] : [...CREDENTIALS];
 
   async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -132,6 +177,15 @@ export function IssueCertForm({
 
     if (!memberId || !credential) {
       setMsg("Select a member and a credential.");
+      setIsError(true);
+      return;
+    }
+    if (!expirationDate) {
+      setMsg(
+        noSchedule
+          ? `Enter the expiration date. There is no renewal schedule for ${credential}, so it could not be filled in for you.`
+          : "Enter the expiration date.",
+      );
       setIsError(true);
       return;
     }
@@ -211,6 +265,14 @@ export function IssueCertForm({
 
   return (
     <form onSubmit={onSubmit} className="max-w-2xl space-y-4 rounded-xl border border-line bg-surface p-6">
+      {issueForNotice && (
+        <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">
+          {issueForNotice.text}{" "}
+          {issueForNotice.href && (
+            <Link href={issueForNotice.href} className="font-semibold underline">{issueForNotice.linkLabel ?? "Open"}</Link>
+          )}
+        </p>
+      )}
       {pendingApplications.length > 0 && (
         <div className="rounded-lg border border-brand/20 bg-brand/[0.04] p-4">
           <div className="mb-2 text-sm font-semibold text-ink">Approved — awaiting a certificate</div>
@@ -224,11 +286,11 @@ export function IssueCertForm({
                   sourceApplicationId === app.id ? "border-brand bg-brand text-white" : "border-brand/30 bg-white text-brand hover:bg-brand/10"
                 }`}
               >
-                Issue {app.certType} ({app.appType === "renewal" ? "renewal" : "initial"})
+                Issue {app.certType} (initial)
               </button>
             ))}
           </div>
-          <p className="mt-2 text-xs text-muted">Fills the credential, issue date, and expiration below from that application. Confirm the certificate number, then issue.</p>
+          <p className="mt-2 text-xs text-muted">Fills the credential and issue date below from that application, and the expiration date from the credential&apos;s renewal schedule. Add the certificate number, check the dates, then issue. Approved renewals are not listed here: approve them on the Renewals page.</p>
         </div>
       )}
 
@@ -279,9 +341,9 @@ export function IssueCertForm({
 
       <label className="block">
         <span className="mb-1.5 block text-sm font-semibold">Credential</span>
-        <select name="credential" className={field} value={credential} onChange={(e) => setCredential(e.target.value)}>
+        <select name="credential" className={field} value={credential} onChange={(e) => onCredentialChange(e.target.value)}>
           <option value="" disabled>— Select credential —</option>
-          {CREDENTIALS.map((c) => (
+          {credentialOptions.map((c) => (
             <option key={c} value={c}>{c}</option>
           ))}
         </select>
@@ -305,9 +367,14 @@ export function IssueCertForm({
         </label>
         <label className="block">
           <span className="mb-1.5 block text-sm font-semibold">Expiration Date</span>
-          <input name="expiration_date" type="date" className={field} value={expirationDate} onChange={(e) => setExpirationDate(e.target.value)} />
+          <input name="expiration_date" type="date" required className={field} value={expirationDate} onChange={(e) => setExpirationDate(e.target.value)} />
         </label>
       </div>
+      {noSchedule && (
+        <p className="text-xs text-amber-800">
+          There is no renewal schedule for {credential} on the Cert Schedules page, so no expiration date is suggested. Enter it yourself.
+        </p>
+      )}
 
       <label className="block">
         <span className="mb-1.5 block text-sm font-semibold">

@@ -2,8 +2,8 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { getProductBySlug, getProducts } from "@/lib/catalog";
 import { pushTaskToClickUp } from "@/lib/clickup";
 import { sendEmail } from "@/lib/email";
+import { paymentReceiptEmail } from "@/lib/email-templates";
 import { applicationTypeForProduct } from "@/lib/portal-routing";
-import { siteConfig } from "@/lib/site-config";
 import { TESTING_PRODUCT_BY_MODE, isTestingMode } from "@/lib/testing-requests";
 
 // ── Offline (check / money order / cash) payments ────────────────────────────
@@ -499,26 +499,26 @@ async function notify(admin: SupabaseClient, p: NormalizedOfflinePayment, target
     console.error("offline payment notification skipped:", err);
   }
 
-  // Receipt email — same shape as the webhook's member receipt. sendEmail is a
-  // no-op when RESEND_API_KEY is unset and never throws.
+  // Receipt email (template: paymentReceiptEmail). sendEmail is a no-op when
+  // RESEND_API_KEY is unset and never throws.
   if (!target.payer.email) return;
   try {
-    const productName = escapeHtml(target.productName);
-    const html = `
-<div style="font-family:sans-serif;max-width:560px;margin:0 auto;color:#111">
-  <h2 style="color:#861f24">ABCAC Payment Receipt</h2>
-  <p>${target.payer.firstName && target.payer.firstName !== "Member" ? `Hi ${escapeHtml(target.payer.firstName)},` : "Hi,"}</p>
-  <p>We received your payment for <strong>${productName}</strong> and recorded it on your ABCAC account.</p>
-  <table style="border-collapse:collapse;width:100%;margin:16px 0">
-    <tr><td style="padding:8px 0;border-bottom:1px solid #e5e7eb;color:#6b7280">Product</td><td style="padding:8px 0;border-bottom:1px solid #e5e7eb;text-align:right">${productName}</td></tr>
-    <tr><td style="padding:8px 0;border-bottom:1px solid #e5e7eb;color:#6b7280">Paid by</td><td style="padding:8px 0;border-bottom:1px solid #e5e7eb;text-align:right">${escapeHtml(offlinePaymentSummary(p.method, p.reference))}</td></tr>
-    <tr><td style="padding:8px 0;border-bottom:1px solid #e5e7eb;color:#6b7280">Received</td><td style="padding:8px 0;border-bottom:1px solid #e5e7eb;text-align:right">${escapeHtml(p.receivedOn)}</td></tr>
-    <tr><td style="padding:8px 0;color:#6b7280">Amount paid</td><td style="padding:8px 0;text-align:right"><strong>${escapeHtml(formatMoney(p.amountCents))}</strong></td></tr>
-  </table>
-  <p style="color:#6b7280;font-size:14px">Questions? Contact <a href="${siteConfig.contact.emailHref}">${siteConfig.contact.email}</a> or ${siteConfig.contact.phone}.</p>
-  <p style="color:#6b7280;font-size:12px;margin-top:24px">${siteConfig.shortName} &mdash; ${siteConfig.name}</p>
-</div>`.trim();
-    await sendEmail({ to: target.payer.email, subject: "Your ABCAC payment receipt", html });
+    const receipt = paymentReceiptEmail({
+      firstName: target.payer.firstName,
+      productName: target.productName,
+      amount: formatMoney(p.amountCents),
+      paidBy: offlinePaymentSummary(p.method, p.reference),
+      receivedOn: p.receivedOn,
+      portalPath:
+        p.targetType === "testing_request"
+          ? "/account/testing"
+          : p.targetType === "application"
+            ? "/account/applications"
+            : p.targetType === "invoice"
+              ? "/account/invoices"
+              : "/account/requests",
+    });
+    await sendEmail({ to: target.payer.email, ...receipt });
   } catch (err) {
     console.error("offline payment receipt email skipped:", err);
   }
@@ -594,8 +594,4 @@ export async function recordOfflinePayment(
 
   await notify(admin, p, target);
   return { ok: true, paymentId, targetTable, duplicate: false, input: p };
-}
-
-function escapeHtml(s: string) {
-  return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c] as string));
 }

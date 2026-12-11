@@ -119,6 +119,16 @@ describe("POST /api/contact", () => {
     await expect(res.json()).resolves.toEqual({ ok: true });
     expect(insertMock).toHaveBeenCalledTimes(1); // persisted regardless of email
     expect(fetchSpy).toHaveBeenCalledTimes(1);
+    // The sender comes from the environment (never hard-coded here) and
+    // replies go to the visitor.
+    process.env.RESEND_FROM_EMAIL = "Board Office <office@mail.example.org>";
+    await POST(makeReq(valid));
+    const sent = JSON.parse((fetchSpy.mock.calls[1][1] as RequestInit).body as string);
+    delete process.env.RESEND_FROM_EMAIL;
+    expect(sent.from).toBe("Board Office <office@mail.example.org>");
+    expect(sent.reply_to).toBe(valid.email);
+    expect(sent.subject).toBe(`Website contact from ${valid.name}`);
+    expect(sent.text).toContain(valid.message);
   });
 
   it("still returns ok (persisted) when the email send throws", async () => {

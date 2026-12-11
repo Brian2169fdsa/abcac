@@ -4,13 +4,15 @@
 // reminders (90/60/30 days), CEU-deadline alerts, document-request nudges, and
 // task-due reminders — each delivered once (deduped via reminder_log) as both an
 // in-portal message and an email (email no-op until RESEND_API_KEY is set).
+// Deactivated accounts are never sent reminders.
 //
 // Auth: Vercel attaches `Authorization: Bearer $CRON_SECRET` to cron requests.
 // We require it, so the endpoint can't be triggered anonymously. Returns 503
 // until CRON_SECRET is configured (fail closed).
 
 import { createSupabaseAdminClient } from "@/lib/supabase/server";
-import { runRemindersForAll } from "@/lib/reminders-runner";
+import { runRemindersForMembers } from "@/lib/reminders-runner";
+import { collectReminderMemberIds } from "@/lib/automation/reminder-recipients";
 import { runAutomationSweep } from "@/lib/automation/sweep";
 
 export const runtime = "nodejs";
@@ -28,7 +30,11 @@ export async function GET(request: Request): Promise<Response> {
 
   try {
     const admin = createSupabaseAdminClient();
-    const summary = await runRemindersForAll(admin);
+    // Recipients are collected here (paged past 1,000 rows, deactivated
+    // accounts left out); delivery, notification preferences and the
+    // reminder_log once-only guard stay with the reminder engine.
+    const memberIds = await collectReminderMemberIds(admin);
+    const summary = await runRemindersForMembers(admin, memberIds, null);
     // Also run the automation scan-sweep here so it shares this daily schedule
     // (no extra Vercel cron entry). Best-effort: never fail reminders over it.
     let sweep: Record<string, unknown> | { error: string };

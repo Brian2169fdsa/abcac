@@ -48,13 +48,18 @@ export async function profileIdForEmail(
 ): Promise<string | null> {
   const e = (email ?? "").trim();
   if (!e) return null;
+  // `_` and `%` are LIKE wildcards (and `_` is common in addresses): escape
+  // them, then confirm the match exactly so a look-alike address can never
+  // attribute a stranger's message to a member.
+  const pattern = e.replace(/[\\%_]/g, "\\$&");
   const { data } = await admin
     .from("profiles")
-    .select("id")
-    .ilike("email", e)
-    .limit(1)
-    .maybeSingle();
-  return (data as { id?: string } | null)?.id ?? null;
+    .select("id,email")
+    .ilike("email", pattern)
+    .limit(5);
+  const rows = (Array.isArray(data) ? data : data ? [data] : []) as { id?: string; email?: string | null }[];
+  const exact = rows.find((r) => typeof r.email !== "string" || r.email.trim().toLowerCase() === e.toLowerCase());
+  return exact?.id ?? null;
 }
 
 // --- Category heuristic ---------------------------------------------------------

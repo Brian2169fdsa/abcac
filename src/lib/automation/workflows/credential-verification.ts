@@ -13,8 +13,10 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { DispatchInput, RuleResult } from "../types";
+import { isPastExpiration } from "@/lib/directory";
+import { DEACTIVATED_ANOMALY, isMemberDeactivated } from "../member-status";
 
-export const CREDENTIAL_VERIFICATION_RULE_VERSION = "credver-1";
+export const CREDENTIAL_VERIFICATION_RULE_VERSION = "credver-2";
 
 interface RequestRow {
   id: string;
@@ -29,6 +31,7 @@ interface CertRow {
   cert_type: string | null;
   cert_number: string | null;
   status: string | null;
+  expiration_date: string | null;
 }
 
 export async function credentialVerificationRule(
@@ -60,13 +63,35 @@ export async function credentialVerificationRule(
 
   const { data: certData } = await admin
     .from("certifications")
-    .select("id,member_id,cert_type,cert_number,status")
+    .select("id,member_id,cert_type,cert_number,status,expiration_date")
     .eq("cert_number", certNo);
   const certs = (certData as CertRow[] | null) ?? [];
   const active = certs.filter((c) => (c.status ?? "").toLowerCase() === "active");
 
   if (active.length === 1) {
     const cert = active[0];
+    // "Active" on the row is not enough to tell a third party the credential
+    // is valid: nothing flips the status when the expiration date passes (the
+    // public directory applies the same test), and a deactivated account is
+    // never confirmed automatically. Both go to a human — never an auto-deny.
+    if (isPastExpiration(cert.expiration_date)) {
+      return {
+        decisive: true,
+        tier: "escalate",
+        ruleVersion: CREDENTIAL_VERIFICATION_RULE_VERSION,
+        anomalies: ["past_expiration"],
+        summary: `Cert # ${certNo} is marked active but its expiration date (${cert.expiration_date}) has passed — needs manual review.`,
+      };
+    }
+    if (await isMemberDeactivated(admin, cert.member_id)) {
+      return {
+        decisive: true,
+        tier: "escalate",
+        ruleVersion: CREDENTIAL_VERIFICATION_RULE_VERSION,
+        anomalies: [DEACTIVATED_ANOMALY],
+        summary: `Cert # ${certNo} matches an active certification but the holder's account is deactivated — needs manual review.`,
+      };
+    }
     return {
       decisive: true,
       tier: "auto",

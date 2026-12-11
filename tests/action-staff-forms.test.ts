@@ -20,7 +20,10 @@ vi.mock("next/cache", () => ({ revalidatePath: (p: string) => revalidatePath(p) 
 vi.mock("@/app/(admin)/admin/approvals/approve-account", () => ({
   sendApprovalCredentialsEmail: (id: string) => sendApprovalCredentialsEmail(id),
 }));
-vi.mock("@/lib/email", () => ({ sendEmail: (m: unknown) => sendEmail(m) }));
+vi.mock("@/lib/email", () => ({
+  sendEmail: (m: unknown) => sendEmail(m),
+  deliverEmail: async (m: unknown) => ((await sendEmail(m)) ? { ok: true, id: null } : { ok: false, skipped: true, reason: "not_configured" }),
+}));
 vi.mock("@/lib/automation/workflows/cert-sync-apply", () => ({ applyCertSyncPlan: vi.fn() }));
 
 import { createMemberInvoice } from "@/app/(admin)/admin/members/[id]/billing-actions";
@@ -66,7 +69,7 @@ beforeEach(() => {
 // ── Access control, shared ───────────────────────────────────────────────────
 describe.each([
   ["createMemberInvoice", () => createMemberInvoice("m1", { description: "Renewal Fee", amount: 150 })],
-  ["issueCertification", () => issueCertification("m1", { credential: "CADAC" })],
+  ["issueCertification", () => issueCertification("m1", { credential: "CADAC", expirationDate: "2028-03-01" })],
   ["setApplicationStatus", () => setApplicationStatus("app1", "approved")],
   ["searchMembers", () => searchMembers("jane")],
   ["sendMemberMessage", () => sendMemberMessage("m1", "Hello", "Body")],
@@ -159,8 +162,9 @@ describe("createMemberInvoice", () => {
 
 // ── issueCertification ───────────────────────────────────────────────────────
 describe("issueCertification", () => {
-  const world = (over: { app?: unknown; issued?: unknown[]; insertError?: unknown } = {}): ResultFor => (table, op) => {
-    if (table === "profiles") return { data: { id: "m1" } };
+  const EXP = "2028-03-01";
+  const world = (over: { app?: unknown; issued?: unknown[]; insertError?: unknown; accountStatus?: string | null } = {}): ResultFor => (table, op) => {
+    if (table === "profiles") return { data: { id: "m1", account_status: over.accountStatus === undefined ? "approved" : over.accountStatus } };
     if (table === "applications") return { data: over.app ?? null };
     if (table === "certifications" && op === "select") return { data: over.issued ?? [] };
     if (table === "certifications" && op === "insert") {
@@ -170,18 +174,20 @@ describe("issueCertification", () => {
   };
 
   it.each([
-    ["no member", "", { credential: "CADAC" }],
-    ["no credential", "m1", { credential: "" }],
-    ["unknown credential", "m1", { credential: "WIZARD" }],
-    ["non-string field", "m1", { credential: "CADAC", certNumber: 42 as unknown as string }],
-    ["malformed issued date", "m1", { credential: "CADAC", issuedDate: "03/01/2026" }],
+    ["no member", "", { credential: "CADAC", expirationDate: EXP }],
+    ["no credential", "m1", { credential: "", expirationDate: EXP }],
+    ["unknown credential", "m1", { credential: "WIZARD", expirationDate: EXP }],
+    ["non-string field", "m1", { credential: "CADAC", expirationDate: EXP, certNumber: 42 as unknown as string }],
+    ["malformed issued date", "m1", { credential: "CADAC", expirationDate: EXP, issuedDate: "03/01/2026" }],
     ["impossible expiration date", "m1", { credential: "CADAC", expirationDate: "2026-02-31" }],
+    ["no expiration date (nothing is defaulted)", "m1", { credential: "CADAC", issuedDate: "2026-03-01" }],
+    ["a blank expiration date", "m1", { credential: "CADAC", expirationDate: "  " }],
     ["expiration before issue", "m1", { credential: "CADAC", issuedDate: "2026-03-01", expirationDate: "2026-02-01" }],
-    ["over-long certificate number", "m1", { credential: "CADAC", certNumber: "9".repeat(65) }],
-    ["certificate file in ANOTHER member's folder", "m1", { credential: "CADAC", certificatePath: "m2/certs/1_cert.pdf" }],
-    ["certificate file outside certs/", "m1", { credential: "CADAC", certificatePath: "m1/1_cert.pdf" }],
-    ["certificate path traversal", "m1", { credential: "CADAC", certificatePath: "m1/certs/../../m2/x.pdf" }],
-    ["certificate file with a bad extension", "m1", { credential: "CADAC", certificatePath: "m1/certs/1_cert.exe" }],
+    ["over-long certificate number", "m1", { credential: "CADAC", expirationDate: EXP, certNumber: "9".repeat(65) }],
+    ["certificate file in ANOTHER member's folder", "m1", { credential: "CADAC", expirationDate: EXP, certificatePath: "m2/certs/1_cert.pdf" }],
+    ["certificate file outside certs/", "m1", { credential: "CADAC", expirationDate: EXP, certificatePath: "m1/1_cert.pdf" }],
+    ["certificate path traversal", "m1", { credential: "CADAC", expirationDate: EXP, certificatePath: "m1/certs/../../m2/x.pdf" }],
+    ["certificate file with a bad extension", "m1", { credential: "CADAC", expirationDate: EXP, certificatePath: "m1/certs/1_cert.exe" }],
   ])("refuses %s before touching the database", async (_n, memberId, input) => {
     setup({ user: { id: "a1" }, callerRole: "admin", adminResult: world() });
     expect(await issueCertification(memberId, input)).toMatchObject({ ok: false, error: "bad_request" });
@@ -190,8 +196,25 @@ describe("issueCertification", () => {
 
   it("returns not_found for an unknown member", async () => {
     setup({ user: { id: "a1" }, callerRole: "admin" });
-    expect(await issueCertification("m1", { credential: "CADAC" })).toMatchObject({ ok: false, error: "not_found" });
+    expect(await issueCertification("m1", { credential: "CADAC", expirationDate: EXP })).toMatchObject({ ok: false, error: "not_found" });
     expect(admin().callsFor("certifications", "insert")).toHaveLength(0);
+  });
+
+  it.each([
+    ["pending", "pending review"],
+    ["rejected", "rejected"],
+    ["deactivated", "deactivated"],
+    [null, "not approved"],
+    ["something_else", "not approved"],
+  ])("refuses a member whose account is %s — no certification, no audit", async (accountStatus, words) => {
+    setup({ user: { id: "a1" }, callerRole: "admin", adminResult: world({ accountStatus }) });
+    const res = await issueCertification("m1", { credential: "CADAC", certNumber: "1", issuedDate: "2026-03-01", expirationDate: EXP });
+    expect(res).toMatchObject({ ok: false, error: "account_not_approved" });
+    expect((res as { message?: string }).message).toContain(words);
+    expect(admin().callsFor("applications")).toHaveLength(0);
+    expect(admin().callsFor("certifications")).toHaveLength(0);
+    expect(audits()).toHaveLength(0);
+    expect(revalidatePath).not.toHaveBeenCalled();
   });
 
   it("admin: inserts an active certification, audits with the new id, revalidates", async () => {
@@ -230,13 +253,13 @@ describe("issueCertification", () => {
     expect(revalidatePath).toHaveBeenCalledWith("/admin/applications");
   });
 
-  it("links an approved application of the same member and credential", async () => {
+  it.each(["initial", "initial_certification"])("links an approved %s application of the same member and credential", async (appType) => {
     setup({
       user: { id: "a1" },
       callerRole: "superadmin",
-      adminResult: world({ app: { id: "app1", member_id: "m1", app_type: "renewal", cert_type: "CCS", status: "approved" } }),
+      adminResult: world({ app: { id: "app1", member_id: "m1", app_type: appType, cert_type: "CCS", status: "approved" } }),
     });
-    expect(await issueCertification("m1", { credential: "CCS", sourceApplicationId: "app1" })).toEqual({ ok: true, certificationId: "c1" });
+    expect(await issueCertification("m1", { credential: "CCS", expirationDate: EXP, sourceApplicationId: "app1" })).toEqual({ ok: true, certificationId: "c1" });
     const lookup = admin().callsFor("applications", "select")[0];
     expect(lookup.filters).toEqual([{ col: "id", val: "app1" }, { col: "member_id", val: "m1" }]);
     expect(admin().callsFor("certifications", "insert")[0].payload).toMatchObject({ source_application_id: "app1", cert_type: "CCS" });
@@ -245,14 +268,26 @@ describe("issueCertification", () => {
 
   it.each([
     ["an application that is not this member's", null, "application_not_found"],
-    ["an application that is not approved", { app_type: "renewal", cert_type: "CCS", status: "under_review" }, "application_not_approved"],
+    ["an application that is not approved", { app_type: "initial", cert_type: "CCS", status: "under_review" }, "application_not_approved"],
+    ["an approved RENEWAL application (renewals extend the credential)", { app_type: "renewal", cert_type: "CCS", status: "approved" }, "renewal_application"],
+    ["a renewal application that is not approved either", { app_type: "renewal", cert_type: "CCS", status: "under_review" }, "renewal_application"],
     ["a non-issuance application type", { app_type: "name_change", cert_type: "CCS", status: "approved" }, "application_not_approved"],
     ["an application for another credential", { app_type: "initial", cert_type: "CADAC", status: "approved" }, "credential_mismatch"],
   ])("refuses %s — no certification, no audit", async (_n, app, error) => {
     setup({ user: { id: "a1" }, callerRole: "admin", adminResult: world({ app }) });
-    expect(await issueCertification("m1", { credential: "CCS", sourceApplicationId: "app1" })).toMatchObject({ ok: false, error });
+    expect(await issueCertification("m1", { credential: "CCS", expirationDate: EXP, sourceApplicationId: "app1" })).toMatchObject({ ok: false, error });
     expect(admin().callsFor("certifications", "insert")).toHaveLength(0);
     expect(audits()).toHaveLength(0);
+  });
+
+  it("a renewal application is refused with a message pointing to the Renewals page", async () => {
+    setup({
+      user: { id: "a1" },
+      callerRole: "admin",
+      adminResult: world({ app: { app_type: "renewal", cert_type: "CCS", status: "approved" } }),
+    });
+    const res = await issueCertification("m1", { credential: "CCS", expirationDate: EXP, sourceApplicationId: "app1" });
+    expect((res as { message?: string }).message).toContain("Renewals page");
   });
 
   it("refuses a second certificate for the same application", async () => {
@@ -261,13 +296,13 @@ describe("issueCertification", () => {
       callerRole: "admin",
       adminResult: world({ app: { app_type: "initial", cert_type: "CCS", status: "approved" }, issued: [{ id: "c0" }] }),
     });
-    expect(await issueCertification("m1", { credential: "CCS", sourceApplicationId: "app1" })).toMatchObject({ ok: false, error: "already_issued" });
+    expect(await issueCertification("m1", { credential: "CCS", expirationDate: EXP, sourceApplicationId: "app1" })).toMatchObject({ ok: false, error: "already_issued" });
     expect(admin().callsFor("certifications", "insert")).toHaveLength(0);
   });
 
   it("explains a duplicate (credential, number) and does not audit", async () => {
     setup({ user: { id: "a1" }, callerRole: "admin", adminResult: world({ insertError: { code: "23505", message: "duplicate key" } }) });
-    expect(await issueCertification("m1", { credential: "CADAC", certNumber: "52" })).toMatchObject({ ok: false, error: "duplicate_cert_number" });
+    expect(await issueCertification("m1", { credential: "CADAC", certNumber: "52", expirationDate: EXP })).toMatchObject({ ok: false, error: "duplicate_cert_number" });
     expect(audits()).toHaveLength(0);
     expect(revalidatePath).not.toHaveBeenCalled();
   });
@@ -336,7 +371,8 @@ describe("setApplicationStatus", () => {
 
   it("reports a concurrent change instead of auditing a write that did not happen", async () => {
     setup({ user: { id: "a1" }, callerRole: "admin", adminResult: world({ status: "submitted", member_id: "m1" }, []) });
-    expect(await setApplicationStatus("app1", "rejected")).toMatchObject({ ok: false, error: "application_changed" });
+    // A rejection carries the note the member reads (see action-application-decision.test.ts).
+    expect(await setApplicationStatus("app1", "rejected", "Supervised hours are missing.")).toMatchObject({ ok: false, error: "application_changed" });
     expect(audits()).toHaveLength(0);
     expect(revalidatePath).not.toHaveBeenCalled();
   });

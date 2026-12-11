@@ -15,6 +15,18 @@
 ALTER TABLE public.verification_requests
   ADD COLUMN IF NOT EXISTS admin_notes TEXT;
 
+-- 1b. A "Not Verified" decision is stored as status = 'rejected' (015,
+--     decide-verification.ts, the set_verification_result automation). The repo
+--     schema treats verification_requests.status as free text, but the pre-repo
+--     schema the live database was first built from declared
+--       CHECK (status IN ('pending','sent','completed'))
+--     which rejects that value — the decision this note belongs to would fail
+--     with "violates check constraint" (reproduced in the local dry run,
+--     docs/ship/07-migration-dry-run.md). Same class as 044 / 045 / 057: drop it
+--     to match the repo schema. No-op where the constraint does not exist.
+ALTER TABLE public.verification_requests
+  DROP CONSTRAINT IF EXISTS verification_requests_status_check;
+
 -- 2. Members must not be able to write the staff note on their own request.
 --    Same function as 029, with admin_notes pinned alongside the other
 --    decision columns.

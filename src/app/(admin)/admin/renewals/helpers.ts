@@ -73,3 +73,25 @@ export function stageTabs(
     })),
   ];
 }
+
+/**
+ * Plain-English CEU shortfall for one credential ("18 more hours, 1 more ethics
+ * hour"), or null when the schedule's requirement is met. Numbers come from
+ * computeCompliance against that credential's cert_schedules row.
+ */
+export function ceuShortfallText(c: {
+  compliant: boolean;
+  remaining: number;
+  ethicsRemaining: number;
+  culturalRemaining: number;
+  totalApproved: number;
+  requiredTotal: number;
+}): string | null {
+  if (c.compliant) return null;
+  const hours = (n: number) => `${n} more ${n === 1 ? "hour" : "hours"}`;
+  const parts: string[] = [];
+  if (c.remaining > 0) parts.push(`${hours(c.remaining)} needed (${c.totalApproved} of ${c.requiredTotal} approved)`);
+  if (c.ethicsRemaining > 0) parts.push(`${hours(c.ethicsRemaining)} of ethics`);
+  if (c.culturalRemaining > 0) parts.push(`${hours(c.culturalRemaining)} of cultural diversity`);
+  return parts.length ? parts.join(", ") : null;
+}

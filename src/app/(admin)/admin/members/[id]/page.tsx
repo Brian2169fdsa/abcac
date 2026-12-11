@@ -108,10 +108,20 @@ function StatusBadge({ status }: { status: string | null | undefined }) {
   );
 }
 
-export default async function MemberDetailPage({ params }: { params: { id: string } }) {
+export default async function MemberDetailPage({
+  params,
+  searchParams,
+}: {
+  params: { id: string };
+  searchParams?: Record<string, string | string[] | undefined>;
+}) {
   const viewer = await requireStaff();
   const sb = createSupabaseServerClient();
   const memberId = params.id;
+  // `?issueFor=<applicationId>` — the Applications pages link here to issue the
+  // credential for one approved application.
+  const issueForParam = searchParams?.issueFor;
+  const issueFor = (Array.isArray(issueForParam) ? issueForParam[0] : issueForParam)?.trim() || null;
 
   const profile = await safeOne<any>(
     sb.from("profiles").select("*").eq("id", memberId).maybeSingle(),
@@ -203,18 +213,45 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
   const primarySchedule = findScheduleFor(schedules as CertSchedule[], primaryCredential);
   const requirements = requirementsFromSchedule(primarySchedule);
 
-  // Approved initial/renewal applications with no certificate issued for them
-  // yet (tracked via certifications.source_application_id, migration 049) —
-  // surfaced as one-click "Issue" shortcuts on the form below.
+  // Approved INITIAL applications with no certificate issued for them yet
+  // (tracked via certifications.source_application_id, migration 049) —
+  // surfaced as one-click "Issue" shortcuts on the form below. Approved
+  // renewals are NOT offered there: a renewal extends the existing credential
+  // on the Renewals page, which also marks the application as fulfilled.
   const issuedApplicationIds = new Set(
     (certs as any[]).map((c) => c.source_application_id).filter((id): id is string => Boolean(id)),
   );
-  const pendingIssuance = (applications as any[])
-    .filter((a) => ["initial", "initial_certification", "renewal"].includes(a.app_type) && a.status === "approved" && a.cert_type && !issuedApplicationIds.has(a.id))
+  const awaitingCredential = (applications as any[]).filter(
+    (a) => a.status === "approved" && a.cert_type && !issuedApplicationIds.has(a.id),
+  );
+  const pendingIssuance = awaitingCredential
+    .filter((a) => ["initial", "initial_certification"].includes(a.app_type))
     .map((a) => ({ id: a.id as string, certType: a.cert_type as string, appType: a.app_type as string, reviewedAt: a.reviewed_at as string | null }));
+  const pendingRenewalTypes = awaitingCredential.filter((a) => a.app_type === "renewal").map((a) => a.cert_type as string);
+  const renewalsHref = profile.email ? `/admin/renewals?q=${encodeURIComponent(profile.email)}` : "/admin/renewals";
+  // The credential's renewal cycle, only where cert_schedules has one. No
+  // fallback: without a schedule the form leaves the expiration date empty.
   const scheduleMonths = Object.fromEntries(
-    (schedules as CertSchedule[]).map((s) => [s.credential_type, s.renewal_cycle_months ?? 24]),
+    (schedules as CertSchedule[])
+      .filter((s) => typeof s.renewal_cycle_months === "number" && s.renewal_cycle_months > 0)
+      .map((s) => [s.credential_type, s.renewal_cycle_months]),
   ) as Record<string, number>;
+  // Why an `issueFor` link could not preselect its application, when it could not.
+  const issueForApp = issueFor ? (applications as any[]).find((a) => a.id === issueFor) ?? null : null;
+  const issueForNotice =
+    !issueFor || pendingIssuance.some((a) => a.id === issueFor)
+      ? null
+      : !issueForApp
+        ? { text: "The application in this link does not belong to this member, so nothing was filled in." }
+        : issueForApp.app_type === "renewal"
+          ? {
+              text: "That application is a renewal. A renewal extends the existing credential instead of issuing a new certificate.",
+              href: renewalsHref,
+              linkLabel: "Approve it on the Renewals page",
+            }
+          : issuedApplicationIds.has(issueForApp.id)
+            ? { text: "A certificate has already been issued for that application." }
+            : { text: "That application is not an approved initial certification application, so a certificate cannot be issued for it yet." };
 
   const compliance = computeCompliance(
     (ceuRecords as any[]).map((r) => ({ hours: r.hours ?? null, category: r.category ?? null, status: r.status ?? null })),
@@ -462,11 +499,19 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
         />
         <div className="mt-4">
           <div className="mb-2 text-sm font-semibold">Issue a certification to this member</div>
-          <IssueCertForm members={memberOption} defaultMemberId={memberId} pendingApplications={pendingIssuance} scheduleMonths={scheduleMonths} />
+          <IssueCertForm
+            key={issueFor ?? "issue"}
+            members={memberOption}
+            defaultMemberId={memberId}
+            pendingApplications={pendingIssuance}
+            scheduleMonths={scheduleMonths}
+            issueFor={issueFor}
+            issueForNotice={issueForNotice}
+          />
         </div>
         <div className="mt-4">
           <div className="mb-2 text-sm font-semibold">Manage existing certifications</div>
-          <MemberCertManage memberId={memberId} certs={certs as any[]} />
+          <MemberCertManage memberId={memberId} certs={certs as any[]} pendingRenewalTypes={pendingRenewalTypes} renewalsHref={renewalsHref} />
         </div>
       </MemberDetailSection>
 
@@ -489,7 +534,7 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
       </MemberDetailSection>
 
       {/* 4. CEU records + compliance KPIs + per-record review */}
-      <MemberDetailSection title="Continuing Education (CEUs)">
+      <MemberDetailSection title="Continuing Education (CEUs)" id="ceus">
         <div className="mb-4 rounded-xl border border-line bg-surface p-5">
           <div className="flex items-center justify-between gap-4">
             <span className="font-semibold">Renewal compliance</span>
@@ -535,7 +580,7 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
       </MemberDetailSection>
 
       {/* 5. Documents + review + request-document */}
-      <MemberDetailSection title="Documents">
+      <MemberDetailSection title="Documents" id="documents">
         <DataTable
           head={["File", "Type", "Uploaded", "Status", "Review notes", "View", "Actions"]}
           rows={(documents as any[]).map((d) => [
@@ -569,7 +614,7 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
       </MemberDetailSection>
 
       {/* 6. Applications + status control */}
-      <MemberDetailSection title="Applications">
+      <MemberDetailSection title="Applications" id="applications">
         <DataTable
           head={["Type", "Credential", "Submitted", "Reviewed", "Est. completion", "Status", "Actions"]}
           rows={(applications as any[]).map((a) => [
@@ -579,12 +624,12 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
             fmt(a.reviewed_at),
             fmt(a.est_completion),
             <StatusBadge key="s" status={a.status} />,
-            <AppStatusControl key="a" id={a.id} status={a.status} />,
+            <AppStatusControl key="a" id={a.id} status={a.status} note={a.admin_notes ?? null} />,
           ])}
           empty="No applications submitted."
         />
         <div className="mt-4">
-          <div className="mb-2 text-sm font-semibold">Set reviewer notes &amp; estimated completion</div>
+          <div className="mb-2 text-sm font-semibold">Note to the member &amp; estimated completion</div>
           <MemberApplicationReview memberId={memberId} applications={applications as any[]} />
         </div>
       </MemberDetailSection>
@@ -717,7 +762,7 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
       </MemberDetailSection>
 
       {/* 10. Messages thread + send box scoped to this member */}
-      <MemberDetailSection title="Messages">
+      <MemberDetailSection title="Messages" id="messages">
         <DataTable
           head={["Date", "From", "Subject", "Message", "Read"]}
           rows={(messages as any[]).map((m) => [
@@ -736,7 +781,7 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
       </MemberDetailSection>
 
       {/* 11. Invoices + payments + create invoice scoped to this member */}
-      <MemberDetailSection title="Invoices">
+      <MemberDetailSection title="Invoices" id="invoices">
         <DataTable
           head={["Invoice #", "Description", "Amount", "Created", "Paid", "Status"]}
           rows={(invoices as any[]).map((inv) => [

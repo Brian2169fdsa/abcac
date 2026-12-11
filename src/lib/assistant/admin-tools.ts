@@ -1,6 +1,12 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { AssistantTool, ToolExecutor } from "./run";
 import { decideVerification } from "@/app/(admin)/admin/requests/decide-verification";
+import { approveMemberAccount, rejectMemberAccount } from "@/app/(admin)/admin/members/actions";
+import { reviewSubmission } from "@/app/(admin)/admin/documents/review-submission";
+import { issueCertification } from "@/app/(admin)/admin/members/[id]/cert-actions";
+import { sendMemberMessage } from "@/app/(admin)/admin/members/[id]/cockpit-actions";
+import { createMemberInvoice } from "@/app/(admin)/admin/members/[id]/billing-actions";
+import { paymentStatusLabel } from "@/lib/payment-status";
 import { getPlanningTools, getPlanningExecutors } from "./planning-tools";
 import { getAdminAnalytics } from "@/lib/admin-analytics";
 import { isAdminRole } from "@/lib/auth/roles";
@@ -8,13 +14,19 @@ import { isAdminRole } from "@/lib/auth/roles";
 /**
  * ADMIN tool definitions + executors for ABCAC staff.
  *
- * SECURITY: every WRITE executor re-checks `portal_role === 'admin'` on the
- * cookie-bound session before acting (the route already gated read access, but
- * we re-verify per-write so a privilege change mid-conversation can't be
- * exploited). Writes go through the service-role client (`admin`) mirroring the
- * existing admin components, and append a best-effort `admin_audit_log` entry.
- * The dedicated verification decision reuses the existing
- * `decideVerification` server action rather than reimplementing it.
+ * SECURITY: every WRITE executor (and the service-role analytics read)
+ * re-checks the staff role on the cookie-bound session before acting (the route
+ * already gated read access, but we re-verify per call so a privilege change
+ * mid-conversation can't be exploited).
+ *
+ * No executor here writes to the database itself. Each write hands off to the
+ * SAME server action the staff screens use (approveMemberAccount,
+ * rejectMemberAccount, reviewSubmission, issueCertification, sendMemberMessage,
+ * createMemberInvoice, decideVerification), so the assistant gets exactly the
+ * guards, compare-and-set checks, member notifications and admin_audit_log
+ * entries of the human flow — it can never do something the screen refuses
+ * (re-decide a settled record, touch a staff account as a plain admin, approve
+ * a deactivated account without lifting its sign-in ban, mint a duplicate cert).
  *
  * Admin find/get tools legitimately accept a member_id (admins see all members).
  */
@@ -190,7 +202,7 @@ export function getAdminTools(): AssistantTool[] {
 }
 
 export function getAdminExecutors(ctx: AdminToolContext): Record<string, ToolExecutor> {
-  const { sb, admin, uid } = ctx;
+  const { sb, admin } = ctx;
 
   /** Re-verify admin role on the cookie session before every write. */
   async function assertAdmin(): Promise<void> {
@@ -206,19 +218,13 @@ export function getAdminExecutors(ctx: AdminToolContext): Record<string, ToolExe
     if (!isAdminRole(profile?.portal_role)) throw new Error("Forbidden — admin role required.");
   }
 
-  async function audit(action: string, table: string, targetId: string | null, details?: unknown) {
-    try {
-      await admin.from("admin_audit_log").insert({
-        admin_id: uid,
-        action,
-        target_table: table,
-        target_id: targetId,
-        details: details ?? null,
-      });
-    } catch {
-      /* best-effort */
-    }
+  /** A staff-screen action's refusal, as the sentence the screen would show. */
+  function refusal(res: { error: string; message?: string }): Error {
+    return new Error(res.message ?? `Could not complete that: ${res.error.replace(/_/g, " ")}.`);
   }
+
+  /** snake_case status → words ("under_review" → "under review"). */
+  const words = (v: unknown) => (typeof v === "string" ? v.replace(/_/g, " ") : v);
 
   // Read-only / draft-only planning executors share the same RLS-scoped read
   // client + service client; they never write, so they need no admin re-check.
@@ -228,6 +234,8 @@ export function getAdminExecutors(ctx: AdminToolContext): Record<string, ToolExe
     ...planning,
 
     async get_analytics_trends() {
+      // Reads with the service-role client, so re-check the staff role first.
+      await assertAdmin();
       // Same source as the AI Agent Trends panel, so the chat and the charts agree.
       const a = await getAdminAnalytics(admin);
       const dollars = (cents: number) => Math.round(cents / 100);
@@ -342,7 +350,13 @@ export function getAdminExecutors(ctx: AdminToolContext): Record<string, ToolExe
     },
 
     async find_member(input) {
-      const q = String(input.query ?? "").trim();
+      // The text goes into a PostgREST or() filter: keep only characters a
+      // name or email can contain so it cannot add conditions or wildcards.
+      const q = String(input.query ?? "")
+        .replace(/[^A-Za-z0-9_\u00C0-\u024F@.'+ -]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 80);
       if (!q) throw new Error("query is required.");
       const { data } = await sb
         .from("profiles")
@@ -368,12 +382,22 @@ export function getAdminExecutors(ctx: AdminToolContext): Record<string, ToolExe
         sb.from("documents").select("*").eq("member_id", memberId),
         sb.from("invoices").select("*").eq("member_id", memberId),
       ]);
+      // Never hand identity/billing identifiers to the model.
+      const { ssn_last4: _ssn, stripe_customer_id: _stripe, ...shown } = (profile ?? {}) as Record<string, unknown>;
+      void _ssn;
+      void _stripe;
+      const readable = (rows: unknown[] | null) =>
+        ((rows ?? []) as Record<string, unknown>[]).map((r) => ({ ...r, status: words(r.status) }));
       return JSON.stringify({
-        profile: profile ?? null,
-        certifications: certs ?? [],
-        ceu_records: ceus ?? [],
-        documents: docs ?? [],
-        invoices: invoices ?? [],
+        profile: profile ? { ...shown, account_status: words(shown.account_status) } : null,
+        certifications: readable(certs),
+        ceu_records: readable(ceus),
+        documents: readable(docs),
+        // Same wording as the Billing screens (refunded, disputed, …).
+        invoices: ((invoices ?? []) as Record<string, unknown>[]).map((i) => ({
+          ...i,
+          status: paymentStatusLabel(i.status as string | null),
+        })),
       });
     },
 
@@ -381,22 +405,11 @@ export function getAdminExecutors(ctx: AdminToolContext): Record<string, ToolExe
       await assertAdmin();
       const memberId = String(input.member_id ?? "");
       if (!memberId) throw new Error("member_id is required.");
-      const { error } = await admin
-        .from("profiles")
-        .update({
-          account_status: "approved",
-          account_reviewed_at: new Date().toISOString(),
-          account_review_notes: null,
-        })
-        .eq("id", memberId);
-      if (error) throw new Error(error.message);
-      await admin
-        .from("certifications")
-        .update({ status: "active" })
-        .eq("member_id", memberId)
-        .eq("status", "pending");
-      await audit("account_approved", "profiles", memberId);
-      return "Account approved and pending certifications activated.";
+      // Only an account still awaiting review: never reactivates a deactivated
+      // account or re-decides one (that is the member page's own action).
+      const res = await approveMemberAccount(memberId, { expectStatus: "pending" });
+      if (!res.ok) throw refusal(res);
+      return res.message ?? "Account approved and pending certifications activated.";
     },
 
     async reject_account(input) {
@@ -404,16 +417,8 @@ export function getAdminExecutors(ctx: AdminToolContext): Record<string, ToolExe
       const memberId = String(input.member_id ?? "");
       const reason = String(input.reason ?? "");
       if (!memberId || !reason) throw new Error("member_id and reason are required.");
-      const { error } = await admin
-        .from("profiles")
-        .update({
-          account_status: "rejected",
-          account_reviewed_at: new Date().toISOString(),
-          account_review_notes: reason,
-        })
-        .eq("id", memberId);
-      if (error) throw new Error(error.message);
-      await audit("account_rejected", "profiles", memberId, { note: reason });
+      const res = await rejectMemberAccount(memberId, reason);
+      if (!res.ok) throw refusal(res);
       return "Account rejected with the supplied reason.";
     },
 
@@ -421,12 +426,9 @@ export function getAdminExecutors(ctx: AdminToolContext): Record<string, ToolExe
       await assertAdmin();
       const id = String(input.id ?? "");
       if (!id) throw new Error("id is required.");
-      const { error } = await admin
-        .from("ceu_records")
-        .update({ status: "approved", reviewed_at: new Date().toISOString() })
-        .eq("id", id);
-      if (error) throw new Error(error.message);
-      await audit("ceu_records_approved", "ceu_records", id, { status: "approved" });
+      // Compare-and-set on "pending": an already-decided record is refused.
+      const res = await reviewSubmission("ceu_records", id, "approved", "pending");
+      if (!res.ok) throw refusal(res);
       return "CEU record approved.";
     },
 
@@ -435,16 +437,8 @@ export function getAdminExecutors(ctx: AdminToolContext): Record<string, ToolExe
       const id = String(input.id ?? "");
       const reason = String(input.reason ?? "");
       if (!id || !reason) throw new Error("id and reason are required.");
-      const { error } = await admin
-        .from("ceu_records")
-        .update({
-          status: "rejected",
-          reviewed_at: new Date().toISOString(),
-          admin_notes: reason,
-        })
-        .eq("id", id);
-      if (error) throw new Error(error.message);
-      await audit("ceu_records_rejected", "ceu_records", id, { status: "rejected" });
+      const res = await reviewSubmission("ceu_records", id, "rejected", "pending", reason);
+      if (!res.ok) throw refusal(res);
       return "CEU record rejected with the supplied reason.";
     },
 
@@ -453,20 +447,14 @@ export function getAdminExecutors(ctx: AdminToolContext): Record<string, ToolExe
       const memberId = String(input.member_id ?? "");
       const type = String(input.type ?? "");
       if (!memberId || !type) throw new Error("member_id and type are required.");
-      const { error } = await admin.from("certifications").insert({
-        member_id: memberId,
-        cert_type: type,
-        cert_number: input.number ? String(input.number) : null,
-        ic_rc_level: input.level ? String(input.level) : null,
-        issued_date: input.issued ? String(input.issued) : null,
-        expiration_date: input.expires ? String(input.expires) : null,
-        status: "active",
+      const res = await issueCertification(memberId, {
+        credential: type,
+        certNumber: input.number ? String(input.number) : null,
+        icRcLevel: input.level ? String(input.level) : null,
+        issuedDate: input.issued ? String(input.issued) : null,
+        expirationDate: input.expires ? String(input.expires) : null,
       });
-      if (error) throw new Error(error.message);
-      await audit("certification_issued", "certifications", null, {
-        member_id: memberId,
-        cert_type: type,
-      });
+      if (!res.ok) throw refusal(res);
       return `Issued ${type} certification to the member.`;
     },
 
@@ -490,15 +478,8 @@ export function getAdminExecutors(ctx: AdminToolContext): Record<string, ToolExe
       const subject = String(input.subject ?? "");
       const body = String(input.body ?? "");
       if (!memberId || !subject) throw new Error("member_id and subject are required.");
-      const { error } = await admin.from("messages").insert({
-        member_id: memberId,
-        from_name: "ABCAC Admin",
-        subject,
-        body,
-        is_read: false,
-      });
-      if (error) throw new Error(error.message);
-      await audit("message_sent", "messages", null, { member_id: memberId });
+      const res = await sendMemberMessage(memberId, subject, body);
+      if (!res.ok) throw refusal(res);
       return `Sent message "${subject}" to the member.`;
     },
 
@@ -510,20 +491,10 @@ export function getAdminExecutors(ctx: AdminToolContext): Record<string, ToolExe
       if (!memberId || !description || !(amountCents > 0)) {
         throw new Error("member_id, description, and a positive amount_cents are required.");
       }
-      // invoice_number is assigned atomically by the DB (set_invoice_number
-      // trigger / invoice_number_seq) — never computed client-side.
-      const { data: inserted, error } = await admin
-        .from("invoices")
-        .insert({ member_id: memberId, description, amount_cents: amountCents, status: "unpaid" })
-        .select("invoice_number")
-        .single();
-      if (error) throw new Error(error.message);
-      const invoiceNumber = inserted?.invoice_number ?? "invoice";
-      await audit("invoice_created", "invoices", null, {
-        member_id: memberId,
-        amount_cents: amountCents,
-      });
-      return `Created invoice ${invoiceNumber} for $${(amountCents / 100).toFixed(2)}.`;
+      // The action takes dollars; invoice_number is assigned by the database.
+      const res = await createMemberInvoice(memberId, { description, amount: amountCents / 100 });
+      if (!res.ok) throw refusal(res);
+      return `Created invoice ${res.invoiceNumber ?? "invoice"} for $${(amountCents / 100).toFixed(2)}.`;
     },
   };
 }

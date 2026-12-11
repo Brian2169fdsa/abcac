@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 let mockUser: { id: string } | null;
+let listError: { message: string } | null = null;
 let mockProfileRow: { portal_role: string | null } | null;
 let mockPayments: unknown[] | null;
 let mockSubmissions: unknown[] | null;
@@ -11,8 +12,10 @@ function makeQuery() {
   const chain = () => builder;
   builder.select = vi.fn(chain);
   builder.eq = vi.fn(chain);
-  builder.order = vi.fn(() =>
-    Promise.resolve({ data: mockPayments, error: null }),
+  builder.order = vi.fn(chain);
+  // The listing is read in pages of 1,000 and ends in .range(from, to).
+  builder.range = vi.fn((from: number, to: number) =>
+    Promise.resolve({ data: (mockPayments ?? []).slice(from, to + 1), error: listError }),
   );
   // payment_submissions lookup for offline rows: .select(...).in("id", ids)
   builder.in = vi.fn((_col: string, ids: unknown) => {
@@ -44,6 +47,7 @@ beforeEach(() => {
   mockPayments = [];
   mockSubmissions = [];
   submissionIdsAsked = undefined;
+  listError = null;
   vi.clearAllMocks();
 });
 
@@ -78,7 +82,7 @@ describe("GET /api/admin/export/payments — admin gating", () => {
 describe("GET /api/admin/export/payments — CSV shape & escaping", () => {
   it("emits the expected header row", async () => {
     const text = await (await GET()).text();
-    expect(text.split("\n")[0]).toBe("Date,Product,Amount,Currency,Status,Slug,Refunded,Net,Paid by");
+    expect(text.split("\n")[0]).toBe("Date,Product,Amount,Currency,Status,Slug,Refunded,Net,Paid by,Payer,Payer email");
   });
 
   it("renders one row per payment with cents converted to dollars", async () => {
@@ -94,7 +98,7 @@ describe("GET /api/admin/export/payments — CSV shape & escaping", () => {
     ];
     const lines = (await (await GET()).text()).split("\n");
     expect(lines).toHaveLength(2);
-    expect(lines[1]).toBe("2024-05-06,Annual Dues,123.45,USD,paid,annual-dues,0.00,123.45,Stripe");
+    expect(lines[1]).toBe("2024-05-06,Annual Dues,123.45,USD,paid,annual-dues,0.00,123.45,Stripe,,");
   });
 
   it("leaves amount blank when amount_cents is null", async () => {
@@ -109,7 +113,7 @@ describe("GET /api/admin/export/payments — CSV shape & escaping", () => {
       },
     ];
     const row = (await (await GET()).text()).split("\n")[1];
-    expect(row).toBe("2024-05-06,X,,USD,paid,x,0.00,0.00,Stripe");
+    expect(row).toBe("2024-05-06,X,,USD,paid,x,0.00,0.00,Stripe,,");
   });
 
   it("adds refunded and net columns that follow the shared revenue rule", async () => {
@@ -126,13 +130,13 @@ describe("GET /api/admin/export/payments — CSV shape & escaping", () => {
     ];
     const lines = (await (await GET()).text()).split("\n").slice(1);
     expect(lines).toEqual([
-      "2024-05-06,Fee,150.00,usd,partially_refunded,fee,50.00,100.00,Stripe",
-      "2024-05-06,Fee,150.00,usd,refunded,fee,150.00,0.00,Stripe",
-      "2024-05-06,Fee,150.00,usd,disputed,fee,0.00,0.00,Stripe",
-      "2024-05-06,Fee,150.00,usd,dispute_lost,fee,0.00,0.00,Stripe",
-      "2024-05-06,Fee,150.00,usd,failed,fee,0.00,0.00,Stripe",
-      "2024-05-06,Fee,0.00,usd,subscription_cancelled,fee,0.00,0.00,Stripe",
-      "2024-05-06,Fee,150.00,usd,partially_refunded,fee,150.00,0.00,Stripe",
+      "2024-05-06,Fee,150.00,usd,partially_refunded,fee,50.00,100.00,Stripe,,",
+      "2024-05-06,Fee,150.00,usd,refunded,fee,150.00,0.00,Stripe,,",
+      "2024-05-06,Fee,150.00,usd,disputed,fee,0.00,0.00,Stripe,,",
+      "2024-05-06,Fee,150.00,usd,dispute_lost,fee,0.00,0.00,Stripe,,",
+      "2024-05-06,Fee,150.00,usd,failed,fee,0.00,0.00,Stripe,,",
+      "2024-05-06,Fee,0.00,usd,subscription_cancelled,fee,0.00,0.00,Stripe,,",
+      "2024-05-06,Fee,150.00,usd,partially_refunded,fee,150.00,0.00,Stripe,,",
     ]);
   });
 
@@ -154,7 +158,7 @@ describe("GET /api/admin/export/payments — CSV shape & escaping", () => {
       { id: "sub-3", form_payload: { offline_payment: { method: "other", reference: "=1+1" } } },
     ];
     const lines = (await (await GET()).text()).split("\n").slice(1);
-    expect(lines.map((l) => l.split(",").slice(8).join(","))).toEqual([
+    expect(lines.map((l) => l.split(",")[8])).toEqual([
       "Stripe",
       "Stripe",
       "Offline (Check #1042)",
@@ -162,13 +166,13 @@ describe("GET /api/admin/export/payments — CSV shape & escaping", () => {
       "Offline",
       "Offline (Other #=1+1)",
     ]);
-    // Only the offline rows' forms are looked up.
-    expect(submissionIdsAsked).toEqual(["sub-1", "sub-2", "sub-3"]);
+    // Every attached form is looked up (it also holds who paid).
+    expect(submissionIdsAsked).toEqual(["sub-stripe", "sub-1", "sub-2", "sub-3"]);
     // Existing columns keep their position.
     expect(lines[2].split(",").slice(0, 8).join(",")).toBe("2024-05-06,Fee,150.00,usd,paid,fee,0.00,150.00");
   });
 
-  it("does not query attached forms when there are no offline payments", async () => {
+  it("does not query attached forms when no payment has one", async () => {
     mockPayments = [{ created_at: "2024-05-06T12:00:00Z", product_name: "Fee", amount_cents: 100, currency: "usd", status: "paid", slug: "fee", mode: "payment" }];
     await GET();
     expect(submissionIdsAsked).toBeUndefined();
@@ -206,5 +210,37 @@ describe("GET /api/admin/export/payments — CSV shape & escaping", () => {
     ];
     const text = await (await GET()).text();
     expect(text).toContain(`"Dues, Annual"`);
+  });
+});
+
+describe("GET /api/admin/export/payments — payer, Arizona dates, paging", () => {
+  it("appends who paid from the attached form", async () => {
+    mockPayments = [{ created_at: "2024-05-06T12:00:00Z", product_name: "Fee", amount_cents: 100, currency: "usd", status: "paid", slug: "fee", payment_submission_id: "s1" }];
+    mockSubmissions = [{ id: "s1", payer_first_name: "Ada", payer_last_name: "Lovelace", payer_email: "ada@example.org" }];
+    const row = (await (await GET()).text()).split("\n")[1];
+    expect(row).toBe("2024-05-06,Fee,1.00,usd,paid,fee,0.00,1.00,Stripe,Ada Lovelace,ada@example.org");
+  });
+
+  it("dates a payment by the Arizona calendar day, not the UTC day", async () => {
+    // 02:30 UTC on June 1 is 7:30 pm on May 31 in Phoenix.
+    mockPayments = [{ created_at: "2024-06-01T02:30:00Z", product_name: "Fee", amount_cents: 100, currency: "usd", status: "paid", slug: "fee" }];
+    expect((await (await GET()).text()).split("\n")[1].split(",")[0]).toBe("2024-05-31");
+  });
+
+  it("reads past the 1,000-row page size, and the Net column adds up", async () => {
+    mockPayments = Array.from({ length: 1500 }, () => ({ created_at: "2024-05-06T12:00:00Z", product_name: "Fee", amount_cents: 1000, currency: "usd", status: "paid", slug: "fee" }));
+    const lines = (await (await GET()).text()).split("\n").slice(1);
+    expect(lines).toHaveLength(1500);
+    expect(lines.reduce((sum, l) => sum + Number(l.split(",")[7]), 0)).toBe(15000);
+  });
+
+  it("starts with a byte-order mark so Excel reads accented names", async () => {
+    const bytes = new Uint8Array(await (await GET()).arrayBuffer());
+    expect(Array.from(bytes.slice(0, 3))).toEqual([0xef, 0xbb, 0xbf]);
+  });
+
+  it("returns an error instead of a short file when the read fails", async () => {
+    listError = { message: "boom" };
+    expect((await GET()).status).toBe(500);
   });
 });

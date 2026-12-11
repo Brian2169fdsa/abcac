@@ -206,6 +206,25 @@ describe("runSweepNow", () => {
     expect(revalidatePath).toHaveBeenCalledWith("/admin/automation");
   });
 
+  it("records who ran a manual sweep in the audit log", async () => {
+    setup({ user: { id: "admin1" }, callerRole: "admin" });
+    runAutomationSweep.mockResolvedValue({ dunning: { scanned: 2, dispatched: 1 } });
+    await runSweepNow();
+    const audit = adminRef.current.callsFor("admin_audit_log", "insert")[0].payload as Record<string, unknown>;
+    expect(audit).toMatchObject({
+      admin_id: "admin1",
+      action: "automation_sweep_run",
+      actor_type: "human",
+      details: { trigger: "manual", result: { dunning: { scanned: 2, dispatched: 1 } } },
+    });
+  });
+
+  it("a refused caller leaves no audit entry", async () => {
+    setup({ user: { id: "u1" }, callerRole: "member" });
+    await runSweepNow();
+    expect(adminRef.current.callsFor("admin_audit_log", "insert")).toHaveLength(0);
+  });
+
   it("passes through a paused sweep result untouched", async () => {
     setup({ user: { id: "s1" }, callerRole: "superadmin" });
     runAutomationSweep.mockResolvedValue({ paused: true });

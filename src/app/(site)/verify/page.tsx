@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { headers } from "next/headers";
 import Link from "next/link";
 import { ShieldCheck, Clock, Mail, CheckCircle2, Search, HelpCircle, ArrowRight } from "lucide-react";
 import { PageHero } from "@/components/page-hero";
@@ -8,9 +9,13 @@ import { Button } from "@/components/ui/button";
 import { siteConfig } from "@/lib/site-config";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import {
-  lookupByCertNumber,
+  lookupCredentials,
   searchDirectory,
   isCurrentlyValid,
+  publicStatus,
+  verifyPath,
+  PUBLIC_STATUS_LABEL,
+  MIN_NAME_QUERY_LENGTH,
   type PublicCredential,
 } from "@/lib/directory";
 import {
@@ -19,8 +24,12 @@ import {
   certResultKind,
   clampLimit,
   formatCredDate,
+  checkPublicLookup,
   type VerifySearchParams,
 } from "@/lib/verify-lookup";
+
+// Lookups are per-request (searchParams + a per-IP limit) — never cached.
+export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
   title: "Verify a Certification",
@@ -38,16 +47,21 @@ export default async function VerifyPage({
 }) {
   const c = siteConfig.contact;
   const query = parseVerifyParams(searchParams);
-  const mode = decideMode(query);
+  const wanted = decideMode(query);
+
+  // Per-IP limit on the lookups themselves (opening the page costs nothing).
+  const searching = wanted === "cert" || wanted === "name";
+  const limited = searching && !checkPublicLookup("verify-lookup", headers()).ok;
+  const mode = limited ? "limited" : wanted;
 
   // Run the relevant anon-readable lookup (the directory view is granted to anon).
-  let cred: PublicCredential | null = null;
+  let creds: PublicCredential[] = [];
   let nameRows: PublicCredential[] = [];
   let nameTotal = 0;
 
   if (mode === "cert") {
     const sb = createSupabaseServerClient();
-    cred = await lookupByCertNumber(sb, query.cert);
+    creds = await lookupCredentials(sb, query.cert, query.type);
   } else if (mode === "name") {
     const sb = createSupabaseServerClient();
     const { rows, total } = await searchDirectory(sb, {
@@ -119,7 +133,45 @@ export default async function VerifyPage({
               </div>
             )}
 
-            {mode === "cert" && <CertResult cred={cred} certInput={query.cert} />}
+            {mode === "limited" && (
+              <div className="rounded-xl border border-line bg-surface p-6 sm:p-7" role="status">
+                <p className="text-lg font-semibold">Too many lookups</p>
+                <p className="mt-2 text-sm text-muted">
+                  You have made a lot of lookups in a short time. Please wait a minute and try again, or
+                  request an{" "}
+                  <a href="#official" className="font-medium text-brand hover:underline">
+                    official written verification
+                  </a>{" "}
+                  below.
+                </p>
+              </div>
+            )}
+
+            {mode === "name-too-short" && (
+              <div className="rounded-xl border border-line bg-surface p-6 sm:p-7">
+                <p className="text-lg font-semibold">Enter more of the name</p>
+                <p className="mt-2 text-sm text-muted">
+                  Type at least {MIN_NAME_QUERY_LENGTH} letters of the counselor&rsquo;s name, or look up a
+                  certification number instead.
+                </p>
+              </div>
+            )}
+
+            {mode === "cert" && creds.length === 0 && <CertResult cred={null} certInput={query.cert} />}
+            {mode === "cert" && creds.length > 0 && (
+              <div className="space-y-4">
+                {creds.length > 1 && (
+                  <p className="text-sm text-muted">
+                    Certification numbers are assigned per credential, so{" "}
+                    <span className="font-medium text-ink">{query.cert}</span> matches {creds.length}{" "}
+                    credentials. Check the name and credential below.
+                  </p>
+                )}
+                {creds.map((c) => (
+                  <CertResult key={`${c.cert_type}:${c.cert_number}`} cred={c} certInput={query.cert} />
+                ))}
+              </div>
+            )}
 
             {mode === "name" && (
               <NameResults rows={nameRows} total={nameTotal} nameInput={query.name} />
@@ -175,10 +227,10 @@ function CertResult({ cred, certInput }: { cred: PublicCredential | null; certIn
         <div className="flex items-start gap-3">
           <HelpCircle className="mt-0.5 h-6 w-6 flex-shrink-0 text-muted" aria-hidden />
           <div>
-            <p className="text-lg font-semibold">No active credential found for that number</p>
+            <p className="text-lg font-semibold">No publicly listed credential found for that number</p>
             <p className="mt-2 text-sm text-muted">
               We couldn&rsquo;t match{" "}
-              <span className="font-medium text-ink">{certInput}</span> to an active, publicly listed
+              <span className="font-medium text-ink">{certInput}</span> to a publicly listed
               credential. Please double-check the certification number. Some counselors choose not to
               appear in the public directory, so a missing result does not necessarily mean a person is
               not certified.
@@ -198,6 +250,7 @@ function CertResult({ cred, certInput }: { cred: PublicCredential | null; certIn
 
   // verified-active or verified-lapsed
   const active = kind === "verified-active";
+  const status = cred ? publicStatus(cred) : "inactive";
   return (
     <div
       className={`rounded-xl border bg-surface p-6 sm:p-7 ${
@@ -218,7 +271,7 @@ function CertResult({ cred, certInput }: { cred: PublicCredential | null; certIn
                 active ? "bg-success text-white" : "bg-line text-ink"
               }`}
             >
-              {active ? "Verified — Active" : "Not currently valid"}
+              {active ? "Verified — Active" : status === "expired" ? "Expired" : "Not currently valid"}
             </span>
           </div>
 
@@ -233,7 +286,7 @@ function CertResult({ cred, certInput }: { cred: PublicCredential | null; certIn
             </div>
             <div>
               <dt className="text-muted">Status</dt>
-              <dd className="font-medium capitalize">{cred?.status}</dd>
+              <dd className="font-medium">{PUBLIC_STATUS_LABEL[status]}</dd>
             </div>
             <div>
               <dt className="text-muted">Issued</dt>
@@ -248,7 +301,9 @@ function CertResult({ cred, certInput }: { cred: PublicCredential | null; certIn
           <p className="mt-4 text-sm text-muted">
             {active
               ? "This credential is valid and in good standing."
-              : "This credential is on record but is not currently valid. For details, request an official written verification below."}
+              : status === "expired"
+                ? "This credential is on record but its expiration date has passed, so it is not currently valid. For details, request an official written verification below."
+                : "This credential is on record but is not currently valid. For details, request an official written verification below."}
           </p>
         </div>
       </div>
@@ -294,16 +349,16 @@ function NameResults({
       </p>
       <ul className="divide-y divide-line">
         {rows.map((r) => (
-          <li key={r.cert_number}>
+          <li key={`${r.cert_type}:${r.cert_number}`}>
             <Link
-              href={`/verify?cert=${encodeURIComponent(r.cert_number)}`}
+              href={verifyPath(r.cert_number, r.cert_type)}
               className="flex items-center justify-between gap-3 py-3 hover:text-brand"
             >
               <span className="min-w-0">
                 <span className="block truncate font-medium">{r.full_name}</span>
                 <span className="block text-xs text-muted">
                   {r.cert_type} · {r.cert_number} ·{" "}
-                  <span className="capitalize">{r.status}</span>
+                  {PUBLIC_STATUS_LABEL[publicStatus(r)]}
                 </span>
               </span>
               <ArrowRight className="h-4 w-4 flex-shrink-0" aria-hidden />

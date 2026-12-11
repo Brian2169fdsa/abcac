@@ -9,7 +9,8 @@ import {
   type ProfileInput,
 } from "@/lib/renewals";
 
-const NOW = new Date("2026-06-11T00:00:00Z");
+// Noon in Arizona on June 11 (days are counted on the Arizona calendar).
+const NOW = new Date("2026-06-11T19:00:00Z");
 const inDays = (n: number) => new Date(NOW.getTime() + n * 86_400_000).toISOString().slice(0, 10);
 
 const cert = (over: Partial<CertInput> = {}): CertInput => ({
@@ -26,6 +27,19 @@ describe("daysToExpiry", () => {
     expect(daysToExpiry(inDays(-5), NOW)).toBe(-5);
     expect(daysToExpiry(null, NOW)).toBeNull();
     expect(daysToExpiry("not-a-date", NOW)).toBeNull();
+  });
+});
+
+describe("daysToExpiry — Arizona calendar days", () => {
+  it("the expiration day is day 0 all day in Arizona, and lapsed only from the next day", () => {
+    // 8 am and 11 pm on June 11 in Phoenix (15:00Z, and 06:00Z on the 12th).
+    expect(daysToExpiry("2026-06-11", new Date("2026-06-11T15:00:00Z"))).toBe(0);
+    expect(daysToExpiry("2026-06-11", new Date("2026-06-12T06:00:00Z"))).toBe(0);
+    // Just after midnight in Phoenix on June 12.
+    expect(daysToExpiry("2026-06-11", new Date("2026-06-12T07:30:00Z"))).toBe(-1);
+    // 5 pm on June 10 in Phoenix is already June 11 in UTC — still one day to go.
+    expect(daysToExpiry("2026-06-11", new Date("2026-06-11T00:00:00Z"))).toBe(1);
+    expect(classifyRenewal(cert({ expiration_date: "2026-06-11" }), null, new Date("2026-06-11T15:00:00Z"))).toBe("upcoming");
   });
 });
 

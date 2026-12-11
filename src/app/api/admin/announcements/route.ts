@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { createSupabaseServerClient, createSupabaseAdminClient } from "@/lib/supabase/server";
 import { isAdminRole } from "@/lib/auth/roles";
 import { broadcastToMembers } from "@/lib/notifications-broadcast";
+import { isEmailConfigured, sendEmail } from "@/lib/email";
+import { announcementEmail } from "@/lib/email-templates";
 
 export const runtime = "nodejs";
 
@@ -126,36 +128,21 @@ export async function POST(req: Request) {
     }
   }
 
-  // 5. Best-effort email each recipient via inline Resend (no-op without a key).
-  // Sent in small sequential batches (EMAIL_BATCH requests in flight at most)
-  // rather than one unbounded Promise.all, and every outcome is counted.
+  // 5. Best-effort email to each recipient: the shared announcement template
+  // (text part, reply-to, and a link to change preferences) through the one
+  // delivery wrapper. Sent in small sequential batches (EMAIL_BATCH requests in
+  // flight at most) and every outcome is counted. When email is not configured
+  // nothing is attempted and the response says so (`emailConfigured: false`).
   let emailed = 0;
   let emailFailed = 0;
-  const resendKey = process.env.RESEND_API_KEY;
-  if (resendKey) {
-    const from = process.env.RESEND_FROM_EMAIL ?? "ABCAC <noreply@abcac.org>";
-    // The subject is a plain-text header: send it as typed. Only the HTML body
-    // is escaped.
-    const subjectHtml = escapeHtml(subject);
-    const bodyHtml = escapeHtml(message).replace(/\r?\n/g, "<br/>");
-    const html = `<p><strong>${subjectHtml}</strong></p><p>${bodyHtml}</p>
-                       <hr/><p style="color:#888;font-size:12px">You're receiving this because you opted in to ${escapeHtml(label)} in your ABCAC account settings.</p>`;
+  const emailConfigured = isEmailConfigured();
+  if (emailConfigured) {
+    const rendered = announcementEmail({ subject, message, categoryLabel: label });
     const withEmail = recipients.filter((r) => !!r.email);
     for (let i = 0; i < withEmail.length; i += EMAIL_BATCH) {
       const results = await Promise.all(
-        withEmail.slice(i, i + EMAIL_BATCH).map(async (r) => {
-          try {
-            const res = await fetch("https://api.resend.com/emails", {
-              method: "POST",
-              headers: { Authorization: `Bearer ${resendKey}`, "Content-Type": "application/json" },
-              body: JSON.stringify({ from, to: r.email, subject, html }),
-            });
-            return res.ok;
-          } catch {
-            // best-effort: a single failed email never fails the broadcast.
-            return false;
-          }
-        }),
+        // `sendEmail` never throws: a single failed email never fails the broadcast.
+        withEmail.slice(i, i + EMAIL_BATCH).map((r) => sendEmail({ to: r.email as string, ...rendered })),
       );
       for (const ok of results) {
         if (ok) emailed += 1;
@@ -171,15 +158,11 @@ export async function POST(req: Request) {
       action: "announcement_broadcast",
       target_table: "messages",
       target_id: null,
-      details: { audience, label, subject, recipients: recipients.length, emailed, email_failed: emailFailed },
+      details: { audience, label, subject, recipients: recipients.length, emailed, email_failed: emailFailed, email_configured: emailConfigured },
     });
   } catch {
     // best-effort
   }
 
-  return NextResponse.json({ ok: true, recipients: recipients.length, emailed, emailFailed });
-}
-
-function escapeHtml(s: string) {
-  return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c] as string));
+  return NextResponse.json({ ok: true, recipients: recipients.length, emailed, emailFailed, emailConfigured });
 }

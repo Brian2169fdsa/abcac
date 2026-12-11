@@ -5,7 +5,8 @@ import { PageHero } from "@/components/page-hero";
 import { CtaButton } from "@/components/cta-button";
 import { RenewalCertStatus } from "@/components/account/renewals-cert-status";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { computeCompliance, requirementsFromSchedule } from "@/lib/ceu-compliance";
+import { computeCompliance, type ComplianceResult } from "@/lib/ceu-compliance";
+import { credentialReadiness } from "./readiness";
 import {
   type CertSchedule,
   findScheduleFor,
@@ -50,6 +51,43 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
+/** Hours remaining / ethics / cultural for one set of requirements. */
+function ReadinessStats({ compliance }: { compliance: ComplianceResult }) {
+  return (
+    <div className="mt-4 grid gap-4 sm:grid-cols-3">
+      <div>
+        <div className="text-sm text-muted">Hours remaining</div>
+        <div className="mt-1 font-display text-2xl font-bold text-ink">{compliance.remaining}</div>
+        <div className="mt-0.5 text-xs text-muted">
+          {compliance.totalApproved} / {compliance.requiredTotal} approved
+        </div>
+      </div>
+      <div>
+        <div className="text-sm text-muted">Ethics</div>
+        <div className="mt-1 font-display text-2xl font-bold text-ink">
+          {compliance.ethics} / {compliance.requiredEthics}
+        </div>
+        {compliance.ethicsRemaining > 0 && (
+          <div className="mt-0.5 text-xs text-amber-600">
+            {compliance.ethicsRemaining} hr{compliance.ethicsRemaining !== 1 ? "s" : ""} needed
+          </div>
+        )}
+      </div>
+      <div>
+        <div className="text-sm text-muted">Cultural Diversity</div>
+        <div className="mt-1 font-display text-2xl font-bold text-ink">
+          {compliance.cultural} / {compliance.requiredCultural}
+        </div>
+        {compliance.culturalRemaining > 0 && (
+          <div className="mt-0.5 text-xs text-amber-600">
+            {compliance.culturalRemaining} hr{compliance.culturalRemaining !== 1 ? "s" : ""} needed
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function daysLeft(expiration: string | null): number | null {
   if (!expiration) return null;
   const exp = new Date(expiration).getTime();
@@ -86,11 +124,13 @@ export default async function RenewalsPage() {
   const schedules: CertSchedule[] = (scheduleData as CertSchedule[]) ?? [];
 
   const ceuRecords: CeuRecord[] = ceuData ?? [];
-  // CEU readiness is shown against the soonest-expiring active credential's
-  // schedule when known; otherwise the 40/3/3 default applies.
-  const primaryCredential = certs[0]?.cert_type ?? null;
-  const primarySchedule = findScheduleFor(schedules, primaryCredential);
-  const compliance = computeCompliance(ceuRecords, requirementsFromSchedule(primarySchedule));
+  // CEU readiness is shown for EVERY active credential, each against its own
+  // cert_schedules row (40 / 3 / 3 when a credential type has no row). Active
+  // credentials already past their expiration date are included, marked expired.
+  const readiness = credentialReadiness(certs, ceuRecords, schedules);
+  // No active credential yet: show progress against the standard requirement.
+  const standardCompliance = computeCompliance(ceuRecords);
+  const allCompliant = readiness.length > 0 && readiness.every((r) => r.compliance.compliant);
 
   return (
     <>
@@ -101,53 +141,55 @@ export default async function RenewalsPage() {
       />
 
       <Section compact>
-        {/* CEU Readiness Card */}
+        {/* CEU Readiness — one block per active credential */}
         <div className="rounded-xl border border-line bg-surface p-6">
-          <div className="flex items-center justify-between gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 className="font-display text-lg font-bold">CEU readiness for renewal</h2>
-            {compliance.compliant ? (
-              <span className="inline-flex items-center rounded-full bg-green-100 px-3 py-1 text-xs font-semibold text-green-800">
-                Compliant
-              </span>
-            ) : (
-              <span className="inline-flex items-center rounded-full bg-amber-100 px-3 py-1 text-xs font-semibold text-amber-800">
-                Not yet compliant
+            {readiness.length > 1 && (
+              <span className={`inline-flex items-center rounded-full px-3 py-1 text-xs font-semibold ${allCompliant ? "bg-green-100 text-green-800" : "bg-amber-100 text-amber-800"}`}>
+                {readiness.filter((r) => r.compliance.compliant).length} of {readiness.length} credentials compliant
               </span>
             )}
           </div>
-          <div className="mt-4 grid gap-4 sm:grid-cols-3">
-            <div>
-              <div className="text-sm text-muted">Hours remaining</div>
-              <div className="mt-1 font-display text-2xl font-bold text-ink">
-                {compliance.remaining}
-              </div>
-              <div className="mt-0.5 text-xs text-muted">
-                {compliance.totalApproved} / {compliance.requiredTotal} approved
-              </div>
+          {readiness.length === 0 ? (
+            <div className="mt-4">
+              <p className="text-sm text-muted">
+                You have no active credential, so this shows your approved CEU hours against the standard renewal requirement.
+              </p>
+              <ReadinessStats compliance={standardCompliance} />
             </div>
-            <div>
-              <div className="text-sm text-muted">Ethics</div>
-              <div className="mt-1 font-display text-2xl font-bold text-ink">
-                {compliance.ethics} / {compliance.requiredEthics}
-              </div>
-              {compliance.ethicsRemaining > 0 && (
-                <div className="mt-0.5 text-xs text-amber-600">
-                  {compliance.ethicsRemaining} hr{compliance.ethicsRemaining !== 1 ? "s" : ""} needed
-                </div>
-              )}
-            </div>
-            <div>
-              <div className="text-sm text-muted">Cultural Diversity</div>
-              <div className="mt-1 font-display text-2xl font-bold text-ink">
-                {compliance.cultural} / {compliance.requiredCultural}
-              </div>
-              {compliance.culturalRemaining > 0 && (
-                <div className="mt-0.5 text-xs text-amber-600">
-                  {compliance.culturalRemaining} hr{compliance.culturalRemaining !== 1 ? "s" : ""} needed
-                </div>
-              )}
-            </div>
-          </div>
+          ) : (
+            <>
+              <p className="mt-1 text-sm text-muted">
+                Each credential is measured against its own CEU requirement. Only approved CEU hours count.
+              </p>
+              <ul className="mt-4 space-y-4">
+                {readiness.map(({ cert, compliance, expired, hasSchedule }) => (
+                  <li key={cert.id} className={`rounded-lg border p-4 ${expired ? "border-red-200 bg-red-50/40" : "border-line"}`}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="font-semibold text-ink">
+                          {cert.cert_type ?? "Credential"}
+                          {cert.cert_number ? <span className="ml-2 text-sm font-normal text-muted">#{cert.cert_number}</span> : null}
+                        </div>
+                        <div className="mt-0.5 text-xs text-muted">
+                          {cert.expiration_date ? `${expired ? "Expired" : "Expires"} ${fmt(cert.expiration_date)}` : "No expiration date on file"}
+                          {!hasSchedule && " · standard requirement applied"}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {expired && <RenewalCertStatus tone="expired" label="Expired" />}
+                        <span className={`inline-flex items-center rounded-full px-3 py-1 text-xs font-semibold ${compliance.compliant ? "bg-green-100 text-green-800" : "bg-amber-100 text-amber-800"}`}>
+                          {compliance.compliant ? "Compliant" : "Not yet compliant"}
+                        </span>
+                      </div>
+                    </div>
+                    <ReadinessStats compliance={compliance} />
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
         </div>
 
         {/* Active Certifications Table */}

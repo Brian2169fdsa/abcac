@@ -1,107 +1,114 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+
+// GET /api/account/export is the OLD address of the member data export. It must
+// return exactly what the allow-listed export at /account/export returns —
+// never raw rows, which carried staff-only columns.
 
 let mockUser: { id: string } | null;
-// Per-table canned data, keyed by table name.
 let tableData: Record<string, unknown>;
-// Records the (column,value) used in every .eq() so we can assert own-data scoping.
 let eqCalls: Array<{ table: string; column: string; value: unknown }>;
 
 function makeQuery(table: string) {
+  const result = () => ({ data: tableData[table] ?? null, error: null });
   const builder: Record<string, unknown> = {
-    // Each terminal shape (.maybeSingle() for profile, awaited list for the
-    // rest) resolves to this table's canned data.
-    then: (resolve: (v: { data: unknown; error: null }) => unknown) =>
-      resolve({ data: tableData[table] ?? null, error: null }),
+    then: (resolve: (v: unknown) => unknown) => Promise.resolve(result()).then(resolve),
   };
   builder.select = vi.fn(() => builder);
   builder.eq = vi.fn((column: string, value: unknown) => {
     eqCalls.push({ table, column, value });
     return builder;
   });
-  builder.maybeSingle = vi.fn(() =>
-    Promise.resolve({ data: tableData[table] ?? null, error: null }),
-  );
+  builder.maybeSingle = vi.fn(() => {
+    const r = result();
+    return Promise.resolve({ ...r, data: Array.isArray(r.data) ? r.data[0] ?? null : r.data });
+  });
   return builder;
 }
 
 const sb = {
-  auth: {
-    getUser: vi.fn(() => Promise.resolve({ data: { user: mockUser } })),
-  },
+  auth: { getUser: vi.fn(() => Promise.resolve({ data: { user: mockUser } })) },
   from: vi.fn((table: string) => makeQuery(table)),
 };
 
-vi.mock("@/lib/supabase/server", () => ({
-  createSupabaseServerClient: () => sb,
-}));
+vi.mock("@/lib/supabase/server", () => ({ createSupabaseServerClient: () => sb }));
 
 import { GET } from "@/app/api/account/export/route";
+import { GET as NEW_GET } from "@/app/(portal)/account/export/route";
+import { EXPORT_TABLES } from "@/app/(portal)/account/export/member-export";
+
+const UID = "user-42";
 
 beforeEach(() => {
-  mockUser = { id: "user-42" };
+  mockUser = { id: UID };
   tableData = {
-    profiles: { id: "user-42", email: "me@example.com" },
-    certifications: [{ id: "c1", member_id: "user-42" }],
-    ceu_records: [{ id: "r1" }],
-    documents: [],
-    applications: [],
-    payments: [{ id: "p1" }],
-    invoices: [],
+    profiles: {
+      id: UID,
+      email: "me@example.com",
+      first_name: "Pat",
+      account_review_notes: "STAFF ONLY: looks suspicious",
+      stripe_customer_id: "cus_secret",
+      portal_role: "member",
+    },
+    certifications: [{ id: "c1", member_id: UID, cert_type: "CADAC" }],
+    invoices: [{ id: "i1", member_id: UID, invoice_number: "INV-1", stripe_payment_intent: "pi_secret" }],
+    payments: [{ id: "p1", member_id: UID, stripe_session_id: "cs_secret", stripe_event_id: "evt_secret" }],
   };
   eqCalls = [];
   vi.clearAllMocks();
 });
 
-afterEach(() => {
-  vi.restoreAllMocks();
-});
-
-describe("GET /api/account/export — auth gating", () => {
-  it("401 when there is no session", async () => {
+describe("GET /api/account/export — access", () => {
+  it("401 with no session, and reads nothing", async () => {
     mockUser = null;
     const res = await GET();
     expect(res.status).toBe(401);
+    expect(sb.from).not.toHaveBeenCalled();
   });
 
-  it("200 application/json attachment for a signed-in member", async () => {
+  it("returns a private, uncached JSON attachment", async () => {
     const res = await GET();
     expect(res.status).toBe(200);
     expect(res.headers.get("Content-Type")).toContain("application/json");
     expect(res.headers.get("Content-Disposition")).toContain("attachment");
     expect(res.headers.get("Content-Disposition")).toContain("my-data");
+    expect(res.headers.get("Cache-Control")).toContain("no-store");
+  });
+
+  it("scopes every query to the signed-in member", async () => {
+    await GET();
+    expect(eqCalls.length).toBeGreaterThanOrEqual(EXPORT_TABLES.length);
+    for (const spec of EXPORT_TABLES) {
+      expect(eqCalls).toContainEqual({ table: spec.table, column: spec.ownerColumn, value: UID });
+    }
   });
 });
 
-describe("GET /api/account/export — own data only", () => {
-  it("scopes every table query to the signed-in user's id", async () => {
-    await GET();
-    // profiles is filtered by id; everything else by member_id — all on user-42.
-    expect(eqCalls.length).toBeGreaterThan(0);
-    for (const call of eqCalls) {
-      expect(call.value).toBe("user-42");
+describe("GET /api/account/export — same allow-listed file as /account/export", () => {
+  it("never returns staff-only columns", async () => {
+    const text = await (await GET()).text();
+    for (const secret of ["STAFF ONLY", "account_review_notes", "cus_secret", "stripe_customer_id", "portal_role", "pi_secret", "cs_secret", "evt_secret"]) {
+      expect(text, secret).not.toContain(secret);
     }
-    const profileFilter = eqCalls.find((c) => c.table === "profiles");
-    expect(profileFilter?.column).toBe("id");
-    expect(
-      eqCalls.filter((c) => c.table !== "profiles").every((c) => c.column === "member_id"),
-    ).toBe(true);
+    const body = JSON.parse(text);
+    expect(body.profile).toEqual({ id: UID, email: "me@example.com", first_name: "Pat" });
+    expect(body.certifications).toEqual([{ id: "c1", member_id: UID, cert_type: "CADAC" }]);
   });
 
-  it("returns the member's own rows in the payload", async () => {
-    const res = await GET();
-    const body = JSON.parse(await res.text());
-    expect(body.profile).toEqual({ id: "user-42", email: "me@example.com" });
-    expect(body.certifications).toEqual([{ id: "c1", member_id: "user-42" }]);
-    expect(body.payments).toEqual([{ id: "p1" }]);
-    expect(body.exported_at).toBeTypeOf("string");
+  it("returns exactly the new export's document", async () => {
+    const strip = (doc: Record<string, unknown>) => ({ ...doc, exported_at: null });
+    const oldBody = JSON.parse(await (await GET()).text());
+    const newBody = JSON.parse(await (await NEW_GET()).text());
+    expect(strip(oldBody)).toEqual(strip(newBody));
+    expect(Object.keys(oldBody)).toEqual(Object.keys(newBody));
+    for (const spec of EXPORT_TABLES) expect(oldBody).toHaveProperty(spec.key);
   });
 
-  it("defaults null query results to [] / null in the payload", async () => {
-    tableData = {}; // every query returns null
-    const res = await GET();
-    const body = JSON.parse(await res.text());
-    expect(body.profile).toBeNull();
-    expect(body.certifications).toEqual([]);
-    expect(body.invoices).toEqual([]);
+  it("has no query of its own (no select in the route file)", () => {
+    const source = readFileSync(path.resolve(__dirname, "../src/app/api/account/export/route.ts"), "utf8");
+    expect(source).not.toContain("select(");
+    expect(source).not.toMatch(/\.from\(/);
+    expect(source).toContain("buildMemberExport");
   });
 });

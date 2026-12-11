@@ -8,6 +8,7 @@
 // drive the cycle (invoice_generation, dunning, certificate_issuance) but is
 // read-only reporting — the admin /admin/renewals page renders it.
 
+import { businessToday, calendarDaysBetween } from "@/lib/admin-reports";
 import { normalizePaymentStatus, paymentAmounts } from "@/lib/payment-amounts";
 
 export type RenewalStage =
@@ -23,9 +24,9 @@ export const RENEWAL_WINDOW_DAYS = 90;
 /** A paid renewal whose cert now expires beyond this is considered "renewed". */
 export const RENEWED_HORIZON_DAYS = 180;
 
-const DAY_MS = 86_400_000;
-
 export interface CertInput {
+  /** certifications.id — needed to act on the row (approve the renewal). */
+  id?: string | null;
   member_id: string | null;
   cert_type: string | null;
   cert_number: string | null;
@@ -34,6 +35,8 @@ export interface CertInput {
 }
 
 export interface InvoiceInput {
+  /** invoices.id when the row is a real invoice (absent for a payment folded in as one). */
+  id?: string | null;
   member_id: string | null;
   invoice_number: string | null;
   description: string | null;
@@ -52,23 +55,33 @@ export interface ProfileInput {
 }
 
 export interface RenewalRow {
+  certId: string | null;
   memberId: string;
   memberName: string;
   email: string | null;
   certType: string | null;
   certNumber: string | null;
+  /** certifications.status as stored (active, expired, revoked, …). */
+  certStatus: string | null;
   expirationDate: string | null;
   daysToExpiry: number | null;
   stage: RenewalStage;
   invoiceNumber: string | null;
   invoiceStatus: string | null;
+  /** Set when the renewal invoice is a real, still-unpaid invoices row. */
+  invoiceId: string | null;
+  invoiceAmountCents: number | null;
 }
 
+/**
+ * Whole calendar days from today to the expiration date, counted in Arizona
+ * time: 0 on the expiration day itself (all day), negative from the next day.
+ */
 export function daysToExpiry(expiration: string | null, now: Date): number | null {
   if (!expiration) return null;
-  const t = Date.parse(expiration);
-  if (Number.isNaN(t)) return null;
-  return Math.round((t - now.getTime()) / DAY_MS);
+  const date = expiration.slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(`${date}T00:00:00Z`))) return null;
+  return calendarDaysBetween(businessToday(now), date);
 }
 
 const isRenewalInvoice = (inv: InvoiceInput): boolean =>
@@ -160,16 +173,20 @@ export function buildRenewalPipeline(
     const stage = classifyRenewal(cert, renewalInvoice, now);
     const p = profileById.get(cert.member_id);
     const row: RenewalRow = {
+      certId: cert.id ?? null,
       memberId: cert.member_id,
       memberName: [p?.first_name, p?.last_name].filter(Boolean).join(" ") || "Unknown member",
       email: p?.email ?? null,
       certType: cert.cert_type,
       certNumber: cert.cert_number,
+      certStatus: cert.status,
       expirationDate: cert.expiration_date,
       daysToExpiry: daysToExpiry(cert.expiration_date, now),
       stage,
       invoiceNumber: renewalInvoice?.invoice_number ?? null,
       invoiceStatus: renewalInvoice?.status ?? null,
+      invoiceId: renewalInvoice?.status === "unpaid" ? renewalInvoice.id ?? null : null,
+      invoiceAmountCents: renewalInvoice?.amount_cents ?? null,
     };
     byStage[stage].push(row);
     if (renewalInvoice?.status === "unpaid") outstandingCents += renewalInvoice.amount_cents ?? 0;

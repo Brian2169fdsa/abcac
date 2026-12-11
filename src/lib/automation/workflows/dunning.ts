@@ -11,6 +11,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { formatCents } from "@/lib/format";
 import { DAY_MS } from "../time";
 import type { DispatchInput, RuleResult } from "../types";
+import { DEACTIVATED_ANOMALY, isMemberDeactivated } from "../member-status";
 
 export const DUNNING_RULE_VERSION = "dunning-1";
 
@@ -49,6 +50,18 @@ export async function dunningRule(
   // Re-validate: only nudge a still-unpaid invoice past the grace window.
   if (inv.status !== "unpaid") return null;
   if (ageDays(inv.created_at, new Date()) < DUNNING_AGE_DAYS) return null;
+
+  // Never nudge a deactivated account about money — a human decides what
+  // happens to the open invoice. (The sweep already skips these members.)
+  if (await isMemberDeactivated(admin, inv.member_id)) {
+    return {
+      decisive: true,
+      tier: "escalate",
+      ruleVersion: DUNNING_RULE_VERSION,
+      anomalies: [DEACTIVATED_ANOMALY],
+      summary: `Invoice ${inv.invoice_number ?? inv.id} is unpaid but the member's account is deactivated — no reminder sent; review manually.`,
+    };
+  }
 
   const num = inv.invoice_number ?? "your invoice";
   const amount =

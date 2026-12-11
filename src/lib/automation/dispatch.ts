@@ -24,6 +24,9 @@ import type { DispatchInput, DispatchOutcome, StagedAction } from "./types";
 export { registerRule, registerAgent };
 export type { RuleFn, AgentFn };
 
+/** dispatch() error when the automation_runs row could not be written. */
+export const RUN_NOT_RECORDED = "run_not_recorded";
+
 async function insertRun(
   admin: SupabaseClient,
   input: DispatchInput,
@@ -110,6 +113,9 @@ export async function dispatch(input: DispatchInput): Promise<DispatchOutcome> {
         status: "auto_executed",
         resolved_at: new Date().toISOString(),
       });
+      // No run row → no write. The run row is the sweep's one-run-per-entity
+      // dedup key; executing without it would repeat the action on every sweep.
+      if (!runId) return { status: "failed", tier: "auto", error: RUN_NOT_RECORDED };
       const result = await runAction(admin, rule.action, {
         memberId: input.memberId,
         entityId: input.entityId,
@@ -158,6 +164,8 @@ export async function dispatch(input: DispatchInput): Promise<DispatchOutcome> {
       status: "auto_executed",
       resolved_at: new Date().toISOString(),
     });
+    // Same fail-closed rule as the deterministic path: no run row → no write.
+    if (!runId) return { status: "failed", tier, error: RUN_NOT_RECORDED };
     const result = await runAction(admin, ev.action, {
       memberId: input.memberId,
       entityId: input.entityId,
@@ -273,10 +281,35 @@ export async function executeApprovedRun(
 /** Reject a pending proposal (no action runs). Caller must verify admin. */
 export async function rejectRun(runId: string, approverId: string): Promise<{ ok: boolean; error?: string }> {
   const admin = createSupabaseAdminClient();
-  const { error } = await admin
+  const { data, error } = await admin
     .from("automation_runs")
     .update({ status: "rejected", resolved_at: new Date().toISOString(), resolved_by: approverId })
     .eq("id", runId)
-    .eq("status", "pending_approval");
-  return { ok: !error, error: error?.message };
+    .eq("status", "pending_approval")
+    .select("id,workflow,entity_type,entity_id,staged_action")
+    .maybeSingle();
+  if (error) return { ok: false, error: error.message };
+  // Nothing changed: the proposal was already approved, rejected or claimed.
+  if (!data) return { ok: false, error: "not_pending" };
+  const r = data as {
+    workflow?: string | null;
+    entity_type?: string | null;
+    entity_id?: string | null;
+    staged_action?: StagedAction | null;
+  };
+  try {
+    await admin.from("admin_audit_log").insert({
+      admin_id: approverId,
+      action: `auto_rejected:${r.staged_action?.handler ?? "proposal"}`,
+      target_table: r.entity_type ?? "automation_runs",
+      target_id: r.entity_id ?? null,
+      details: { workflow: r.workflow ?? null, args: r.staged_action?.args ?? null, run_id: runId },
+      actor_type: "human",
+      decision_tier: "propose",
+      automation_run_id: runId,
+    });
+  } catch {
+    /* best-effort */
+  }
+  return { ok: true };
 }

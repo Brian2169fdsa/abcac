@@ -334,6 +334,14 @@ describe("recordOfflinePaymentAction — testing request", () => {
     });
     expect(sendEmail).toHaveBeenCalledTimes(1);
     expect(sendEmail.mock.calls[0][0]).toMatchObject({ to: "dana@example.com", subject: "Your ABCAC payment receipt" });
+    // The receipt says what was paid, how and how much — in HTML and in the text part.
+    const receipt = sendEmail.mock.calls[0][0] as { html: string; text: string };
+    expect(receipt.text).toContain("Amount paid: $225.00");
+    expect(receipt.text).toMatch(/Paid by: .*1042/);
+    expect(receipt.text).toContain(`Date received: ${TODAY}`);
+    expect(receipt.text).toContain("/account/testing");
+    expect(receipt.html).toContain("$225.00");
+    expect(`${receipt.html}${receipt.text}`).not.toMatch(/stripe/i);
 
     // audit log in the house format.
     expect(payload("admin_audit_log", "insert")).toEqual({

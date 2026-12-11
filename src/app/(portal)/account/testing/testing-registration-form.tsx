@@ -21,7 +21,14 @@ type ProfileDefaults = {
 const field = "h-11 w-full rounded-xl border border-line bg-surface px-3 text-base text-ink outline-none transition focus:border-brand focus:ring-2 focus:ring-brand/15";
 const textarea = `${field} h-24 py-3`;
 
-export function TestingRegistrationForm({ defaults, initialMode }: { defaults: ProfileDefaults; initialMode: TestingMode }) {
+/** Catalog prices, already formatted on the server; null when a product is missing from the catalog. */
+type TestingFeeLabels = { inPerson: string | null; remote: string | null; credentialAddOn: string | null };
+
+export function TestingRegistrationForm({ defaults, initialMode, fees }: { defaults: ProfileDefaults; initialMode: TestingMode; fees: TestingFeeLabels }) {
+  const modeOptions: [TestingMode, string][] = [
+    ["in_person", fees.inPerson ? `In-person exam · ${fees.inPerson}` : "In-person exam"],
+    ["remote", fees.remote ? `Remote-proctored exam · ${fees.remote}` : "Remote-proctored exam"],
+  ];
   const [mode, setMode] = useState<TestingMode>(initialMode);
   const [payingForOther, setPayingForOther] = useState(false);
   const [seeksCredential, setSeeksCredential] = useState(false);
@@ -78,7 +85,16 @@ export function TestingRegistrationForm({ defaults, initialMode }: { defaults: P
       if (!response.ok || !checkout.url) throw new Error(checkout.error ?? "checkout_failed");
       window.location.href = checkout.url;
     } catch (checkoutError) {
-      setError(checkoutError instanceof Error ? `${checkoutError.message} Your request was saved; you can resume from Exam Registration.` : "Your request was saved, but payment could not start. Open Exam Registration from your portal to try again.");
+      // Never print a raw error code ("payments_paused", "checkout_failed") at the
+      // member. The request itself is already saved at this point, so send them
+      // to the page that lists it — with a pay button, or with the offline
+      // payment instructions when card payment is unavailable.
+      const reason = checkoutError instanceof Error ? checkoutError.message : "";
+      if (["payments_paused", "payments_not_configured", "price_not_found", "checkout_failed"].includes(reason)) {
+        window.location.href = "/account/testing?saved=1";
+        return;
+      }
+      setError(reason ? `${reason} Your request was saved; you can resume from Exam Registration.` : "Your request was saved, but payment could not start. Open Exam Registration from your portal to try again.");
       setLoading(false);
     }
   }
@@ -103,9 +119,9 @@ export function TestingRegistrationForm({ defaults, initialMode }: { defaults: P
           <label className="text-sm font-semibold">IC&amp;RC exam<select required name="examCode" className={`mt-2 ${field}`}><option value="">Select an exam</option>{EXAM_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
           <label className="text-sm font-semibold">AZBBHE authorization<select required name="azbbheApproved" className={`mt-2 ${field}`}><option value="">Select one</option><option value="yes">Yes, AZBBHE approved me to test</option><option value="no">No / testing for ABCAC certification</option></select></label>
         </div>
-        <fieldset className="mt-6"><legend className="text-sm font-semibold">Testing mode</legend><div className="mt-2 grid gap-3 sm:grid-cols-2">{([['in_person','In-person exam · $225'],['remote','Remote-proctored exam · $275']] as const).map(([value,label]) => <label key={value} className={`cursor-pointer rounded-2xl border p-4 transition ${mode === value ? 'border-brand bg-brand/[0.05]' : 'border-line'}`}><input type="radio" className="mr-2 accent-brand" checked={mode === value} onChange={() => setMode(value)} /> <span className="font-semibold">{label}</span></label>)}</div></fieldset>
+        <fieldset className="mt-6"><legend className="text-sm font-semibold">Testing mode</legend><div className="mt-2 grid gap-3 sm:grid-cols-2">{modeOptions.map(([value,label]) => <label key={value} className={`cursor-pointer rounded-2xl border p-4 transition ${mode === value ? 'border-brand bg-brand/[0.05]' : 'border-line'}`}><input type="radio" className="mr-2 accent-brand" checked={mode === value} onChange={() => setMode(value)} /> <span className="font-semibold">{label}</span></label>)}</div></fieldset>
         {mode === "in_person" && <label className="mt-5 block text-sm font-semibold">Preferred testing city or area<input required name="testingLocation" placeholder="Phoenix, Flagstaff, or another preferred area" className={`mt-2 ${field}`} /></label>}
-        <label className="mt-6 flex items-start gap-3 rounded-2xl border border-line bg-bg p-4"><input type="checkbox" className="mt-1 accent-brand" checked={seeksCredential} onChange={(event) => setSeeksCredential(event.target.checked)} /><span><strong>Also apply for an ABCAC professional credential</strong><span className="mt-1 block text-sm text-muted">Adds the $150 certification-only processing fee to checkout. Certification approval remains subject to all requirements.</span></span></label>
+        <label className="mt-6 flex items-start gap-3 rounded-2xl border border-line bg-bg p-4"><input type="checkbox" className="mt-1 accent-brand" checked={seeksCredential} onChange={(event) => setSeeksCredential(event.target.checked)} /><span><strong>Also apply for an ABCAC professional credential</strong><span className="mt-1 block text-sm text-muted">{fees.credentialAddOn ? `Adds the ${fees.credentialAddOn} certification-only processing fee to your total.` : "Adds the certification-only processing fee to your total."} Certification approval remains subject to all requirements.</span></span></label>
         {seeksCredential && <label className="mt-4 block text-sm font-semibold">Credential sought<select required name="credentialLevel" className={`mt-2 ${field}`}><option value="">Select a credential</option>{CREDENTIAL_OPTIONS.map((item) => <option key={item}>{item}</option>)}</select></label>}
       </section>
 
@@ -119,7 +135,7 @@ export function TestingRegistrationForm({ defaults, initialMode }: { defaults: P
         <label className="mt-6 block text-sm font-semibold">Supporting documents <span className="font-normal text-muted">(optional)</span><input type="file" name="supportingDocuments" multiple accept=".pdf,.jpg,.jpeg,.png" className="mt-2 block w-full rounded-xl border border-dashed border-line bg-bg p-4 text-sm font-normal" /><span className="mt-2 block text-xs font-normal text-muted">Upload up to 10 PDF, JPG, or PNG files. Each file must be under 10MB.</span></label>
       </section>
 
-      <div className="rounded-3xl bg-info p-6 text-white sm:flex sm:items-center sm:justify-between sm:gap-8 sm:p-8"><div><h2 className="text-2xl text-white">Submit and pay securely</h2><p className="mt-2 max-w-2xl text-sm leading-relaxed text-white/75">Your request is saved before Stripe checkout. Payment moves it into the ABCAC staff queue for SMT pre-registration.</p>{error && <p className="mt-3 font-semibold text-red-200">{error}</p>}</div><Button type="submit" disabled={loading} size="lg" className="mt-5 w-full shrink-0 bg-white text-info hover:bg-white/90 sm:mt-0 sm:w-auto">{loading ? <Loader2 className="h-5 w-5 animate-spin" /> : <>{paymentsEnabled ? "Save & Continue to Payment" : "Save Exam Request"} <CheckCircle2 className="h-4 w-4" /></>}</Button></div>
+      <div className="rounded-3xl bg-info p-6 text-white sm:flex sm:items-center sm:justify-between sm:gap-8 sm:p-8"><div><h2 className="text-2xl text-white">{paymentsEnabled ? "Submit and pay securely" : "Save your exam request"}</h2><p className="mt-2 max-w-2xl text-sm leading-relaxed text-white/75">{paymentsEnabled ? "Your request is saved before secure checkout. Payment moves it into the ABCAC staff queue for SMT pre-registration." : "Your request is saved and visible to ABCAC staff. The next page shows how to pay by check or money order; staff mark it paid and start your SMT pre-registration."}</p>{error && <p className="mt-3 font-semibold text-red-200">{error}</p>}</div><Button type="submit" disabled={loading} size="lg" className="mt-5 w-full shrink-0 bg-white text-info hover:bg-white/90 sm:mt-0 sm:w-auto">{loading ? <Loader2 className="h-5 w-5 animate-spin" /> : <>{paymentsEnabled ? "Save & Continue to Payment" : "Save Exam Request"} <CheckCircle2 className="h-4 w-4" /></>}</Button></div>
     </form>
   );
 }

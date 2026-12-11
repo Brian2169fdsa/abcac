@@ -48,10 +48,15 @@ const ACTIVE_CERTS = [
 function ruleClient(opts: {
   app?: Record<string, unknown> | null;
   pending?: Record<string, unknown>[];
+  /** Payments recorded against the application (default: one settled payment). */
+  payments?: Record<string, unknown>[];
+  profile?: Record<string, unknown> | null;
 }): FakeClient {
   let appCalls = 0;
   return client((t) => {
     if (t === "applications") return appCalls++ === 0 ? { data: opts.app ?? null } : { data: opts.pending ?? [{ id: "app-1" }] };
+    if (t === "payments") return { data: opts.payments ?? [{ id: "pay-1", status: "paid" }] };
+    if (t === "profiles") return { data: opts.profile ?? null };
     return { data: null };
   });
 }
@@ -102,6 +107,38 @@ describe("certSyncRule", () => {
     expect(r?.action?.handler).toBe("enable_cert_sync");
     expect(r?.action?.args).toMatchObject({ applicationId: "app-1", memberId: "m1", expectStatus: "under_review" });
     expect(String(r?.summary)).toContain("synchronizing 2 certification(s) to 2026-12-01");
+  });
+
+  it.each([
+    ["refunded", "payment_not_settled"],
+    ["partially_refunded", "payment_not_settled"],
+    ["disputed", "payment_not_settled"],
+    ["dispute_lost", "payment_not_settled"],
+    ["failed", "payment_not_settled"],
+  ])("escalates when the sync fee payment is %s", async (status, anomaly) => {
+    const r = await certSyncRule(
+      ruleClient({ app: { ...APP, status: "under_review" }, payments: [{ id: "pay-1", status }] }).client,
+      INPUT,
+    );
+    expect(r?.tier).toBe("escalate");
+    expect(r?.action).toBeUndefined();
+    expect(r?.anomalies).toContain(anomaly);
+  });
+
+  it("escalates when no payment is recorded against a fee-bearing sync", async () => {
+    const r = await certSyncRule(ruleClient({ app: { ...APP, status: "under_review" }, payments: [] }).client, INPUT);
+    expect(r?.tier).toBe("escalate");
+    expect(r?.anomalies).toContain("no_payment_on_record");
+  });
+
+  it("escalates for a deactivated account", async () => {
+    const r = await certSyncRule(
+      ruleClient({ app: { ...APP, status: "under_review" }, profile: { id: "m1", account_status: "deactivated" } }).client,
+      INPUT,
+    );
+    expect(r?.tier).toBe("escalate");
+    expect(r?.action).toBeUndefined();
+    expect(r?.anomalies).toContain("account_deactivated");
   });
 });
 

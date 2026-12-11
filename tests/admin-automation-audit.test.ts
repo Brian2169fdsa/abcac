@@ -10,6 +10,8 @@ let mockUser: { id: string } | null;
 let mockProfileRow: { portal_role: string | null } | null;
 let mockRows: unknown[] | null;
 const orSpy = vi.fn();
+const rangeSpy = vi.fn();
+let mockRangeError: { message: string } | null = null;
 
 function makeQuery(table: string) {
   const builder: Record<string, unknown> = {};
@@ -25,6 +27,11 @@ function makeQuery(table: string) {
   builder.lte = vi.fn(chain);
   builder.order = vi.fn(chain);
   builder.limit = vi.fn(() => Promise.resolve({ data: mockRows, error: null }));
+  // The export pages with .range(from, to): slice the configured rows.
+  builder.range = vi.fn((from: number, to: number) => {
+    rangeSpy(from, to);
+    return Promise.resolve({ data: mockRangeError ? null : (mockRows ?? []).slice(from, to + 1), error: mockRangeError });
+  });
   builder.maybeSingle = vi.fn(() =>
     Promise.resolve({ data: table === "profiles" ? mockProfileRow : null, error: null }),
   );
@@ -55,6 +62,7 @@ import {
   serializeRow,
   buildCsv,
   CSV_HEADER,
+  EXPORT_ROW_CAP,
   type AuditFilters,
 } from "@/app/api/admin/automation/audit/audit-shared";
 
@@ -66,6 +74,7 @@ beforeEach(() => {
   mockUser = { id: "admin-1" };
   mockProfileRow = { portal_role: "admin" };
   mockRows = [];
+  mockRangeError = null;
   orSpy.mockClear();
   vi.clearAllMocks();
 });
@@ -363,5 +372,39 @@ describe("GET /api/admin/automation/audit/export — admin gating", () => {
     const lines = (await res.text()).split("\n");
     expect(lines).toHaveLength(2); // header + the one dunning/error row
     expect(lines[1]).toContain("dunning");
+  });
+
+  it("exports rows beyond the first 1,000 (pages with .range)", async () => {
+    mockRows = Array.from({ length: 2300 }, (_, i) => ({
+      id: String(i),
+      actor_type: "system",
+      details: { workflow: "dunning", ok: true },
+    }));
+    const res = await GET(makeReq());
+    const lines = (await res.text()).split("\n");
+    expect(lines).toHaveLength(2301); // header + every row
+    expect(rangeSpy.mock.calls).toEqual([
+      [0, 999],
+      [1000, 1999],
+      [2000, 2999],
+    ]);
+  });
+
+  it("stops at the export cap rather than reading without bound", async () => {
+    mockRows = Array.from({ length: EXPORT_ROW_CAP + 1500 }, (_, i) => ({
+      id: String(i),
+      actor_type: "system",
+      details: { ok: true },
+    }));
+    const res = await GET(makeReq());
+    const lines = (await res.text()).split("\n");
+    expect(lines).toHaveLength(EXPORT_ROW_CAP + 1);
+  });
+
+  it("500s instead of returning a partial file when a page cannot be read", async () => {
+    mockRangeError = { message: "boom" };
+    const res = await GET(makeReq());
+    expect(res.status).toBe(500);
+    expect(res.headers.get("Content-Type") ?? "").not.toContain("text/csv");
   });
 });

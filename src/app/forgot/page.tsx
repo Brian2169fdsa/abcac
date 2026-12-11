@@ -11,9 +11,9 @@ const field = "h-11 w-full rounded-lg border border-line bg-bg px-3 text-sm focu
 
 function ForgotInner() {
   const params = useSearchParams();
-  // /auth/callback sends members here when a reset link could not be used —
-  // most often because it expired or was opened on a different device than the
-  // one that requested it (the one-time code is bound to that browser).
+  // /auth/confirm and /auth/callback send people here when a password link
+  // could not be used: it expired, was already used, or (for older PKCE-style
+  // links only) was opened in a different browser than the one that asked.
   const linkExpired = params.get("error") === "reset_link_invalid";
   const [loading, setLoading] = useState(false);
   const [sent, setSent] = useState(false);
@@ -43,9 +43,8 @@ function ForgotInner() {
       <h1 className="text-center">Reset your password</h1>
       {linkExpired && !sent && (
         <div role="alert" className="mt-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-          That reset link is no longer valid. Links expire after a short time and must be opened on the same
-          device and browser where you requested them. Enter your email below and we&apos;ll send a fresh one — then
-          open it here.
+          That link is no longer valid. Password links expire after a short time and can be used only once.
+          Enter your email below and we&apos;ll send you a fresh one.
         </div>
       )}
       {sent ? (

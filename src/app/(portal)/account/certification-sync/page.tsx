@@ -2,10 +2,18 @@ import { PageHero } from "@/components/page-hero";
 import { Section } from "@/components/section";
 import { requireUserId } from "@/lib/auth/current-user";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { SYNC_FEE_CENTS_PER_MONTH } from "@/lib/cert-sync";
 import { CertificationSyncForm } from "./certification-sync-form";
 
 export const metadata = { title: "Certification Sync Request" };
 export const dynamic = "force-dynamic";
+
+/** "$15" today — always the fee the sync plan actually charges (src/lib/cert-sync.ts). */
+const SYNC_FEE_LABEL = new Intl.NumberFormat("en-US", {
+  style: "currency",
+  currency: "USD",
+  minimumFractionDigits: SYNC_FEE_CENTS_PER_MONTH % 100 === 0 ? 0 : 2,
+}).format(SYNC_FEE_CENTS_PER_MONTH / 100);
 
 export default async function CertificationSyncAccountPage({ searchParams }: { searchParams?: { mode?: string } }) {
   const memberId = await requireUserId();
@@ -19,7 +27,7 @@ export default async function CertificationSyncAccountPage({ searchParams }: { s
 
   return (
     <>
-      <PageHero eyebrow="Certification management" title="Certification Sync Request" intro="Choose two or more of your active credentials, and ABCAC will align their renewal dates to the latest one for $15 per month moved." />
+      <PageHero eyebrow="Certification management" title="Certification Sync Request" intro={`Choose two or more of your active credentials, and ABCAC will align their renewal dates to the latest one for ${SYNC_FEE_LABEL} per month moved.`} />
       <Section compact>
         <div className="mx-auto max-w-5xl">
           <CertificationSyncForm

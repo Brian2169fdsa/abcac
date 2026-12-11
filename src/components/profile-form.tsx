@@ -7,6 +7,9 @@ import { Button } from "@/components/ui/button";
 
 const field = "h-11 w-full rounded-lg border border-line bg-bg px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";
 
+/** Sign-in page, returning to this page afterwards (src/app/login reads `next`). */
+const SIGN_IN_AGAIN_HREF = "/login?next=/account/profile";
+
 export interface ProfileData {
   first_name: string | null; middle_name?: string | null; last_name: string | null;
   email: string | null; phone: string | null;
@@ -29,6 +32,8 @@ export function ProfileForm({
   const [savingInfo, setSavingInfo] = useState(false);
   const [savingPw, setSavingPw] = useState(false);
   const [msg, setMsg] = useState<{ text: string; error: boolean } | null>(null);
+  // Stays on screen (no auto-dismiss) so the member can follow the sign-in link.
+  const [sessionExpired, setSessionExpired] = useState(false);
 
   function flash(m: string) {
     const error = /could not|required|must|do not match|expired|wrong/i.test(m);
@@ -56,7 +61,8 @@ export function ProfileForm({
     try {
       const supabase = createSupabaseBrowserClient();
       const { data: { user } } = await supabase.auth.getUser();
-      if (!user) return;
+      if (!user) { setMsg(null); setSessionExpired(true); return; }
+      setSessionExpired(false);
       // Name columns are omitted for approved accounts: the guard trigger would
       // silently revert them, and the form must not claim otherwise.
       const nameFields = namesLocked
@@ -81,6 +87,9 @@ export function ProfileForm({
     setSavingPw(true);
     try {
       const supabase = createSupabaseBrowserClient();
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) { setMsg(null); setSessionExpired(true); return; }
+      setSessionExpired(false);
       const { error } = await supabase.auth.updateUser({ password: pw });
       flash(error ? "Could not update password." : "Password updated.");
       if (!error) f.reset();
@@ -92,6 +101,14 @@ export function ProfileForm({
   return (
     <div className="space-y-6">
       {msg && <div role="status" className={`rounded-lg border px-4 py-2 text-sm ${msg.error ? "border-red-300 bg-red-50 text-red-600" : "border-success/40 bg-success/5 text-success"}`}>{msg.text}</div>}
+
+      {sessionExpired && (
+        <div role="alert" className="rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700">
+          Your session has expired. Please sign in again.{" "}
+          <a href={SIGN_IN_AGAIN_HREF} className="font-semibold underline">Sign in</a>
+          <span className="mt-1 block text-xs">Nothing was saved. Your changes will need to be entered again after you sign in.</span>
+        </div>
+      )}
 
       <form onSubmit={saveInfo} className="rounded-xl border border-line bg-surface p-6">
         <h3 className="mb-4">Personal Information</h3>

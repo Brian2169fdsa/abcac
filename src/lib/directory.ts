@@ -1,11 +1,18 @@
 // ABCAC — public credential directory + verification lookup.
 //
-// Reads the `directory_credentials` VIEW (migration 035), which is the privacy
-// boundary: it exposes only name + credential + status for ACTIVE certifications
-// of members who have NOT opted out — no email/phone/DOB/SSN/address can leak,
-// because those columns aren't in the view. The view is granted to anon, so the
-// public site reads it with the ordinary (anon) server client; no service role.
-// Functions take the client as an argument so they're unit-testable.
+// Reads the `directory_credentials` VIEW (migrations 035 + 062), which is the
+// privacy boundary: it exposes only name + credential + status + dates for
+// ACTIVE certifications of APPROVED accounts that have NOT opted out — no
+// email/phone/DOB/SSN/address/notes can leak, because those columns aren't in
+// the view. Pending, rejected and deactivated accounts, and pending / expired /
+// revoked credential rows, are excluded by the view itself. The view is granted
+// to anon, so the public site reads it with the ordinary (anon) server client;
+// no service role. Functions take the client as an argument so they're
+// unit-testable.
+//
+// A credential whose status is still `active` but whose expiration date has
+// passed stays in the view; both public pages label it "Expired" through
+// `publicStatus` (nothing flips the row's status automatically).
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 
@@ -22,6 +29,13 @@ export interface PublicCredential {
 const VIEW = "directory_credentials";
 const SELECT = "cert_number,cert_type,status,issued_date,expiration_date,full_name,last_name";
 
+/** Longest certificate number / name fragment accepted from a public visitor. */
+export const MAX_PUBLIC_QUERY_LENGTH = 64;
+/** Shortest name fragment the /verify name search will run (no 1-letter sweeps). */
+export const MIN_NAME_QUERY_LENGTH = 2;
+/** Certificate numbers are unique per credential type only (migration 045). */
+export const MAX_CERT_MATCHES = 10;
+
 /** Normalize a cert number for exact lookup (trim, collapse spaces, upper). */
 export function normalizeCertNumber(raw: string): string {
   return raw.trim().replace(/\s+/g, "").toUpperCase();
@@ -33,23 +47,53 @@ export function escapeLike(raw: string): string {
 }
 
 /**
- * Verify a single credential by its certification number. Returns the public
- * record for an ACTIVE, listed credential, or null when nothing matches (which
- * also covers expired, opted-out, and unknown numbers — all "not verified").
+ * The exact-match ilike pattern for a visitor-supplied certificate number, or
+ * null when it must not be looked up. `%`, `_` and `\` are escaped; `*` cannot
+ * be escaped (PostgREST always rewrites it to `%`), so any input containing it
+ * is refused — otherwise `?cert=*` or `?cert=AZ*` would turn an exact
+ * verification into a wildcard sweep of the register.
  */
-export async function lookupByCertNumber(
+export function certLookupPattern(raw: string): string | null {
+  const cn = normalizeCertNumber(raw);
+  if (!cn || cn.length > MAX_PUBLIC_QUERY_LENGTH || cn.includes("*")) return null;
+  return escapeLike(cn);
+}
+
+/**
+ * Clean a visitor-supplied name fragment for a `%…%` ilike search: PostgREST's
+ * `*` wildcard is dropped, whitespace collapsed, and the length capped. Returns
+ * "" when nothing searchable is left.
+ */
+export function cleanNameQuery(raw: string): string {
+  return raw.replace(/\*/g, " ").replace(/\s+/g, " ").trim().slice(0, MAX_PUBLIC_QUERY_LENGTH).trim();
+}
+
+/** True when a name fragment is long enough for the /verify name search. */
+export function isSearchableName(raw: string): boolean {
+  return cleanNameQuery(raw).replace(/[\s'’.,\-%_\\]/g, "").length >= MIN_NAME_QUERY_LENGTH;
+}
+
+/**
+ * Verify credentials by certification number. Returns every publicly listed
+ * credential with exactly that number — usually one, but numbers are only
+ * unique per credential type (historical "PS #52" and "AADC #52" both exist), so
+ * a bare number can match several; `certType` narrows it to one. An empty array
+ * covers unknown, opted-out, withdrawn and non-approved alike ("not verified").
+ */
+export async function lookupCredentials(
   sb: SupabaseClient,
   certNumber: string,
-): Promise<PublicCredential | null> {
-  const cn = normalizeCertNumber(certNumber);
-  if (!cn) return null;
-  const { data } = await sb
-    .from(VIEW)
-    .select(SELECT)
-    .ilike("cert_number", cn) // exact value, ilike for case-insensitivity
-    .limit(1)
-    .maybeSingle();
-  return (data as PublicCredential | null) ?? null;
+  certType?: string,
+): Promise<PublicCredential[]> {
+  const pattern = certLookupPattern(certNumber);
+  if (!pattern) return [];
+  let q = sb.from(VIEW).select(SELECT).ilike("cert_number", pattern); // exact value, ilike for case-insensitivity
+  const type = certType?.trim();
+  if (type) q = q.eq("cert_type", type);
+  const { data } = await q
+    .order("cert_type", { ascending: true })
+    .limit(MAX_CERT_MATCHES);
+  return (data as PublicCredential[] | null) ?? [];
 }
 
 export interface DirectoryQuery {
@@ -73,7 +117,7 @@ export async function searchDirectory(
   const offset = Math.max(query.offset ?? 0, 0);
 
   let q = sb.from(VIEW).select(SELECT, { count: "exact" });
-  const name = query.name?.trim();
+  const name = cleanNameQuery(query.name ?? "");
   if (name) q = q.ilike("full_name", `%${escapeLike(name)}%`);
   const certType = query.certType?.trim();
   if (certType && certType.toLowerCase() !== "all") q = q.eq("cert_type", certType);
@@ -81,6 +125,7 @@ export async function searchDirectory(
   const { data, count } = await q
     .order("last_name", { ascending: true })
     .order("full_name", { ascending: true })
+    .order("cert_number", { ascending: true }) // stable pages when names tie
     .range(offset, offset + limit - 1);
 
   return { rows: (data as PublicCredential[] | null) ?? [], total: count ?? 0 };
@@ -106,10 +151,57 @@ export function directoryListingLabel(optOut: boolean | null | undefined): "List
   return optOut ? "Opted out" : "Listed";
 }
 
+/** Arizona observes MST (UTC−7) all year — no daylight saving time. */
+const ARIZONA_UTC_OFFSET_HOURS = -7;
+
+/** Today's calendar date at the board (Arizona), as YYYY-MM-DD. */
+export function arizonaToday(now: Date = new Date()): string {
+  return new Date(now.getTime() + ARIZONA_UTC_OFFSET_HOURS * 3_600_000).toISOString().slice(0, 10);
+}
+
+/**
+ * True when an expiration date (YYYY-MM-DD…) is before today in Arizona. A
+ * credential is valid THROUGH its expiration date, so the day itself is not
+ * past. Missing or unparseable dates are treated as "no expiration".
+ */
+export function isPastExpiration(expiration: string | null | undefined, now: Date = new Date()): boolean {
+  const m = /^(\d{4}-\d{2}-\d{2})/.exec(expiration ?? "");
+  return m ? m[1] < arizonaToday(now) : false;
+}
+
 /** True when a credential is valid today (active + not past expiration). */
-export function isCurrentlyValid(cred: PublicCredential, now: Date = new Date()): boolean {
-  if (cred.status !== "active") return false;
-  if (!cred.expiration_date) return true;
-  const exp = Date.parse(cred.expiration_date);
-  return Number.isNaN(exp) ? true : exp >= now.getTime();
+export function isCurrentlyValid(
+  cred: Pick<PublicCredential, "status" | "expiration_date">,
+  now: Date = new Date(),
+): boolean {
+  return cred.status === "active" && !isPastExpiration(cred.expiration_date, now);
+}
+
+/**
+ * The one status the public pages show for a listed credential. The view only
+ * returns `active` rows, so this is "active" or — once the expiration date has
+ * passed — "expired". Anything else (should a non-active row ever appear) is
+ * reported as "inactive", never as active.
+ */
+export type PublicStatus = "active" | "expired" | "inactive";
+
+export function publicStatus(
+  cred: Pick<PublicCredential, "status" | "expiration_date">,
+  now: Date = new Date(),
+): PublicStatus {
+  if (cred.status === "active") return isPastExpiration(cred.expiration_date, now) ? "expired" : "active";
+  return cred.status === "expired" ? "expired" : "inactive";
+}
+
+export const PUBLIC_STATUS_LABEL: Record<PublicStatus, string> = {
+  active: "Active",
+  expired: "Expired",
+  inactive: "Not active",
+};
+
+/** Public verify-page link for a credential (relative; prefix with the site origin). */
+export function verifyPath(certNumber: string, certType?: string | null): string {
+  const sp = new URLSearchParams({ cert: certNumber });
+  if (certType) sp.set("type", certType);
+  return `/verify?${sp.toString()}`;
 }

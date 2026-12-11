@@ -1,123 +1,66 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi } from "vitest";
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
 
-const insertMock = vi.fn(async () => ({ data: null, error: null as unknown }));
-const fromMock = vi.fn(() => ({ insert: insertMock }));
-const createSupabaseAdminClient = vi.fn(() => ({ from: fromMock }));
+// The standalone public board application is retired: the one intake is the
+// Member Portal workflow /account/forms?workflow=board:member, which creates a
+// real `applications` row. The old endpoint must store and send nothing.
 
+const createSupabaseAdminClient = vi.fn(() => {
+  throw new Error("the retired board-application route must not touch the database");
+});
 vi.mock("@/lib/supabase/server", () => ({
   createSupabaseAdminClient: () => createSupabaseAdminClient(),
 }));
 
-// The board-application route does not call the public rate-limiter, but mock it
-// defensively so the suite stays decoupled from limiter state.
-vi.mock("@/lib/public-rate-limit", () => ({
-  checkRateLimit: () => ({ ok: true, retryAfter: 0 }),
-  getClientIp: () => "1.2.3.4",
-}));
+import { GET, POST } from "@/app/api/board-application/route";
+import { getFormWorkflow } from "@/lib/form-library";
 
-import { POST } from "@/app/api/board-application/route";
+const root = path.resolve(__dirname, "..");
 
-function makeReq(body: unknown) {
-  return new Request("http://x/api/board-application", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: typeof body === "string" ? body : JSON.stringify(body),
-  });
-}
-
-const valid = {
-  fullName: "Jane Applicant",
-  preferredName: "Jane",
-  email: "jane@example.com",
-  phone: "555-9999",
-  whyJoin: "I want to give back.",
-  certifications: ["LISAC", "LADC"],
-  certificationOther: "",
-};
-
-beforeEach(() => {
-  insertMock.mockClear();
-  insertMock.mockResolvedValue({ data: null, error: null });
-  fromMock.mockClear();
-  createSupabaseAdminClient.mockClear();
-  delete process.env.RESEND_API_KEY;
-});
-
-afterEach(() => {
-  vi.restoreAllMocks();
-});
-
-describe("POST /api/board-application", () => {
-  it("returns 400 on invalid JSON and never inserts", async () => {
-    const res = await POST(makeReq("{bad"));
-    expect(res.status).toBe(400);
-    await expect(res.json()).resolves.toEqual({ error: "invalid_json" });
-    expect(insertMock).not.toHaveBeenCalled();
+describe("POST /api/board-application — retired", () => {
+  it("returns 410 with a JSON message pointing to the portal workflow", async () => {
+    const res = await POST();
+    expect(res.status).toBe(410);
+    const body = await res.json();
+    expect(body.error).toBe("gone");
+    expect(body.message).toMatch(/Member Portal/);
+    expect(body.portal_url).toBe("/account/forms?workflow=board%3Amember");
   });
 
-  it("returns 400 missing_fields when required fields absent (no insert)", async () => {
-    const res = await POST(makeReq({ fullName: "Jane", email: "j@e.com" }));
-    expect(res.status).toBe(400);
-    await expect(res.json()).resolves.toEqual({ error: "missing_fields" });
-    expect(insertMock).not.toHaveBeenCalled();
+  it("GET answers the same way", async () => {
+    const res = await GET();
+    expect(res.status).toBe(410);
+    expect((await res.json()).portal_url).toBe("/account/forms?workflow=board%3Amember");
   });
 
-  it("success (email unset): persists a text summary to supabase", async () => {
+  it("stores nothing and emails nothing", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch");
-    const res = await POST(makeReq(valid));
-    expect(res.status).toBe(200);
-    await expect(res.json()).resolves.toEqual({ ok: true });
-    expect(fetchSpy).not.toHaveBeenCalled(); // no RESEND_API_KEY => no email attempt
-    expect(fromMock).toHaveBeenCalledWith("contact_messages");
-    expect(insertMock).toHaveBeenCalledTimes(1);
-    const row = insertMock.mock.calls[0][0] as Record<string, string>;
-    expect(row.name).toBe("Jane Applicant");
-    expect(row.email).toBe("jane@example.com");
-    expect(row.phone).toBe("555-9999");
-    expect(row.message).toContain("BOARD MEMBER APPLICATION");
-    expect(row.message).toContain("Why join the Board: I want to give back.");
-    expect(row.message).toContain("Certifications: LISAC, LADC");
-  });
-
-  it("records attachment filenames in the fallback summary (content dropped)", async () => {
-    await POST(
-      makeReq({
-        ...valid,
-        attachments: [
-          { filename: "resume.pdf", content: "base64data" },
-          { filename: "", content: "x" }, // invalid -> filtered out
-        ],
-      }),
-    );
-    const row = insertMock.mock.calls[0][0] as Record<string, string>;
-    expect(row.message).toContain("Attachments submitted: resume.pdf");
-  });
-
-  it("always persists AND emails when Resend succeeds", async () => {
     process.env.RESEND_API_KEY = "re_test";
-    const fetchSpy = vi
-      .spyOn(globalThis, "fetch")
-      .mockResolvedValue(new Response(null, { status: 200 }));
-    const res = await POST(makeReq(valid));
-    expect(res.status).toBe(200);
-    await expect(res.json()).resolves.toEqual({ ok: true });
-    expect(fetchSpy).toHaveBeenCalledTimes(1);
-    expect(insertMock).toHaveBeenCalledTimes(1); // persisted regardless of email
+    await POST();
+    delete process.env.RESEND_API_KEY;
+    expect(createSupabaseAdminClient).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    fetchSpy.mockRestore();
+    const source = readFileSync(path.join(root, "src/app/api/board-application/route.ts"), "utf8");
+    expect(source).not.toMatch(/\.from\(|\.insert\(/);
+    expect(source).not.toContain("createSupabaseAdminClient");
+    expect(source).not.toMatch(/api\.resend\.com|fetch\(/);
+  });
+});
+
+describe("public /board-application page — informational hand-off", () => {
+  const page = readFileSync(path.join(root, "src/app/(site)/board-application/page.tsx"), "utf8");
+
+  it("links into the portal board workflow, which exists", () => {
+    expect(page).toContain("/account/forms?workflow=board%3Amember");
+    expect(getFormWorkflow("board:member")?.appType).toBe("board_member");
   });
 
-  it("still returns ok (persisted) when the email send throws", async () => {
-    process.env.RESEND_API_KEY = "re_test";
-    vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("network"));
-    const res = await POST(makeReq(valid));
-    expect(res.status).toBe(200);
-    await expect(res.json()).resolves.toEqual({ ok: true });
-    expect(insertMock).toHaveBeenCalledTimes(1);
-  });
-
-  it("returns 502 delivery_unavailable when neither insert nor email works", async () => {
-    insertMock.mockResolvedValue({ data: null, error: { message: "no table" } });
-    const res = await POST(makeReq(valid));
-    expect(res.status).toBe(502);
-    await expect(res.json()).resolves.toEqual({ error: "delivery_unavailable" });
+  it("no longer embeds or ships the standalone form", () => {
+    expect(page).not.toContain("BoardApplicationForm");
+    expect(page).not.toContain("<form");
+    expect(page).not.toContain("/api/board-application");
+    expect(existsSync(path.join(root, "src/components/board-application-form.tsx"))).toBe(false);
   });
 });

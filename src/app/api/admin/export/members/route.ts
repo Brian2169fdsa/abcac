@@ -1,54 +1,38 @@
-import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { isAdminRole } from "@/lib/auth/roles";
+import { businessDate, businessToday, fetchAllPages } from "@/lib/admin-reports";
+import { csvResponse, staffClientOrForbidden } from "../csv";
 
 export const runtime = "nodejs";
 
-function escCsv(val: string | null | undefined): string {
-  let s = val ?? "";
-  // Neutralize spreadsheet formula injection: a leading =, +, -, @, tab, or CR
-  // can be interpreted as a formula by Excel/Sheets when the admin opens the CSV.
-  if (/^[=+\-@\t\r]/.test(s)) {
-    s = "'" + s;
-  }
-  if (s.includes(",") || s.includes('"') || s.includes("\n") || s.includes("\r")) {
-    return '"' + s.replace(/"/g, '""') + '"';
-  }
-  return s;
-}
+// Members CSV: one row per profile, newest first. Escaping (including the
+// formula guard) lives in ../csv.ts. "Joined" is the Arizona calendar date.
 
-function toCsv(rows: string[][]): string {
-  return rows.map((row) => row.map(escCsv).join(",")).join("\n");
+interface MemberRow {
+  first_name: string | null;
+  last_name: string | null;
+  email: string | null;
+  phone: string | null;
+  cert_status: string | null;
+  account_status: string | null;
+  portal_role: string | null;
+  created_at: string | null;
 }
 
 export async function GET() {
-  const sb = createSupabaseServerClient();
-  const { data: { user } } = await sb.auth.getUser();
-  if (!user) return new Response("Forbidden", { status: 403 });
+  const staff = await staffClientOrForbidden();
+  if (!staff.ok) return staff.response;
+  const sb = staff.sb;
 
-  const { data: profile } = await sb
-    .from("profiles")
-    .select("portal_role")
-    .eq("id", user.id)
-    .maybeSingle();
-  if (!profile || !isAdminRole(profile.portal_role)) {
-    return new Response("Forbidden", { status: 403 });
-  }
-
-  const { data } = await sb
-    .from("profiles")
-    .select("first_name,last_name,email,phone,cert_status,account_status,portal_role,created_at")
-    .order("created_at", { ascending: false });
-
-  const rows = (data ?? []) as Array<{
-    first_name: string | null;
-    last_name: string | null;
-    email: string | null;
-    phone: string | null;
-    cert_status: string | null;
-    account_status: string | null;
-    portal_role: string | null;
-    created_at: string | null;
-  }>;
+  // Read in pages: a single request returns at most 1,000 rows.
+  const { rows, error } = await fetchAllPages<MemberRow>((from, to) =>
+    sb
+      .from("profiles")
+      .select("first_name,last_name,email,phone,cert_status,account_status,portal_role,created_at")
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: true })
+      .range(from, to),
+  );
+  // Never hand staff a short file that looks complete.
+  if (error) return new Response(`The members export could not be created: ${error}`, { status: 500 });
 
   const header = ["First Name", "Last Name", "Email", "Phone", "Cert Status", "Account Status", "Role", "Joined"];
   const body = rows.map((p) => [
@@ -59,16 +43,8 @@ export async function GET() {
     p.cert_status ?? "",
     p.account_status ?? "",
     p.portal_role ?? "",
-    p.created_at ? p.created_at.slice(0, 10) : "",
+    businessDate(p.created_at) ?? "",
   ]);
 
-  const csv = toCsv([header, ...body]);
-  const today = new Date().toISOString().slice(0, 10);
-
-  return new Response(csv, {
-    headers: {
-      "Content-Type": "text/csv; charset=utf-8",
-      "Content-Disposition": `attachment; filename="abcac-members-${today}.csv"`,
-    },
-  });
+  return csvResponse(`abcac-members-${businessToday()}`, [header, ...body]);
 }

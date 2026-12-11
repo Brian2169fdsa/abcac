@@ -193,3 +193,28 @@ describe("runner — sentBy provenance", () => {
     expect(log?.payload.sent_by).toBeNull();
   });
 });
+
+describe("runner — reminder email content", () => {
+  it("escapes free-text task titles in the HTML, keeps the subject as typed, adds a text part and a portal link", async () => {
+    const saved = process.env.NEXT_PUBLIC_SITE_URL;
+    process.env.NEXT_PUBLIC_SITE_URL = "https://portal.example.org";
+    try {
+      const rows = rowsForOneTaskMember("sam@example.com");
+      rows.member_tasks = [{ ...TASK, title: `Sign <b>form</b> & "return"` }];
+      const { client } = makeFake({ rows, claim: () => ({ error: null }) });
+
+      await runRemindersForMembers(client, ["m1"]);
+
+      const mail = sendEmail.mock.calls[0][0] as { subject: string; html: string; text: string };
+      expect(mail.subject).toContain(`"Sign <b>form</b> & "return""`);
+      expect(mail.html).not.toContain("<b>form</b>");
+      expect(mail.html).toContain("Sign &lt;b&gt;form&lt;/b&gt; &amp; &quot;return&quot;");
+      expect(mail.html).toContain('href="https://portal.example.org/account"');
+      expect(mail.text).toContain(`Sign <b>form</b> & "return"`);
+      expect(mail.text).toContain("Hi Sam,");
+    } finally {
+      if (saved === undefined) delete process.env.NEXT_PUBLIC_SITE_URL;
+      else process.env.NEXT_PUBLIC_SITE_URL = saved;
+    }
+  });
+});

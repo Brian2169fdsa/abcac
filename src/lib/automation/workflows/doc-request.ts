@@ -9,6 +9,7 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { DispatchInput, RuleResult } from "../types";
+import { DEACTIVATED_ANOMALY, isMemberDeactivated } from "../member-status";
 
 export const DOC_REQUEST_RULE_VERSION = "docreq-1";
 
@@ -71,6 +72,18 @@ export async function docRequestRule(
   const need = REQUIRED_DOC_BY_APP_TYPE[app.app_type];
   if (!need) return null;
   if (await docAlreadyCovered(admin, app.member_id, need)) return null;
+
+  // Never open a member-facing request on a deactivated account. (The sweep
+  // already skips these members.)
+  if (await isMemberDeactivated(admin, app.member_id)) {
+    return {
+      decisive: true,
+      tier: "escalate",
+      ruleVersion: DOC_REQUEST_RULE_VERSION,
+      anomalies: [DEACTIVATED_ANOMALY],
+      summary: `Application (${app.app_type.replace(/_/g, " ")}) is missing "${need}" but the member's account is deactivated — no request sent; review manually.`,
+    };
+  }
 
   return {
     decisive: true,

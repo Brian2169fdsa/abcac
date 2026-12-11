@@ -18,8 +18,9 @@ export default function ResetPasswordPage() {
   const [done, setDone] = useState(false);
 
   useEffect(() => {
-    // The /auth/callback route exchanges the recovery code into a session cookie
-    // before redirecting here, so the user should be authenticated.
+    // /auth/confirm (and /auth/callback) verify the password-reset or invitation
+    // link into a session cookie before redirecting here, so the person should
+    // be signed in. Invited members choose their first password on this page.
     (async () => {
       const supabase = createSupabaseBrowserClient();
       const { data } = await supabase.auth.getUser();
@@ -67,7 +68,7 @@ export default function ResetPasswordPage() {
         </form>
       ) : (
         <p className="mt-4 text-center text-muted">
-          This reset link is invalid or has expired. <Link href="/forgot" className="font-semibold text-brand">Request a new one</Link>.
+          This link is invalid, has already been used, or has expired. <Link href="/forgot" className="font-semibold text-brand">Request a new one</Link>.
         </p>
       )}
     </div>

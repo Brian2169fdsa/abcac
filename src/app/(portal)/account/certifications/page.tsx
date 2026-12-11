@@ -8,6 +8,15 @@ import { AddOtherCertForm } from "@/components/portal-forms";
 import { buttonVariants } from "@/components/ui/button";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { siteConfig } from "@/lib/site-config";
+import {
+  credentialStanding,
+  certificateDownloadBlock,
+  CREDENTIAL_STANDING_LABEL,
+  CERTIFICATE_BLOCK_MESSAGE,
+  type CredentialStanding,
+  type CertificateDownloadBlock,
+} from "@/lib/certifications";
+import { verifyPath } from "@/lib/directory";
 
 export const metadata = { title: "Certifications" };
 export const dynamic = "force-dynamic";
@@ -16,13 +25,19 @@ function fmt(d: string | null) {
   return d ? new Date(d).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" }) : "—";
 }
 
-/** Label/value pair used by the stacked mobile card layout. */
-function CertStatusPill({ status }: { status: string | null }) {
-  if (status === "active")
-    return <span className="rounded-full bg-success/10 px-2.5 py-1 text-xs font-semibold text-success">Active</span>;
-  if (status === "revoked")
-    return <span className="rounded-full bg-brand/10 px-2.5 py-1 text-xs font-semibold text-brand">Revoked</span>;
-  return <span className="rounded-full bg-bg px-2.5 py-1 text-xs font-semibold text-muted">Expired</span>;
+/** Standing today — from the row's status AND its expiration date. */
+function CertStatusPill({ standing }: { standing: CredentialStanding }) {
+  const tone =
+    standing === "active"
+      ? "bg-success/10 text-success"
+      : standing === "revoked" || standing === "suspended"
+        ? "bg-brand/10 text-brand"
+        : "bg-bg text-muted";
+  return (
+    <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${tone}`}>
+      {CREDENTIAL_STANDING_LABEL[standing]}
+    </span>
+  );
 }
 
 /** Detects the preview kind from a stored file's extension. */
@@ -88,21 +103,28 @@ export default async function CertificationsPage() {
   const __authUserId = await requireUserId();
 
   const [{ data: profile }, { data: certs }, { data: otherCerts }] = await Promise.all([
-    supabase.from("profiles").select("first_name,last_name").eq("id", __authUserId).maybeSingle(),
+    supabase.from("profiles").select("account_status,directory_opt_out").eq("id", __authUserId).maybeSingle(),
     supabase.from("certifications").select("*").eq("member_id", __authUserId).order("issued_date", { ascending: false }),
     supabase.from("other_certifications").select("*").eq("member_id", __authUserId).order("issued_date", { ascending: false }),
   ]);
-  const memberName = [profile?.first_name, profile?.last_name].filter(Boolean).join(" ") || "Member";
-  const rows = certs ?? [];
+  const now = new Date();
+  // Each credential stands on its own: status + expiration date + account approval.
+  const rows = (certs ?? []).map((c) => {
+    const standing: CredentialStanding = credentialStanding(c, now);
+    const downloadBlock: CertificateDownloadBlock | null = certificateDownloadBlock(c, profile?.account_status ?? null, now);
+    return { ...c, standing, downloadBlock };
+  });
   const external = otherCerts ?? [];
 
   // Short-lived signed URLs for the scanned certificate ABCAC uploaded for each
   // credential (stored under the member's own folder, so the member's RLS-scoped
-  // client may sign it). Rendered inline next to the credential text.
+  // client may sign it). Rendered inline next to the credential text. Only for
+  // credentials whose certificate may be downloaded — the scan of a revoked,
+  // expired or still-pending credential is not served from this page.
   const previews: Record<string, { url: string; kind: "image" | "pdf" | "file" }> = {};
   await Promise.all(
     rows
-      .filter((c) => typeof c.certificate_url === "string" && c.certificate_url)
+      .filter((c) => !c.downloadBlock && typeof c.certificate_url === "string" && c.certificate_url)
       .map(async (c) => {
         const path = c.certificate_url as string;
         const { data } = await supabase.storage.from("member-documents").createSignedUrl(path, 3600);
@@ -110,7 +132,8 @@ export default async function CertificationsPage() {
         previews[c.id] = { url: data.signedUrl, kind: previewKind(path) };
       }),
   );
-  const hasActive = rows.some((c) => c.status === "active");
+  const activeCount = rows.filter((c) => c.standing === "active").length;
+  const allActive = rows.length > 0 && activeCount === rows.length;
 
   // Same treatment for certificates uploaded under "other organizations" —
   // shown as a real inline image/PDF instead of a click-through link.
@@ -134,11 +157,13 @@ export default async function CertificationsPage() {
         intro="Download your official ABCAC certificate and wallet card, and store certifications you hold from other organizations — all in one place."
       />
       <Section compact>
-        {hasActive && (
+        {activeCount > 0 && (
           <div className="mb-6 flex items-start gap-4 rounded-xl border border-green-200 bg-green-50 px-5 py-4">
             <span className="shrink-0 rounded bg-success px-3 py-1 text-xs font-semibold text-white">Active</span>
             <p className="text-sm text-green-900">
-              Your certifications are in good standing. Download your certificate and wallet card below.
+              {allActive
+                ? "Your certifications are in good standing. Download your certificate and wallet card below."
+                : `${activeCount} of your ${rows.length} credentials ${activeCount === 1 ? "is" : "are"} active. Each credential's status is shown below; downloads are available for the active ones.`}
             </p>
           </div>
         )}
@@ -161,7 +186,7 @@ export default async function CertificationsPage() {
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <h3 className="text-lg font-semibold text-ink">{c.cert_type ?? "Credential"}</h3>
-                      <CertStatusPill status={c.status} />
+                      <CertStatusPill standing={c.standing} />
                     </div>
                     <dl className="mt-3 grid grid-cols-2 gap-x-6 gap-y-3 sm:grid-cols-4 md:grid-cols-2">
                       <Field label="Number">{c.cert_number ?? "—"}</Field>
@@ -172,8 +197,24 @@ export default async function CertificationsPage() {
                     <div className="mt-4 border-t border-line pt-3">
                       <div className="text-xs font-semibold uppercase tracking-wide text-muted">Downloads</div>
                       <div className="mt-2">
-                        {c.status === "active" ? <CertificateActions cert={c} memberName={memberName} /> : <span className="text-sm text-muted">Downloads are available for active credentials.</span>}
+                        {c.downloadBlock ? (
+                          <span className="text-sm text-muted">{CERTIFICATE_BLOCK_MESSAGE[c.downloadBlock as CertificateDownloadBlock]}</span>
+                        ) : (
+                          <CertificateActions cert={{ id: c.id, cert_type: c.cert_type, certificate_url: c.certificate_url }} />
+                        )}
                       </div>
+                      {!c.downloadBlock && c.cert_number && (
+                        <p className="mt-2 text-xs text-muted">
+                          Your certificate and wallet card carry a QR code that opens the{" "}
+                          <Link href={verifyPath(c.cert_number, c.cert_type)} className="font-semibold text-brand">
+                            public verification page
+                          </Link>{" "}
+                          for this certificate number.
+                          {profile?.directory_opt_out
+                            ? " You have opted out of the public directory, so that page will not show your credential until you opt back in under Settings."
+                            : ""}
+                        </p>
+                      )}
                     </div>
                   </div>
                   {/* The certificate itself, right beside the text */}

@@ -32,7 +32,19 @@ type Result = { ok: true; id: string } | { ok: false; error: string };
 type SupportingDocument = { name: string; path: string };
 
 function clean(value: string) {
-  return value.trim();
+  return String(value ?? "").trim();
+}
+
+function isEmail(value: string) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+}
+
+/** A real calendar date (YYYY-MM-DD) that is not in the future — the columns are DATE NOT NULL. */
+function isPastDate(value: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(`${value}T00:00:00Z`);
+  if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== value) return false;
+  return date.getTime() <= Date.now();
 }
 
 export async function createTestingRequest(input: TestingRequestInput): Promise<Result> {
@@ -43,7 +55,7 @@ export async function createTestingRequest(input: TestingRequestInput): Promise<
     email: clean(input.purchaserEmail).toLowerCase(),
     phone: clean(input.purchaserPhone),
     address: clean(input.purchaserAddress),
-    dob: input.purchaserDateOfBirth,
+    dob: clean(input.purchaserDateOfBirth),
   };
   const tester = input.payingForOther
     ? {
@@ -51,7 +63,7 @@ export async function createTestingRequest(input: TestingRequestInput): Promise<
         lastName: clean(input.testerLastName),
         email: clean(input.testerEmail).toLowerCase(),
         address: clean(input.testerAddress),
-        dob: input.testerDateOfBirth,
+        dob: clean(input.testerDateOfBirth),
       }
     : { firstName: purchaser.firstName, lastName: purchaser.lastName, email: purchaser.email, address: purchaser.address, dob: purchaser.dob };
 
@@ -61,6 +73,12 @@ export async function createTestingRequest(input: TestingRequestInput): Promise<
   if (!tester.firstName || !tester.lastName || !tester.email || !tester.address || !tester.dob) {
     return { ok: false, error: "Complete all tester fields." };
   }
+  // Checked here so the member gets a plain sentence instead of a database
+  // error ("invalid input syntax for type date") after the form is filled in.
+  if (!isEmail(purchaser.email)) return { ok: false, error: "Enter a valid purchaser email address." };
+  if (!isEmail(tester.email)) return { ok: false, error: "Enter a valid tester email address." };
+  if (!isPastDate(purchaser.dob)) return { ok: false, error: "Enter a valid purchaser date of birth." };
+  if (!isPastDate(tester.dob)) return { ok: false, error: "Enter a valid tester date of birth." };
   if (!isExamCode(input.examCode) || !isTestingMode(input.testingMode)) {
     return { ok: false, error: "Select a valid exam and testing mode." };
   }
@@ -98,7 +116,11 @@ export async function createTestingRequest(input: TestingRequestInput): Promise<
       : null,
   }).select("id").single();
 
-  if (error || !data) return { ok: false, error: error?.message ?? "Could not save your request." };
+  if (error || !data) {
+    // Keep database wording out of the member's view; log it for staff.
+    if (error) console.error("testing request insert failed:", error.message);
+    return { ok: false, error: "Could not save your request. Please try again, or message ABCAC if it keeps happening." };
+  }
 
   // With online payments switched off the Stripe webhook never runs, and it is
   // the webhook that normally puts a paid request in front of staff. Raise the
@@ -122,7 +144,7 @@ export async function createTestingRequest(input: TestingRequestInput): Promise<
 export async function attachTestingDocuments(id: string, documents: SupportingDocument[]): Promise<{ ok: boolean; error?: string }> {
   const memberId = await requireUserId();
   const cleanDocuments = documents
-    .filter((document) => document.name.trim() && document.path.startsWith(`${memberId}/testing/${id}/`))
+    .filter((document) => document.name.trim() && document.path.startsWith(`${memberId}/testing/${id}/`) && !document.path.includes(".."))
     .slice(0, 10)
     .map((document) => ({ name: document.name.trim().slice(0, 255), path: document.path }));
   if (cleanDocuments.length !== documents.length) return { ok: false, error: "Invalid supporting document." };

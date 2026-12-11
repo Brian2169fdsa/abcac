@@ -4,6 +4,8 @@ import { revalidatePath } from "next/cache";
 import { createSupabaseServerClient, createSupabaseAdminClient } from "@/lib/supabase/server";
 import { siteConfig } from "@/lib/site-config";
 import { isAdminRole } from "@/lib/auth/roles";
+import { deliverEmail, type EmailResult } from "@/lib/email";
+import { escapeHtml, nameChangeDecisionEmail, reciprocityDecisionEmail } from "@/lib/email-templates";
 
 // Admin approve/deny decisions for the request tables that are NOT verification
 // (verification keeps its dedicated one-click decideVerification flow). This
@@ -11,16 +13,16 @@ import { isAdminRole } from "@/lib/auth/roles";
 // cookie-bound session; never trusts the client) and for each decision it:
 //   (a) writes the result + a decided timestamp on the row,
 //   (b) records a best-effort admin_audit_log entry,
-//   (c) emails the member/requester the outcome inline via Resend
-//       (graceful no-op when RESEND_API_KEY is unset).
+//   (c) emails the member the outcome using the shared templates
+//       (src/lib/email-templates.ts) through `deliverEmail` (src/lib/email.ts).
+//       When an email that should have gone out did not (email not configured,
+//       provider error), the result carries `emailWarning` so staff are told.
 //
 // For reciprocity OUT-of-Arizona transfers that are APPROVED, it also sends an
 // outbound notification email to the destination board email captured on the
 // request.
 
-type DecisionResult = { ok: true } | { ok: false; error: string };
-
-const FROM = process.env.RESEND_FROM_EMAIL ?? "ABCAC <noreply@abcac.org>";
+type DecisionResult = { ok: true; emailWarning?: string } | { ok: false; error: string };
 
 const SUPPORTED = new Set(["name_change_requests", "reciprocity_requests"]);
 
@@ -146,7 +148,7 @@ export async function decideRequest(
 
   // 5. Resolve the member's email for the outcome notification.
   let memberEmail: string | null = null;
-  let memberName = "there";
+  let memberFirstName: string | null = null;
   if (row?.member_id) {
     const { data: m } = await admin
       .from("profiles")
@@ -154,76 +156,86 @@ export async function decideRequest(
       .eq("id", row.member_id)
       .maybeSingle();
     memberEmail = m?.email ?? null;
-    memberName = [m?.first_name, m?.last_name].filter(Boolean).join(" ") || "there";
+    memberFirstName = m?.first_name ?? null;
   }
 
   const approved = decision === "approve";
+  // Every email that should have gone out but did not, in words for staff.
+  const notSent: string[] = [];
+  const track = (who: string, result: EmailResult) => {
+    if (result.ok) return;
+    notSent.push(`${who} (${result.skipped ? (result.reason === "not_configured" ? "email sending is not set up on this site" : "no usable email address") : "the email could not be delivered"})`);
+  };
 
-  // 6a. Member outcome email (best-effort, graceful without a key).
+  // 6a. Member outcome email — shared templates, sent through the one delivery
+  //     wrapper. Best-effort: the decision is already saved.
   if (memberEmail) {
     if (table === "name_change_requests") {
-      const newName = row?.new_name ?? "";
-      await sendEmail(
-        memberEmail,
-        approved
-          ? `${siteConfig.shortName} name change approved`
-          : `${siteConfig.shortName} name change update`,
-        memberName,
-        approved
-          ? `Your request to change your legal name on file to <strong>${escapeHtml(newName)}</strong> has been <strong>approved</strong>. Your ${escapeHtml(siteConfig.shortName)} records will be updated accordingly.`
-          : `Your request to change your legal name on file to <strong>${escapeHtml(newName)}</strong> could not be approved at this time.${note ? ` <br/><br/>Reviewer note: ${escapeHtml(note)}` : ""} Please contact us if you have questions.`,
+      track(
+        "the member",
+        await deliverEmail({
+          to: memberEmail,
+          ...nameChangeDecisionEmail({ name: memberFirstName, approved, newName: String(row?.new_name ?? ""), note }),
+        }),
       );
     } else if (table === "reciprocity_requests") {
-      const out = row?.direction === "out_of_az";
-      const where = row?.destination ?? (out ? "the destination board" : "Arizona");
-      await sendEmail(
-        memberEmail,
-        approved
-          ? `${siteConfig.shortName} IC&RC reciprocity approved`
-          : `${siteConfig.shortName} IC&RC reciprocity update`,
-        memberName,
-        approved
-          ? `Your IC&RC reciprocity ${out ? "transfer OUT of Arizona" : "transfer INTO Arizona"} request${row?.credential ? ` for <strong>${escapeHtml(row.credential)}</strong>` : ""} has been <strong>approved</strong>.${out ? ` We have notified <strong>${escapeHtml(where)}</strong> of your transfer.` : ` ${escapeHtml(siteConfig.shortName)} will follow up with next steps.`}`
-          : `Your IC&RC reciprocity request${row?.credential ? ` for <strong>${escapeHtml(row.credential)}</strong>` : ""} could not be approved at this time.${note ? ` <br/><br/>Reviewer note: ${escapeHtml(note)}` : ""} Please contact us if you have questions.`,
+      track(
+        "the member",
+        await deliverEmail({
+          to: memberEmail,
+          ...reciprocityDecisionEmail({
+            name: memberFirstName,
+            approved,
+            outbound: row?.direction === "out_of_az",
+            credential: row?.credential ?? null,
+            destination: row?.destination ?? null,
+            note,
+          }),
+        }),
       );
     }
   }
 
   // 6b. OUT-transfer approval → notify the destination board.
   if (table === "reciprocity_requests" && approved && row?.direction === "out_of_az" && row?.destination_board_email) {
-    const board = row?.destination ?? "your board";
-    await sendEmail(
-      row.destination_board_email,
-      `IC&RC reciprocity transfer from ${siteConfig.shortName}`,
-      board,
-      `${escapeHtml(siteConfig.shortName)} (an IC&RC member board) is initiating an outbound IC&RC reciprocity transfer of one of our certified counselors${row?.credential ? ` holding the <strong>${escapeHtml(row.credential)}</strong> credential` : ""} to your board.<br/><br/>Please reply to this message to coordinate receipt of the transfer documentation.${row?.payment_status === "paid" ? ` The IC&RC transfer fee has been collected by ${escapeHtml(siteConfig.shortName)}.` : ""}`,
-    );
+    track("the receiving board", await deliverEmail({ to: row.destination_board_email, ...boardNoticeEmail(row) }));
   }
 
+  if (notSent.length) {
+    return {
+      ok: true,
+      emailWarning: `The decision was saved, but an email was NOT sent to ${notSent.join(" or to ")}. Please follow up another way.`,
+    };
+  }
   return { ok: true };
 }
 
-async function sendEmail(to: string, subject: string, name: string, bodyHtml: string) {
-  const resendKey = process.env.RESEND_API_KEY;
-  if (!resendKey) return; // graceful degradation — decision is already saved.
-  const html = `
-<div style="font-family:sans-serif;max-width:560px;margin:0 auto;color:#111">
-  <h2 style="color:#1a3c5e">${escapeHtml(siteConfig.shortName)}</h2>
-  <p>Hi ${escapeHtml(name)},</p>
-  <p>${bodyHtml}</p>
-  <p style="color:#6b7280;font-size:14px">If you have questions, contact us at
-     <a href="${escapeHtml(siteConfig.contact.emailHref)}">${escapeHtml(siteConfig.contact.email)}</a>.</p>
-  <p style="color:#6b7280;font-size:12px;margin-top:24px">${escapeHtml(siteConfig.shortName)} &mdash; ${escapeHtml(siteConfig.name)}</p>
-</div>`.trim();
-  try {
-    await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${resendKey}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ from: FROM, to, subject, html }),
-    });
-  } catch { /* best-effort */ }
-}
-
-function escapeHtml(s: string) {
-  return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c] as string));
+/**
+ * Notice to the board receiving an outbound IC&RC transfer. There is no shared
+ * template for this one (it goes to another organization, not a member), so it
+ * is built here — every value escaped, plain-text part included — and still
+ * sent through `deliverEmail`.
+ */
+function boardNoticeEmail(row: Record<string, unknown>): { subject: string; html: string; text: string } {
+  const org = siteConfig.shortName;
+  const board = String(row.destination ?? "").trim();
+  const credential = String(row.credential ?? "").trim();
+  const feeCollected = row.payment_status === "paid";
+  const greetingLine = board ? `To ${board},` : "Hello,";
+  const lines = [
+    `${org} (an IC&RC member board) is initiating an outbound IC&RC reciprocity transfer of one of our certified counselors${credential ? ` holding the ${credential} credential` : ""} to your board.`,
+    "Please reply to this message to coordinate receipt of the transfer documentation.",
+    ...(feeCollected ? [`The IC&RC transfer fee has been collected by ${org}.`] : []),
+  ];
+  const signature = `${org} — ${siteConfig.name}`;
+  const html = [
+    `<div style="font-family:Arial,Helvetica,sans-serif;max-width:600px;margin:0 auto;color:#111111;line-height:1.5">`,
+    `<p>${escapeHtml(greetingLine)}</p>`,
+    ...lines.map((line) => `<p>${escapeHtml(line)}</p>`),
+    `<p style="color:#6b7280;font-size:14px">Questions? Email <a href="${escapeHtml(siteConfig.contact.emailHref)}">${escapeHtml(siteConfig.contact.email)}</a> or call ${escapeHtml(siteConfig.contact.phone)}.</p>`,
+    `<p style="color:#6b7280;font-size:12px;margin-top:24px">${escapeHtml(signature)}</p>`,
+    `</div>`,
+  ].join("\n");
+  const text = [greetingLine, ...lines, `Questions? Email ${siteConfig.contact.email} or call ${siteConfig.contact.phone}.`, signature].join("\n\n");
+  return { subject: `IC&RC reciprocity transfer from ${org}`, html, text };
 }

@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { pushTaskToClickUp } from "@/lib/clickup";
 import { requireUserId } from "@/lib/auth/current-user";
 import { createSupabaseAdminClient } from "@/lib/supabase/server";
+import { siteUrl } from "@/lib/site-url";
 import { buildCertSyncPlan, type CertSyncPlan } from "@/lib/cert-sync";
 
 export type CertificationSyncInput = {
@@ -116,7 +117,7 @@ export async function saveCertificationSync(input: CertificationSyncInput): Prom
       title: "Review certification sync request",
       detail: summary,
       priority: "high",
-      adminUrl: `${process.env.NEXT_PUBLIC_SITE_URL ?? ""}/admin/applications`,
+      adminUrl: siteUrl("/admin/applications"),
     });
   }
 

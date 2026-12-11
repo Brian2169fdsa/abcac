@@ -19,8 +19,11 @@ function toDateInput(v: string | null | undefined): string {
 
 /**
  * Admin application review fields (parity gap B7). Per application, an admin can
- * edit `admin_notes` and `est_completion` (the ETA the member sees) —
- * complementing app-status-control.tsx, which only sets the status. Writes go
+ * edit `admin_notes` and `est_completion` — complementing
+ * app-status-control.tsx, which sets the status. BOTH fields are shown to the
+ * member: `admin_notes` is the note on their Application Status page and the
+ * body of their decision notification, so it is labelled as a note to the
+ * member. There is no staff-only notes column on applications. Writes go
  * through a server action that re-checks admin rights server-side.
  */
 export function MemberApplicationReview({
@@ -79,15 +82,19 @@ function ApplicationRow({ memberId, application }: { memberId: string; applicati
       </div>
       <div className="grid gap-2 sm:grid-cols-[1fr_auto]">
         <label className="block">
-          <span className="mb-1 block text-xs font-semibold text-muted">Admin notes</span>
+          <span className="mb-1 block text-xs font-semibold text-muted">Note to the member (visible to them)</span>
           <textarea
             className={area}
             rows={2}
             value={notes}
             onChange={(e) => setNotes(e.target.value)}
             disabled={pending}
-            placeholder="Internal review notes"
+            maxLength={2000}
+            placeholder="What the member should know about this application"
           />
+          <span className="mt-1 block text-xs text-muted">
+            The member reads this on their Application Status page and in their decision notification. Do not put internal comments here.
+          </span>
         </label>
         <label className="block">
           <span className="mb-1 block text-xs font-semibold text-muted">Est. completion (member-visible)</span>

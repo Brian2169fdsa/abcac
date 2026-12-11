@@ -7,7 +7,14 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 // the test exercises only the auth gating + response shaping.
 const runRemindersForAll = vi.fn();
 vi.mock("@/lib/reminders-runner", () => ({
-  runRemindersForAll: (...args: unknown[]) => runRemindersForAll(...args),
+  runRemindersForMembers: (...args: unknown[]) => runRemindersForAll(...args),
+}));
+
+// Recipients (paged, deactivated accounts left out) come from the automation
+// lib; tests/automation-reminder-recipients.test.ts covers that list itself.
+const collectReminderMemberIds = vi.fn(async (..._args: unknown[]) => ["m1", "m2", "m3"]);
+vi.mock("@/lib/automation/reminder-recipients", () => ({
+  collectReminderMemberIds: (...args: unknown[]) => collectReminderMemberIds(...args),
 }));
 
 const createSupabaseAdminClient = vi.fn(() => ({ __admin: true }));
@@ -93,7 +100,10 @@ describe("cron reminders route — authorized run", () => {
     // Runs against the admin client it constructed.
     expect(createSupabaseAdminClient).toHaveBeenCalledTimes(1);
     expect(runRemindersForAll).toHaveBeenCalledTimes(1);
-    expect(runRemindersForAll).toHaveBeenCalledWith({ __admin: true });
+    // …for exactly the members the recipient list returned, as a cron run
+    // (no staff sender).
+    expect(collectReminderMemberIds).toHaveBeenCalledWith({ __admin: true });
+    expect(runRemindersForAll).toHaveBeenCalledWith({ __admin: true }, ["m1", "m2", "m3"], null);
   });
 
   it("returns 500 when the runner throws, surfacing the message", async () => {

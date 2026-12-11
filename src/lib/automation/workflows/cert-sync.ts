@@ -22,8 +22,10 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { DispatchInput, RuleResult } from "../types";
 import { parseStoredCertSyncPlan } from "./cert-sync-apply";
+import { PAID_PAYMENT_STATUSES } from "./payment-reconciliation";
+import { DEACTIVATED_ANOMALY, isMemberDeactivated } from "../member-status";
 
-export const CERT_SYNC_RULE_VERSION = "certsync-1";
+export const CERT_SYNC_RULE_VERSION = "certsync-2";
 
 /** Application type this workflow handles (anything else is ignored). */
 export const CERT_SYNC_APP_TYPE = "cert_sync";
@@ -33,6 +35,9 @@ export const CERT_SYNC_PENDING_STATUSES = ["under_review"];
 
 /** Pending cert_sync applications fetched per member (>1 already escalates). */
 const PENDING_APP_SCAN_LIMIT = 5;
+
+/** Payments fetched for one application when checking the fee is settled. */
+const PAYMENT_SCAN_LIMIT = 20;
 
 interface AppRow {
   id: string;
@@ -96,6 +101,45 @@ export async function certSyncRule(
         `Member has ${pending.length} pending cert-sync applications ` +
         `(${pending.map((p) => p.id).join(", ")}) — resolve the duplicates manually.`,
     };
+  }
+
+  // A deactivated account never has its credentials changed by automation.
+  // (The sweep already skips these members.)
+  if (await isMemberDeactivated(admin, app.member_id)) {
+    return {
+      decisive: true,
+      tier: "escalate",
+      ruleVersion: CERT_SYNC_RULE_VERSION,
+      anomalies: [DEACTIVATED_ANOMALY],
+      summary: "Cert-sync application is pending but the member's account is deactivated — no automated change; review manually.",
+    };
+  }
+
+  // The fee must still be SETTLED. The request reaches the review queue when
+  // its payment lands, but that payment can be refunded or disputed afterwards
+  // (payments.status then reads refunded / partially_refunded / disputed /
+  // dispute_lost — migration 057). Changing credential dates for money that
+  // went back is a human decision.
+  if ((plan.totalFeeCents ?? 0) > 0) {
+    const { data: payData } = await admin
+      .from("payments")
+      .select("id,status")
+      .eq("application_id", app.id)
+      .limit(PAYMENT_SCAN_LIMIT);
+    const pays = (Array.isArray(payData) ? payData : payData ? [payData] : []) as { status: string | null }[];
+    const settled = pays.some((p) => PAID_PAYMENT_STATUSES.includes(p.status ?? ""));
+    if (!settled) {
+      return {
+        decisive: true,
+        tier: "escalate",
+        ruleVersion: CERT_SYNC_RULE_VERSION,
+        anomalies: [pays.length === 0 ? "no_payment_on_record" : "payment_not_settled"],
+        summary:
+          pays.length === 0
+            ? "Cert-sync application has no payment recorded against it — confirm the fee before applying the dates."
+            : `Cert-sync fee is no longer settled (payment status: ${pays.map((p) => (p.status ?? "unknown").replace(/_/g, " ")).join(", ")}) — review before applying the dates.`,
+      };
+    }
   }
 
   // Happy path — one executor applies the stored plan (real target date on

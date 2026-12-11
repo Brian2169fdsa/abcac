@@ -196,6 +196,16 @@ describe("POST /api/stripe/webhook", () => {
     expect(sendEmail).toHaveBeenCalledTimes(2);
     expect(sendEmail.mock.calls[0][0]).toMatchObject({ to: "m@example.com" });
     expect(sendEmail.mock.calls[1][0]).toMatchObject({ to: "abcac@abcac.org" });
+
+    // Shared templates: the receipt claims no attachment and names no processor;
+    // the staff email links to Finance with an absolute URL.
+    const receipt = sendEmail.mock.calls[0][0] as unknown as { subject: string; html: string; text: string };
+    expect(receipt.subject).toBe("Your ABCAC payment receipt");
+    expect(`${receipt.html} ${receipt.text}`).not.toMatch(/attached|staff processing|stripe/i);
+    expect(receipt.text).toContain("Amount paid");
+    const staff = sendEmail.mock.calls[1][0] as unknown as { subject: string; html: string };
+    expect(staff.subject).toMatch(/^Payment received: /);
+    expect(staff.html).toMatch(/href="https?:\/\/[^"]+\/admin\/finance"/);
   });
 
   it("populates payments.application_id from an application_fee checkout", async () => {

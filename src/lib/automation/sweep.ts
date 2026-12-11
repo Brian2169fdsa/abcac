@@ -22,10 +22,17 @@ import {
   paymentAlreadyTied,
   type PaymentLinkFields,
 } from "./workflows/payment-reconciliation";
-import { ISSUANCE_APP_TYPES } from "./workflows/certificate-issuance";
+import { ISSUANCE_APP_TYPES, ISSUANCE_RECENT_DAYS } from "./workflows/certificate-issuance";
 import { CERT_SYNC_APP_TYPE, CERT_SYNC_PENDING_STATUSES } from "./workflows/cert-sync";
 import { INBOX_RECENT_DAYS, profileIdForEmail } from "./workflows/inbox-member";
 import { PRINT_RECENT_DAYS, isPrintProduct } from "./workflows/print-request";
+import { deactivatedMemberIds } from "./member-status";
+import { fetchAllRows } from "./paging";
+
+export { fetchAllRows, SWEEP_PAGE_SIZE } from "./paging";
+
+/** `.in()` filters travel in the URL — keep id lists comfortably short. */
+const ID_CHUNK = 200;
 
 /** True when an automation_runs row already exists for (workflow, entityId). */
 export async function hasExistingRun(
@@ -45,21 +52,30 @@ export async function hasExistingRun(
 
 /**
  * Batched run-dedup: which of these entityIds already have an automation_runs
- * row for this workflow? One `.in()` query instead of one probe per row.
+ * row for this workflow? One `.in()` query per chunk of ids instead of one
+ * probe per row. `sinceISO` narrows the dedup to runs created on/after that
+ * instant — for workflows whose entity legitimately comes round again (a
+ * certification is billed once per renewal cycle, not once ever).
  */
 export async function existingRunEntityIds(
   admin: SupabaseClient,
   workflow: string,
   entityIds: string[],
+  sinceISO?: string,
 ): Promise<Set<string>> {
-  if (entityIds.length === 0) return new Set();
-  const { data } = await admin
-    .from("automation_runs")
-    .select("entity_id")
-    .eq("workflow", workflow)
-    .in("entity_id", entityIds);
-  const rows = (data as { entity_id: string | null }[] | null) ?? [];
-  return new Set(rows.map((r) => r.entity_id).filter((v): v is string => Boolean(v)));
+  const out = new Set<string>();
+  for (let i = 0; i < entityIds.length; i += ID_CHUNK) {
+    let q = admin
+      .from("automation_runs")
+      .select("entity_id")
+      .eq("workflow", workflow)
+      .in("entity_id", entityIds.slice(i, i + ID_CHUNK));
+    if (sinceISO) q = q.gte("created_at", sinceISO);
+    const { data } = await q;
+    const rows = (Array.isArray(data) ? data : []) as { entity_id: string | null }[];
+    for (const r of rows) if (r.entity_id) out.add(r.entity_id);
+  }
+  return out;
 }
 
 export interface SweepResult {
@@ -89,12 +105,27 @@ async function runSweep<R extends SweepRow>(
     memberIdOf?: (row: R) => string | null;
     /** Return false to skip the row before the dedup check (cross-table probes live here). */
     preFilter?: (row: R) => boolean | Promise<boolean>;
+    /**
+     * Skip rows whose member account is deactivated. No run is recorded for
+     * them, so the workflow picks the row up again if staff reactivate the
+     * account. Set on every workflow that bills, nudges, or changes credentials.
+     */
+    skipDeactivated?: boolean;
+    /** Only runs created on/after this instant count as "already processed". */
+    dedupSinceISO?: string;
   },
 ): Promise<SweepResult> {
-  const { workflow, entityType, rows, memberIdOf, preFilter } = opts;
+  const { workflow, entityType, rows, memberIdOf, preFilter, skipDeactivated, dedupSinceISO } = opts;
+  const memberOf = (r: R): string | null => (memberIdOf ? memberIdOf(r) : (r.member_id ?? null));
+
+  const deactivated = skipDeactivated
+    ? await deactivatedMemberIds(admin, rows.map(memberOf))
+    : new Set<string>();
 
   const candidates: R[] = [];
   for (const r of rows) {
+    const memberId = memberOf(r);
+    if (memberId && deactivated.has(memberId)) continue;
     if (preFilter && !(await preFilter(r))) continue;
     candidates.push(r);
   }
@@ -103,6 +134,7 @@ async function runSweep<R extends SweepRow>(
     admin,
     workflow,
     candidates.map((r) => r.id),
+    dedupSinceISO,
   );
 
   let dispatched = 0;
@@ -112,7 +144,7 @@ async function runSweep<R extends SweepRow>(
       workflow,
       entityType,
       entityId: r.id,
-      memberId: memberIdOf ? memberIdOf(r) : (r.member_id ?? null),
+      memberId: memberOf(r),
     });
     dispatched++;
   }
@@ -120,58 +152,78 @@ async function runSweep<R extends SweepRow>(
 }
 
 /** Dispatch every still-pending CEU record that hasn't been processed yet. */
-export async function sweepCeuReview(admin: SupabaseClient, limit = 100): Promise<SweepResult> {
-  const { data } = await admin
-    .from("ceu_records")
-    .select("id, member_id, status")
-    .eq("status", "pending")
-    .limit(limit);
-  const rows = (data as { id: string; member_id: string | null }[] | null) ?? [];
+export async function sweepCeuReview(admin: SupabaseClient): Promise<SweepResult> {
+  const rows = await fetchAllRows<{ id: string; member_id: string | null }>((from, to) =>
+    admin
+      .from("ceu_records")
+      .select("id, member_id, status")
+      .eq("status", "pending")
+      .order("id", { ascending: true })
+      .range(from, to),
+  );
   return runSweep(admin, { workflow: "ceu_review", entityType: "ceu_record", rows });
 }
 
 /** Dispatch every unpaid invoice that's past the dunning grace window. */
-export async function sweepDunning(admin: SupabaseClient, limit = 200): Promise<SweepResult> {
+export async function sweepDunning(admin: SupabaseClient): Promise<SweepResult> {
   const cutoff = new Date(Date.now() - DUNNING_AGE_DAYS * DAY_MS).toISOString();
-  const { data } = await admin
-    .from("invoices")
-    .select("id, member_id, status, created_at")
-    .eq("status", "unpaid")
-    .lt("created_at", cutoff)
-    .limit(limit);
-  const rows = (data as { id: string; member_id: string | null }[] | null) ?? [];
-  return runSweep(admin, { workflow: "dunning", entityType: "invoice", rows });
+  const rows = await fetchAllRows<{ id: string; member_id: string | null }>((from, to) =>
+    admin
+      .from("invoices")
+      .select("id, member_id, status, created_at")
+      .eq("status", "unpaid")
+      .lt("created_at", cutoff)
+      .order("id", { ascending: true })
+      .range(from, to),
+  );
+  // Never nudge a deactivated account about money.
+  return runSweep(admin, { workflow: "dunning", entityType: "invoice", rows, skipDeactivated: true });
 }
 
 /** Dispatch every active cert expiring within the renewal window (to bill it). */
-export async function sweepInvoiceGeneration(admin: SupabaseClient, limit = 200): Promise<SweepResult> {
+export async function sweepInvoiceGeneration(admin: SupabaseClient): Promise<SweepResult> {
   const now = new Date();
   const windowEnd = new Date(now.getTime() + RENEWAL_WINDOW_DAYS * DAY_MS);
-  const { data } = await admin
-    .from("certifications")
-    .select("id, member_id, status, expiration_date")
-    .eq("status", "active")
-    .gte("expiration_date", isoDate(now))
-    .lte("expiration_date", isoDate(windowEnd))
-    .limit(limit);
-  const rows = (data as { id: string; member_id: string | null }[] | null) ?? [];
-  return runSweep(admin, { workflow: "invoice_generation", entityType: "certification", rows });
+  const rows = await fetchAllRows<{ id: string; member_id: string | null }>((from, to) =>
+    admin
+      .from("certifications")
+      .select("id, member_id, status, expiration_date")
+      .eq("status", "active")
+      .gte("expiration_date", isoDate(now))
+      .lte("expiration_date", isoDate(windowEnd))
+      .order("id", { ascending: true })
+      .range(from, to),
+  );
+  return runSweep(admin, {
+    workflow: "invoice_generation",
+    entityType: "certification",
+    rows,
+    skipDeactivated: true,
+    // A certification is billed once per RENEWAL CYCLE, not once ever: only a
+    // run from this renewal window counts as "already billed". (A lifetime
+    // dedup would mean the cert is never invoiced again two years later.) The
+    // create_invoice executor still refuses a duplicate unpaid invoice.
+    dedupSinceISO: new Date(now.getTime() - (RENEWAL_WINDOW_DAYS + 1) * DAY_MS).toISOString(),
+  });
 }
 
 /** Dispatch every in-review application still missing its required document. */
-export async function sweepDocRequest(admin: SupabaseClient, limit = 200): Promise<SweepResult> {
+export async function sweepDocRequest(admin: SupabaseClient): Promise<SweepResult> {
   const appTypes = Object.keys(REQUIRED_DOC_BY_APP_TYPE);
-  const { data } = await admin
-    .from("applications")
-    .select("id, member_id, app_type, status")
-    .in("status", ["submitted", "under_review"])
-    .in("app_type", appTypes)
-    .limit(limit);
-  const rows = (data as { id: string; member_id: string | null; app_type: string | null }[] | null) ?? [];
+  const rows = await fetchAllRows<{ id: string; member_id: string | null; app_type: string | null }>((from, to) =>
+    admin
+      .from("applications")
+      .select("id, member_id, app_type, status")
+      .in("status", ["submitted", "under_review"])
+      .in("app_type", appTypes)
+      .order("id", { ascending: true })
+      .range(from, to),
+  );
   return runSweep(admin, {
     workflow: "doc_request",
     entityType: "application",
     rows,
+    skipDeactivated: true,
     preFilter: async (r) => {
       const need = r.app_type ? REQUIRED_DOC_BY_APP_TYPE[r.app_type] : undefined;
       if (!need || !r.member_id) return false;
@@ -181,14 +233,34 @@ export async function sweepDocRequest(admin: SupabaseClient, limit = 200): Promi
 }
 
 /** Dispatch every completed, not-yet-tied payment that still has a same-amount unpaid invoice. */
-export async function sweepPaymentReconciliation(admin: SupabaseClient, limit = 200): Promise<SweepResult> {
-  const { data } = await admin
-    .from("payments")
-    .select(`id, member_id, status, amount_cents, ${PAYMENT_LINK_COLUMNS}`)
-    .in("status", PAID_PAYMENT_STATUSES)
-    .limit(limit);
-  const rows =
-    (data as ({ id: string; member_id: string | null; amount_cents: number | null } & PaymentLinkFields)[] | null) ?? [];
+export async function sweepPaymentReconciliation(admin: SupabaseClient): Promise<SweepResult> {
+  // Unpaid invoices are the small side of the match: read them once, then only
+  // probe the payments that could actually pay one (instead of one invoice
+  // query per payment ever taken).
+  const unpaid = await fetchAllRows<{ member_id: string | null; amount_cents: number | null }>((from, to) =>
+    admin
+      .from("invoices")
+      .select("id, member_id, amount_cents, status")
+      .eq("status", "unpaid")
+      .order("id", { ascending: true })
+      .range(from, to),
+  );
+  const open = new Set(
+    unpaid
+      .filter((i) => i.member_id && typeof i.amount_cents === "number")
+      .map((i) => `${i.member_id}:${i.amount_cents}`),
+  );
+
+  const rows = await fetchAllRows<
+    { id: string; member_id: string | null; amount_cents: number | null } & PaymentLinkFields
+  >((from, to) =>
+    admin
+      .from("payments")
+      .select(`id, member_id, status, amount_cents, ${PAYMENT_LINK_COLUMNS}`)
+      .in("status", PAID_PAYMENT_STATUSES)
+      .order("id", { ascending: true })
+      .range(from, to),
+  );
   return runSweep(admin, {
     workflow: "payment_reconciliation",
     entityType: "payment",
@@ -196,15 +268,7 @@ export async function sweepPaymentReconciliation(admin: SupabaseClient, limit = 
     preFilter: async (r) => {
       if (!r.member_id || typeof r.amount_cents !== "number" || r.amount_cents <= 0) return false;
       // Pre-filter: only dispatch when at least one unpaid invoice matches the amount.
-      const { data: inv } = await admin
-        .from("invoices")
-        .select("id")
-        .eq("member_id", r.member_id)
-        .eq("status", "unpaid")
-        .eq("amount_cents", r.amount_cents)
-        .limit(1)
-        .maybeSingle();
-      if (!inv) return false;
+      if (!open.has(`${r.member_id}:${r.amount_cents}`)) return false;
       // Offline payments and payments already linked to an invoice, application
       // or exam request paid for that record — never match them to another invoice.
       return !(await paymentAlreadyTied(admin, r));
@@ -212,42 +276,79 @@ export async function sweepPaymentReconciliation(admin: SupabaseClient, limit = 
   });
 }
 
-/** Dispatch every approved initial/renewal application (paid-guard is in the rule). */
-export async function sweepCertificateIssuance(admin: SupabaseClient, limit = 200): Promise<SweepResult> {
-  const { data } = await admin
-    .from("applications")
-    .select("id, member_id, app_type, status")
-    .eq("status", "approved")
-    .in("app_type", ISSUANCE_APP_TYPES)
-    .limit(limit);
-  const rows = (data as { id: string; member_id: string | null }[] | null) ?? [];
+/**
+ * Which of these applications already have a certification pointing back at
+ * them (certifications.source_application_id, migration 049)? Staff set that
+ * when they issue the certificate for an initial application, and "Approve
+ * renewal" sets it when the fee was paid on the renewal application — either
+ * way the credential work for that application is done.
+ */
+async function fulfilledApplicationIds(admin: SupabaseClient, applicationIds: string[]): Promise<Set<string>> {
+  const out = new Set<string>();
+  for (let i = 0; i < applicationIds.length; i += ID_CHUNK) {
+    const { data } = await admin
+      .from("certifications")
+      .select("source_application_id")
+      .in("source_application_id", applicationIds.slice(i, i + ID_CHUNK));
+    const rows = (Array.isArray(data) ? data : []) as { source_application_id?: string | null }[];
+    for (const r of rows) if (r.source_application_id) out.add(r.source_application_id);
+  }
+  return out;
+}
+
+/**
+ * Dispatch every RECENTLY approved initial/renewal application (paid-guard is
+ * in the rule). The recency window keeps the first enable from walking years
+ * of already-fulfilled approvals into the engine. Applications staff already
+ * fulfilled by hand (a certification points at them) are skipped: there is
+ * nothing left to issue or extend, and the rule would only raise a needless
+ * escalation.
+ */
+export async function sweepCertificateIssuance(admin: SupabaseClient): Promise<SweepResult> {
+  const cutoff = new Date(Date.now() - ISSUANCE_RECENT_DAYS * DAY_MS).toISOString();
+  const rows = await fetchAllRows<{ id: string; member_id: string | null }>((from, to) =>
+    admin
+      .from("applications")
+      .select("id, member_id, app_type, status, reviewed_at")
+      .eq("status", "approved")
+      .in("app_type", ISSUANCE_APP_TYPES)
+      .gte("reviewed_at", cutoff)
+      .order("id", { ascending: true })
+      .range(from, to),
+  );
+  const fulfilled = await fulfilledApplicationIds(admin, rows.map((r) => r.id));
   return runSweep(admin, {
     workflow: "certificate_issuance",
     entityType: "application",
     rows,
-    preFilter: (r) => Boolean(r.member_id),
+    skipDeactivated: true,
+    preFilter: (r) => Boolean(r.member_id) && !fulfilled.has(r.id),
   });
 }
 
 /** Dispatch every pending reciprocity request (rule always escalates to a human). */
-export async function sweepReciprocity(admin: SupabaseClient, limit = 200): Promise<SweepResult> {
-  const { data } = await admin
-    .from("reciprocity_requests")
-    .select("id, member_id, status")
-    .eq("status", "pending")
-    .limit(limit);
-  const rows = (data as { id: string; member_id: string | null }[] | null) ?? [];
+export async function sweepReciprocity(admin: SupabaseClient): Promise<SweepResult> {
+  const rows = await fetchAllRows<{ id: string; member_id: string | null }>((from, to) =>
+    admin
+      .from("reciprocity_requests")
+      .select("id, member_id, status")
+      .eq("status", "pending")
+      .order("id", { ascending: true })
+      .range(from, to),
+  );
   return runSweep(admin, { workflow: "reciprocity", entityType: "reciprocity_request", rows });
 }
 
 /** Dispatch every submitted-and-pending registration awaiting account review. */
-export async function sweepAccountApproval(admin: SupabaseClient, limit = 200): Promise<SweepResult> {
-  const { data } = await admin
-    .from("profiles")
-    .select("id, account_status, account_submitted_at")
-    .eq("account_status", "pending")
-    .limit(limit);
-  const rows = (data as { id: string; account_submitted_at: string | null }[] | null) ?? [];
+export async function sweepAccountApproval(admin: SupabaseClient): Promise<SweepResult> {
+  const rows = await fetchAllRows<{ id: string; account_submitted_at: string | null }>((from, to) =>
+    admin
+      .from("profiles")
+      .select("id, account_status, account_submitted_at")
+      .eq("account_status", "pending")
+      .order("id", { ascending: true })
+      .range(from, to),
+  );
   return runSweep(admin, {
     workflow: "account_approval",
     entityType: "profile",
@@ -260,29 +361,34 @@ export async function sweepAccountApproval(admin: SupabaseClient, limit = 200): 
 }
 
 /** Dispatch every still-pending name change request. */
-export async function sweepNameChange(admin: SupabaseClient, limit = 200): Promise<SweepResult> {
-  const { data } = await admin
-    .from("name_change_requests")
-    .select("id, member_id, status")
-    .eq("status", "pending")
-    .limit(limit);
-  const rows = (data as { id: string; member_id: string | null }[] | null) ?? [];
+export async function sweepNameChange(admin: SupabaseClient): Promise<SweepResult> {
+  const rows = await fetchAllRows<{ id: string; member_id: string | null }>((from, to) =>
+    admin
+      .from("name_change_requests")
+      .select("id, member_id, status")
+      .eq("status", "pending")
+      .order("id", { ascending: true })
+      .range(from, to),
+  );
   return runSweep(admin, { workflow: "name_change", entityType: "name_change_request", rows });
 }
 
 /** Dispatch every still-pending cert_sync application. */
-export async function sweepCertSync(admin: SupabaseClient, limit = 200): Promise<SweepResult> {
-  const { data } = await admin
-    .from("applications")
-    .select("id, member_id, app_type, status")
-    .in("status", CERT_SYNC_PENDING_STATUSES)
-    .eq("app_type", CERT_SYNC_APP_TYPE)
-    .limit(limit);
-  const rows = (data as { id: string; member_id: string | null }[] | null) ?? [];
+export async function sweepCertSync(admin: SupabaseClient): Promise<SweepResult> {
+  const rows = await fetchAllRows<{ id: string; member_id: string | null }>((from, to) =>
+    admin
+      .from("applications")
+      .select("id, member_id, app_type, status")
+      .in("status", CERT_SYNC_PENDING_STATUSES)
+      .eq("app_type", CERT_SYNC_APP_TYPE)
+      .order("id", { ascending: true })
+      .range(from, to),
+  );
   return runSweep(admin, {
     workflow: "cert_sync",
     entityType: "application",
     rows,
+    skipDeactivated: true,
     preFilter: (r) => Boolean(r.member_id),
   });
 }
@@ -295,19 +401,22 @@ export async function sweepCertSync(admin: SupabaseClient, limit = 200): Promise
  * PRECEDENCE with sweepInboxFaq: the two sweeps partition contact_messages by
  * profile-email match — member match wins and is dispatched HERE; sweepInboxFaq
  * skips those rows. A message is therefore only ever processed by one workflow.
+ * Contact rows staff already marked handled (migration 061) are left alone.
  */
-export async function sweepInboxMember(admin: SupabaseClient, limit = 100): Promise<SweepResult> {
+export async function sweepInboxMember(admin: SupabaseClient): Promise<SweepResult> {
   const cutoff = new Date(Date.now() - INBOX_RECENT_DAYS * DAY_MS).toISOString();
 
   // 1) Portal messages composed by members and still unread by admins.
-  const { data: portal } = await admin
-    .from("messages")
-    .select("id, member_id, sender_role, is_read, created_at")
-    .eq("sender_role", "member")
-    .eq("is_read", false)
-    .gte("created_at", cutoff)
-    .limit(limit);
-  const portalRows = (portal as { id: string; member_id: string | null }[] | null) ?? [];
+  const portalRows = await fetchAllRows<{ id: string; member_id: string | null }>((from, to) =>
+    admin
+      .from("messages")
+      .select("id, member_id, sender_role, is_read, created_at")
+      .eq("sender_role", "member")
+      .eq("is_read", false)
+      .gte("created_at", cutoff)
+      .order("id", { ascending: true })
+      .range(from, to),
+  );
   const portalRes = await runSweep(admin, {
     workflow: "inbox_member",
     entityType: "message",
@@ -316,12 +425,7 @@ export async function sweepInboxMember(admin: SupabaseClient, limit = 100): Prom
   });
 
   // 2) Contact-form submissions from a KNOWN member email (member match wins).
-  const { data: contact } = await admin
-    .from("contact_messages")
-    .select("id, email, created_at")
-    .gte("created_at", cutoff)
-    .limit(limit);
-  const contactRows = (contact as { id: string; email: string | null }[] | null) ?? [];
+  const contactRows = await recentOpenContactMessages(admin, cutoff);
   // Resolve member attribution up front: rows without a profile-email match are
   // public senders — inbox_faq territory — and never reach the dedup check.
   const matched: { id: string; member_id: string }[] = [];
@@ -343,24 +447,41 @@ export async function sweepInboxMember(admin: SupabaseClient, limit = 100): Prom
 }
 
 /**
+ * Recent contact-form rows that staff have NOT already marked handled in
+ * /admin/inbox (contact_messages.handled_at, migration 061). A handled message
+ * was dealt with by a person — it must never also get an automated reply.
+ */
+async function recentOpenContactMessages(
+  admin: SupabaseClient,
+  cutoffISO: string,
+): Promise<{ id: string; email: string | null; handled_at?: string | null }[]> {
+  const rows = await fetchAllRows<{ id: string; email: string | null; handled_at?: string | null }>((from, to) =>
+    admin
+      .from("contact_messages")
+      .select("id, email, created_at, handled_at")
+      .gte("created_at", cutoffISO)
+      .is("handled_at", null)
+      .order("id", { ascending: true })
+      .range(from, to),
+  );
+  // Re-check in JS so a handled row can never slip through on a filter change.
+  return rows.filter((r) => !r.handled_at);
+}
+
+/**
  * Dispatch recent PUBLIC contact-form submissions for FAQ auto-answer.
  * Skips any row whose sender email matches a member profile — those belong to
  * sweepInboxMember (precedence: member match wins), even when inbox_member is
  * currently disabled (the row stays visible to humans in /admin/inbox either
- * way; it must never get a generic public FAQ auto-reply).
+ * way; it must never get a generic public FAQ auto-reply). Rows staff already
+ * marked handled are skipped too.
  *
- * IDEMPOTENCY: contact_messages has no status/reply column, so the engine's
- * one-run-per-entity dedup (existingRunEntityIds in runSweep) is the only thing
- * preventing a second reply email — never remove it.
+ * IDEMPOTENCY: the engine's one-run-per-entity dedup (existingRunEntityIds in
+ * runSweep) is what prevents a second reply email — never remove it.
  */
-export async function sweepInboxFaq(admin: SupabaseClient, limit = 100): Promise<SweepResult> {
+export async function sweepInboxFaq(admin: SupabaseClient): Promise<SweepResult> {
   const cutoff = new Date(Date.now() - INBOX_RECENT_DAYS * DAY_MS).toISOString();
-  const { data } = await admin
-    .from("contact_messages")
-    .select("id, email, created_at")
-    .gte("created_at", cutoff)
-    .limit(limit);
-  const rows = (data as { id: string; email: string | null }[] | null) ?? [];
+  const rows = await recentOpenContactMessages(admin, cutoff);
   return runSweep(admin, {
     workflow: "inbox_faq",
     entityType: "contact_message",
@@ -378,16 +499,22 @@ export async function sweepInboxFaq(admin: SupabaseClient, limit = 100): Promise
  * with only a description still matches; the recency window keeps the scan from
  * re-walking all history (rule + executor are marker-idempotent regardless).
  */
-export async function sweepPrintRequest(admin: SupabaseClient, limit = 200): Promise<SweepResult> {
+export async function sweepPrintRequest(admin: SupabaseClient): Promise<SweepResult> {
   const cutoff = new Date(Date.now() - PRINT_RECENT_DAYS * DAY_MS).toISOString();
-  const { data } = await admin
-    .from("payments")
-    .select("id, member_id, slug, product_name, status, created_at")
-    .eq("status", "paid")
-    .gte("created_at", cutoff)
-    .limit(limit);
-  const rows =
-    (data as { id: string; member_id: string | null; slug: string | null; product_name: string | null }[] | null) ?? [];
+  const rows = await fetchAllRows<{
+    id: string;
+    member_id: string | null;
+    slug: string | null;
+    product_name: string | null;
+  }>((from, to) =>
+    admin
+      .from("payments")
+      .select("id, member_id, slug, product_name, status, created_at")
+      .eq("status", "paid")
+      .gte("created_at", cutoff)
+      .order("id", { ascending: true })
+      .range(from, to),
+  );
   return runSweep(admin, {
     workflow: "print_request",
     entityType: "payment",

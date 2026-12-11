@@ -4,7 +4,9 @@ import { stripe, isStripeConfigured } from "@/lib/stripe";
 import { createSupabaseAdminClient } from "@/lib/supabase/server";
 import { pushTaskToClickUp } from "@/lib/clickup";
 import { sendEmail } from "@/lib/email";
+import { paymentReceiptEmail, staffPaymentAlertEmail, staffPaymentReceivedEmail } from "@/lib/email-templates";
 import { siteConfig } from "@/lib/site-config";
+import { siteUrl } from "@/lib/site-url";
 
 // Stripe requires the raw request body to verify the signature.
 export const runtime = "nodejs";
@@ -159,7 +161,7 @@ async function handleCheckoutCompleted(admin: Admin, event: Stripe.Event): Promi
         title: `Pre-register ${meta.exam_code || "IC&RC"} exam candidate with SMT`,
         detail: `Payment received for testing request ${meta.testing_request_id}.`,
         priority: "high",
-        adminUrl: `${process.env.NEXT_PUBLIC_SITE_URL ?? ""}/admin/testing/${meta.testing_request_id}`,
+        adminUrl: siteUrl(`/admin/testing/${meta.testing_request_id}`),
       });
       await admin.from("notifications").insert({
         member_id: memberId,
@@ -341,6 +343,8 @@ const DISPUTE_STATUSES = ["disputed", "dispute_lost"];
 
 interface SettledPayment {
   id: string;
+  /** "offline:<target>:<id>" for a payment staff recorded by hand; a Stripe event id otherwise. */
+  stripe_event_id?: string | null;
   member_id: string | null;
   payment_submission_id: string | null;
   stripe_session_id: string | null;
@@ -362,7 +366,7 @@ function stripeId(value: unknown): string | null {
 /** The settled `payments` row recorded under a Checkout Session id or a Stripe Invoice id. */
 async function findSettledPayment(admin: Admin, reference: string): Promise<SettledPayment | null> {
   const { data, error } = await admin.from("payments")
-    .select("id,member_id,payment_submission_id,stripe_session_id,product_name,amount_cents,currency,status,refunded_cents")
+    .select("id,member_id,payment_submission_id,stripe_session_id,stripe_event_id,product_name,amount_cents,currency,status,refunded_cents")
     .eq("stripe_session_id", reference)
     .in("status", SETTLED_PAYMENT_STATUSES)
     .order("created_at", { ascending: true })
@@ -459,17 +463,11 @@ async function alertStaff(
       title: alert.title,
       detail: alert.detail,
       priority: alert.priority,
-      adminUrl: `${process.env.NEXT_PUBLIC_SITE_URL ?? ""}${alert.adminPath}`,
+      adminUrl: siteUrl(alert.adminPath),
     });
     await sendEmail({
       to: siteConfig.contact.email,
-      subject: alert.title,
-      html: `
-<div style="font-family:sans-serif;max-width:620px;margin:0 auto;color:#111">
-  <h2 style="color:#861f24">${escapeHtml(alert.title)}</h2>
-  <p>${escapeHtml(alert.detail)}</p>
-  <p><a href="${escapeHtml(process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000")}${escapeHtml(alert.adminPath)}">Open in the Finance dashboard</a></p>
-</div>`.trim(),
+      ...staffPaymentAlertEmail({ title: alert.title, detail: alert.detail, adminPath: alert.adminPath }),
     });
   } catch (err) {
     console.error("staff alert for payment event skipped:", err);
@@ -492,10 +490,83 @@ async function notifyMemberBilling(admin: Admin, memberId: string | null, title:
   }
 }
 
+/** `payments.stripe_event_id` of an offline payment recorded against an invoice (src/lib/offline-payments.ts). */
+const OFFLINE_INVOICE_EVENT_PREFIX = "offline:invoice:";
+
+/**
+ * The invoice(s) a payment settled — always within the paying member's own
+ * invoices, never anyone else's. An invoice is tied to a payment in one of
+ * these ways, depending on who marked it paid:
+ *
+ *   1. Paid online from the invoice itself: this webhook stamped the Stripe
+ *      payment intent (`pi_…`) into `invoices.stripe_payment_intent`.
+ *   2. Matched afterwards by the payment-reconciliation automation
+ *      (`mark_invoice_paid`, src/lib/automation/registry.ts): the PAYMENT ROW's
+ *      reference (`payments.stripe_session_id`, a `cs_…` id) was stamped into
+ *      the same column.
+ *   3. Through the payment's attached form: `payment_submissions.linked_record_*`
+ *      names the invoice the checkout was created for (covers a paid invoice
+ *      whose reference stamp is missing).
+ *   4. Recorded offline against the invoice: the payment row's
+ *      `stripe_event_id` is `offline:invoice:<invoice id>`.
+ *
+ * Every lookup is filtered by `member_id = payment.member_id`; a payment with
+ * no member links to nothing.
+ */
+async function linkedInvoiceIds(admin: Admin, payment: SettledPayment, paymentIntentId: string | null): Promise<string[]> {
+  const memberId = payment.member_id;
+  if (!memberId) return [];
+  const ids = new Set<string>();
+
+  // 1 + 2: the reference stamped on the invoice.
+  const references = Array.from(new Set([paymentIntentId, payment.stripe_session_id].filter((v): v is string => Boolean(v))));
+  if (references.length) {
+    const { data, error } = await admin.from("invoices")
+      .select("id")
+      .eq("member_id", memberId)
+      .in("stripe_payment_intent", references);
+    if (error) throw new PaymentRecordError(`invoice lookup failed: ${error.message ?? "unknown error"}`);
+    for (const row of (Array.isArray(data) ? data : []) as { id?: unknown }[]) {
+      if (typeof row.id === "string" && row.id) ids.add(row.id);
+    }
+  }
+
+  // 3 + 4: an invoice named by the payment itself. Only a candidate id here —
+  // the member filter below decides whether it may be touched.
+  const named = new Set<string>();
+  if (payment.payment_submission_id) {
+    const { data, error } = await admin.from("payment_submissions")
+      .select("linked_record_type,linked_record_id")
+      .eq("id", payment.payment_submission_id)
+      .maybeSingle();
+    if (error) throw new PaymentRecordError(`payment form lookup failed: ${error.message ?? "unknown error"}`);
+    const form = data as { linked_record_type?: string | null; linked_record_id?: string | null } | null;
+    if (form?.linked_record_type === "invoices" && form.linked_record_id) named.add(form.linked_record_id);
+  }
+  const eventKey = String(payment.stripe_event_id ?? "");
+  if (eventKey.startsWith(OFFLINE_INVOICE_EVENT_PREFIX)) {
+    const invoiceId = eventKey.slice(OFFLINE_INVOICE_EVENT_PREFIX.length);
+    if (invoiceId) named.add(invoiceId);
+  }
+  const unconfirmed = Array.from(named).filter((id) => !ids.has(id));
+  if (unconfirmed.length) {
+    const { data, error } = await admin.from("invoices")
+      .select("id")
+      .eq("member_id", memberId)
+      .in("id", unconfirmed);
+    if (error) throw new PaymentRecordError(`invoice lookup failed: ${error.message ?? "unknown error"}`);
+    for (const row of (Array.isArray(data) ? data : []) as { id?: unknown }[]) {
+      if (typeof row.id === "string" && row.id) ids.add(row.id);
+    }
+  }
+  return Array.from(ids);
+}
+
 /**
  * Mirror a refund / dispute onto the admin-issued invoice this charge paid, if
- * any. The invoice is matched by the payment intent the webhook stored when it
- * marked the invoice paid, and scoped to the paying member.
+ * any (see `linkedInvoiceIds` for how the invoice is found). The write repeats
+ * the member filter, so even a wrong id could never reach another member's
+ * invoice.
  */
 async function updateLinkedInvoice(
   admin: Admin,
@@ -503,9 +574,11 @@ async function updateLinkedInvoice(
   paymentIntentId: string | null,
   patch: { status: string; refunded_cents?: number },
 ) {
-  if (!paymentIntentId || !payment.member_id) return;
+  if (!payment.member_id) return;
+  const invoiceIds = await linkedInvoiceIds(admin, payment, paymentIntentId);
+  if (!invoiceIds.length) return;
   let query = admin.from("invoices").update(patch)
-    .eq("stripe_payment_intent", paymentIntentId)
+    .in("id", invoiceIds)
     .eq("member_id", payment.member_id);
   // Stripe reports refunds cumulatively; never let a late event lower the figure.
   if (typeof patch.refunded_cents === "number") query = query.lt("refunded_cents", patch.refunded_cents);
@@ -897,46 +970,26 @@ async function sendPaymentEmails(
 
   const payerEmail = payment.paymentSubmission?.payer_email || member?.email || null;
   const payerFirstName = payment.paymentSubmission?.payer_first_name || member?.first_name || "";
-  const productName = escapeHtml(payment.productName);
-  const amount = new Intl.NumberFormat("en-US", { style: "currency", currency: payment.currency.toUpperCase() }).format(payment.amountCents / 100);
+  const amount = formatMoney(payment.amountCents, payment.currency);
 
+  // Receipt to the payer. No portal link: the payer may not have an account.
   if (payerEmail) {
-    const receiptHtml = `
-<div style="font-family:sans-serif;max-width:560px;margin:0 auto;color:#111">
-  <h2 style="color:#861f24">ABCAC Payment Receipt</h2>
-  <p>${payerFirstName ? `Hi ${escapeHtml(payerFirstName)},` : "Hi,"}</p>
-  <p>We received your payment for <strong>${productName}</strong>. Your submitted payment form is attached to this transaction for ABCAC staff processing.</p>
-  <table style="border-collapse:collapse;width:100%;margin:16px 0">
-    <tr><td style="padding:8px 0;border-bottom:1px solid #e5e7eb;color:#6b7280">Product</td><td style="padding:8px 0;border-bottom:1px solid #e5e7eb;text-align:right">${productName}</td></tr>
-    <tr><td style="padding:8px 0;color:#6b7280">Amount paid</td><td style="padding:8px 0;text-align:right"><strong>${escapeHtml(amount)}</strong></td></tr>
-  </table>
-  <p style="color:#6b7280;font-size:14px">Questions? Contact <a href="${siteConfig.contact.emailHref}">${siteConfig.contact.email}</a> or ${siteConfig.contact.phone}.</p>
-  <p style="color:#6b7280;font-size:12px;margin-top:24px">${siteConfig.shortName} &mdash; ${siteConfig.name}</p>
-</div>`.trim();
-    await sendEmail({ to: payerEmail, subject: "Your ABCAC payment receipt", html: receiptHtml });
+    await sendEmail({
+      to: payerEmail,
+      ...paymentReceiptEmail({ firstName: payerFirstName, productName: payment.productName, amount }),
+    });
   }
 
   const submission = payment.paymentSubmission;
-  const adminHtml = `
-<div style="font-family:sans-serif;max-width:620px;margin:0 auto;color:#111">
-  <h2 style="color:#861f24">ABCAC payment received</h2>
-  <p>A Stripe payment was completed and ${submission ? "its form is ready in the Finance dashboard" : "no attached form record was found"}.</p>
-  <table style="border-collapse:collapse;width:100%;margin:16px 0">
-    <tr><td style="padding:7px 0;border-bottom:1px solid #e5e7eb;color:#6b7280">Payer</td><td style="padding:7px 0;border-bottom:1px solid #e5e7eb;text-align:right">${escapeHtml(submission ? `${submission.payer_first_name} ${submission.payer_last_name}` : payerEmail || "Unknown")}</td></tr>
-    <tr><td style="padding:7px 0;border-bottom:1px solid #e5e7eb;color:#6b7280">Product</td><td style="padding:7px 0;border-bottom:1px solid #e5e7eb;text-align:right">${productName}</td></tr>
-    <tr><td style="padding:7px 0;border-bottom:1px solid #e5e7eb;color:#6b7280">Amount</td><td style="padding:7px 0;border-bottom:1px solid #e5e7eb;text-align:right"><strong>${escapeHtml(amount)}</strong></td></tr>
-    <tr><td style="padding:7px 0;border-bottom:1px solid #e5e7eb;color:#6b7280">Form type</td><td style="padding:7px 0;border-bottom:1px solid #e5e7eb;text-align:right">${escapeHtml(submission?.form_type || "Missing")}</td></tr>
-    <tr><td style="padding:7px 0;color:#6b7280">Stripe reference</td><td style="padding:7px 0;text-align:right">${escapeHtml(payment.stripeReference)}</td></tr>
-  </table>
-  <p><a href="${escapeHtml(process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000")}/admin/finance">Open the Finance dashboard</a></p>
-</div>`.trim();
   await sendEmail({
     to: siteConfig.contact.email,
-    subject: `Payment received: ${payment.productName} — ${amount}`,
-    html: adminHtml,
+    ...staffPaymentReceivedEmail({
+      payer: (submission ? `${submission.payer_first_name} ${submission.payer_last_name}`.trim() : "") || payerEmail || "Unknown",
+      productName: payment.productName,
+      amount,
+      formType: submission?.form_type ?? null,
+      processorReference: payment.stripeReference,
+      hasForm: Boolean(submission),
+    }),
   });
-}
-
-function escapeHtml(s: string) {
-  return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c] as string));
 }

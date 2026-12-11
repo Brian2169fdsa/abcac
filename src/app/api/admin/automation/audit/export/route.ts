@@ -6,6 +6,7 @@ import {
   isAutomationScoped,
   matchesJsFilters,
   buildCsv,
+  fetchAuditRows,
   AUTOMATION_SCOPE_OR,
   EXPORT_ROW_CAP,
   type ExportRow,
@@ -15,7 +16,7 @@ export const runtime = "nodejs";
 
 // Automation Audit Explorer — CSV export. Admin-gated mirror of the
 // /admin/automation/audit page query: same automation base scope, same filters,
-// no pagination, capped at EXPORT_ROW_CAP. All pure logic lives in audit-shared.
+// every page up to EXPORT_ROW_CAP. All pure logic lives in audit-shared.
 export async function GET(req: Request) {
   const sb = createSupabaseServerClient();
   const {
@@ -41,18 +42,25 @@ export async function GET(req: Request) {
 
   // Base automation-scope filter: automation_run_id IS NOT NULL OR
   // actor_type IN ('system','agent). The JS predicate re-checks defensively.
-  const query = applyScalarFilters(
-    sb
-      .from("admin_audit_log")
-      .select("*, profiles!admin_id(first_name,last_name,email)")
-      .or(AUTOMATION_SCOPE_OR)
-      .order("created_at", { ascending: false })
-      .limit(EXPORT_ROW_CAP),
-    filters,
+  // Paged — one request would be cut to 1,000 rows and the export would look
+  // complete while missing the rest.
+  const fetched = await fetchAuditRows<ExportRow>(
+    () =>
+      applyScalarFilters(
+        sb
+          .from("admin_audit_log")
+          .select("*, profiles!admin_id(first_name,last_name,email)")
+          .or(AUTOMATION_SCOPE_OR)
+          .order("created_at", { ascending: false })
+          .order("id", { ascending: false }),
+        filters,
+      ),
+    EXPORT_ROW_CAP,
   );
+  // Never hand back a partial file as if it were the whole audit trail.
+  if (fetched.error) return new Response("Could not read the audit log.", { status: 500 });
 
-  const { data } = await query;
-  const rows = ((data as ExportRow[] | null) ?? [])
+  const rows = fetched.rows
     .filter(isAutomationScoped)
     .filter((r) => matchesJsFilters(r, filters));
 

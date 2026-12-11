@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useTransition } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import {
@@ -12,14 +13,24 @@ import {
 const field =
   "h-10 w-full rounded-lg border border-line bg-bg px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";
 
-const STATUSES = ["active", "expired", "revoked"] as const;
+// The statuses setCertStatus accepts (cert-actions.ts VALID_STATUSES).
+const STATUSES = ["active", "expired", "suspended", "revoked"] as const;
 type Status = (typeof STATUSES)[number];
 
 const STATUS_STYLES: Record<string, string> = {
   active: "bg-green-100 text-green-800",
   expired: "bg-amber-100 text-amber-800",
+  suspended: "bg-red-100 text-red-800",
   revoked: "bg-red-100 text-red-800",
 };
+
+const ERRORS: Record<string, string> = {
+  unauthorized: "Your session has expired. Sign in again.",
+  forbidden: "You do not have permission to change certifications.",
+  bad_request: "Check the fields and try again.",
+};
+
+const failure = (res: { error: string; message?: string }) => res.message ?? ERRORS[res.error] ?? "Failed: " + res.error;
 
 function fmtDateInput(v: string | null | undefined): string {
   if (!v) return "";
@@ -41,10 +52,22 @@ type Cert = {
 export function MemberCertManage({
   memberId,
   certs,
+  pendingRenewalTypes = [],
+  renewalsHref = "/admin/renewals",
 }: {
   memberId: string;
   certs: any[];
+  /**
+   * Credential types with an APPROVED renewal application that no credential
+   * has been renewed for yet. Typing a new expiration date here would renew the
+   * credential without closing that application (it would keep showing as
+   * needing a certificate), so those rows point staff to the Renewals page.
+   */
+  pendingRenewalTypes?: string[];
+  /** Where "Approve renewal" lives (the page may add a search for this member). */
+  renewalsHref?: string;
 }) {
+  const pendingRenewals = new Set(pendingRenewalTypes.map((t) => t.trim().toLowerCase()));
   if (!certs || certs.length === 0) {
     return (
       <div className="rounded-xl border border-line bg-surface p-6">
@@ -59,13 +82,29 @@ export function MemberCertManage({
   return (
     <div className="space-y-4">
       {(certs as Cert[]).map((c) => (
-        <CertRow key={c.id} memberId={memberId} cert={c} />
+        <CertRow
+          key={c.id}
+          memberId={memberId}
+          cert={c}
+          renewalPending={pendingRenewals.has((c.cert_type ?? "").trim().toLowerCase())}
+          renewalsHref={renewalsHref}
+        />
       ))}
     </div>
   );
 }
 
-function CertRow({ memberId, cert }: { memberId: string; cert: Cert }) {
+function CertRow({
+  memberId,
+  cert,
+  renewalPending,
+  renewalsHref,
+}: {
+  memberId: string;
+  cert: Cert;
+  renewalPending: boolean;
+  renewalsHref: string;
+}) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [msg, setMsg] = useState<string | null>(null);
@@ -99,7 +138,7 @@ function CertRow({ memberId, cert }: { memberId: string; cert: Cert }) {
         flash(true, "Saved.");
         router.refresh();
       } else {
-        flash(false, "Failed: " + res.error);
+        flash(false, failure(res));
       }
     });
   }
@@ -107,8 +146,8 @@ function CertRow({ memberId, cert }: { memberId: string; cert: Cert }) {
   function onStatusChange(next: Status) {
     if (next === status) return;
     // Confirm destructive lifecycle transitions.
-    if (next === "revoked" || next === "expired") {
-      const verb = next === "revoked" ? "revoke" : "expire";
+    if (next === "revoked" || next === "expired" || next === "suspended") {
+      const verb = next === "revoked" ? "revoke" : next === "suspended" ? "suspend" : "expire";
       const ok = window.confirm(
         `Are you sure you want to ${verb} this ${cert.cert_type ?? "certification"}? The member will see the updated status.`,
       );
@@ -121,7 +160,7 @@ function CertRow({ memberId, cert }: { memberId: string; cert: Cert }) {
         flash(true, `Status set to ${next}.`);
         router.refresh();
       } else {
-        flash(false, "Failed: " + res.error);
+        flash(false, failure(res));
       }
     });
   }
@@ -135,7 +174,7 @@ function CertRow({ memberId, cert }: { memberId: string; cert: Cert }) {
         flash(true, next ? "Sync enabled." : "Sync disabled.");
         router.refresh();
       } else {
-        flash(false, "Failed: " + res.error);
+        flash(false, failure(res));
       }
     });
   }
@@ -224,6 +263,17 @@ function CertRow({ memberId, cert }: { memberId: string; cert: Cert }) {
         </label>
       </div>
 
+      {renewalPending && (
+        <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">
+          {expirationDate !== fmtDateInput(cert.expiration_date)
+            ? "This member has an approved renewal application for this credential. Do not move the expiration date here: that leaves the application marked as still needing a certificate. "
+            : "This member has an approved renewal application for this credential. To renew it, do not edit the expiration date here. "}
+          <Link href={renewalsHref} className="font-semibold underline">
+            Approve this renewal on the Renewals page
+          </Link>
+        </p>
+      )}
+
       <div className="mt-4 flex flex-wrap items-end justify-between gap-4">
         <label className="block">
           <span className="mb-1.5 block text-sm font-semibold">Status</span>
@@ -233,7 +283,8 @@ function CertRow({ memberId, cert }: { memberId: string; cert: Cert }) {
             onChange={(e) => onStatusChange(e.target.value as Status)}
             disabled={pending}
           >
-            {STATUSES.map((s) => (
+            {/* A status outside the staff list (e.g. pending) is shown as it is. */}
+            {((STATUSES as readonly string[]).includes(status) ? STATUSES : [status, ...STATUSES]).map((s) => (
               <option key={s} value={s} className="capitalize">
                 {s}
               </option>
@@ -244,7 +295,7 @@ function CertRow({ memberId, cert }: { memberId: string; cert: Cert }) {
         <div className="flex items-center gap-3">
           {msg && (
             <span
-              className={`text-sm ${isError ? "text-destructive" : "text-muted"}`}
+              className={`text-sm ${isError ? "text-red-600" : "text-muted"}`}
             >
               {msg}
             </span>

@@ -53,6 +53,24 @@ export interface MemberPlanInput {
   missingDocuments: number;
   /** Lapsed credential holder (e.g. legacy import) — steer to renewal, not a new application. */
   formerHolder?: boolean;
+  /**
+   * Things ABCAC staff decided against that the member can act on (a CEU entry
+   * or document that was not accepted, an application that was not approved).
+   * Pass the dashboard's `buildDecisionActionItems()` result so Next Steps and
+   * Action Items always agree on what counts and on the wording.
+   */
+  attentionItems?: PlanAttentionItem[];
+  /** Invoices the member still owes (not paid, voided, refunded or disputed). */
+  unpaidInvoices?: PlanUnpaidInvoices;
+  /** Exam pre-registration requests that are saved but not paid yet. */
+  examsAwaitingPayment?: number;
+  /**
+   * Whether card payment in the portal is switched on (`paymentsEnabled` in
+   * feature-flags). When false the payment steps say the item is saved and
+   * point to the page that explains paying offline, instead of "pay now".
+   * Defaults to true.
+   */
+  onlinePaymentsOpen?: boolean;
   /** "Today" — injectable for deterministic tests. */
   asOf?: Date;
   /** Renewal-warning window in days (default 90). */
@@ -64,8 +82,31 @@ export type AccountStatus =
   | "draft"
   | "submitted"
   | "in_review"
+  // `applications.status` values: the dashboard passes the latest application's
+  // status straight through, so the real column values must be understood.
+  | "under_review"
+  | "pending_payment"
+  | "rejected"
   | "approved"
   | "active";
+
+/** Same shape as a dashboard Action Item (see account/staff-decisions.ts). */
+export interface PlanAttentionItem {
+  id: string;
+  title: string;
+  detail: string;
+  href: string;
+}
+
+export interface PlanUnpaidInvoices {
+  count: number;
+  /** Sum of the unpaid invoices, in cents (0 when unknown). */
+  totalCents: number;
+}
+
+function dollars(cents: number): string {
+  return `$${(cents / 100).toFixed(2)}`;
+}
 
 const PROFILE_THRESHOLD = 100;
 
@@ -93,6 +134,9 @@ function daysUntil(iso: string, asOf: Date): number {
  *   1. Complete your profile
  *   2. Submit your application / get approved
  *   3. Upload requested documents
+ *   3a. Anything staff sent back (rejected / needs-revision document, rejected
+ *       CEU entry, application not approved) — one step per Action Item
+ *   3b. Pay an unpaid invoice / finish paying for an exam request
  *   4. Earn your CEUs (shows the shortfall)
  *   5. Renew before your credential expires
  *
@@ -138,24 +182,36 @@ export function buildMemberPlan(input: MemberPlanInput): PlanStep[] {
     });
   } else {
   const appDone = active || input.accountStatus === "approved";
+  // A saved draft has NOT been sent to ABCAC — never call it "under review".
+  const appDraft = input.accountStatus === "draft";
   const appInProgress =
     input.accountStatus === "submitted" ||
     input.accountStatus === "in_review" ||
-    input.accountStatus === "draft";
+    input.accountStatus === "under_review" ||
+    input.accountStatus === "pending_payment";
+  const appRejected = input.accountStatus === "rejected";
   steps.push({
     id: "submit-application",
-    title: active || input.accountStatus === "approved"
+    title: appDone
       ? "Application approved"
       : appInProgress
         ? "Application under review"
-        : "Submit your certification application",
+        : appDraft
+          ? "Finish and submit your application"
+          : appRejected
+            ? "Submit a new certification application"
+            : "Submit your certification application",
     detail: appDone
       ? "Your certification application has been approved."
       : appInProgress
         ? "Your application is being reviewed by ABCAC. We'll let you know when it's approved."
-        : "Submit your initial certification application to get started.",
-    status: appDone ? "done" : appInProgress ? "in_progress" : "todo",
-    href: appDone ? "/account/applications" : "/account/apply",
+        : appDraft
+          ? "You have a saved draft that has not been sent to ABCAC yet. Open it, finish the forms and submit."
+          : appRejected
+            ? "Your last application was not approved. Read the reviewer note under Application Status, then start a new application when you are ready."
+            : "Submit your initial certification application to get started.",
+    status: appDone ? "done" : appInProgress || appDraft ? "in_progress" : "todo",
+    href: appDone || appInProgress || appDraft ? "/account/applications" : "/account/certification",
     priority: "high",
   });
   }
@@ -174,6 +230,62 @@ export function buildMemberPlan(input: MemberPlanInput): PlanStep[] {
     href: "/account/documents",
     priority: docsDone ? "low" : "high",
   });
+
+  // 3a ─ Things ABCAC sent back ─────────────────────────────────────────────
+  // One step per dashboard Action Item, with the same title, detail and link,
+  // so the two lists can never disagree. Not shown at all when there are none
+  // (these are exceptions, not a checklist line that is normally "done").
+  const seenAttention = new Set<string>();
+  for (const item of input.attentionItems ?? []) {
+    if (!item || !item.id || !item.title || seenAttention.has(item.id)) continue;
+    seenAttention.add(item.id);
+    steps.push({
+      id: item.id,
+      title: item.title,
+      detail: item.detail,
+      status: "todo",
+      href: item.href,
+      priority: "high",
+    });
+  }
+
+  // 3b ─ Money owed ──────────────────────────────────────────────────────────
+  const paymentsOpen = input.onlinePaymentsOpen !== false;
+  const invoiceCount = Math.max(0, Math.trunc(input.unpaidInvoices?.count ?? 0));
+  if (invoiceCount > 0) {
+    const total = Math.max(0, input.unpaidInvoices?.totalCents ?? 0);
+    const owed = total > 0 ? ` (${dollars(total)} due)` : "";
+    const many = invoiceCount !== 1;
+    steps.push({
+      id: "pay-invoices",
+      title: `Pay ${invoiceCount} unpaid invoice${many ? "s" : ""}`,
+      detail: paymentsOpen
+        ? `You have ${invoiceCount} unpaid invoice${many ? "s" : ""}${owed}. Pay from Invoices & Receipts.`
+        : `You have ${invoiceCount} unpaid invoice${many ? "s" : ""}${owed}. Online payment is not open yet — the Payments page explains how to pay by check or money order, and ABCAC staff will mark ${many ? "them" : "it"} paid.`,
+      status: "todo",
+      // While card payment is off the invoice list has no pay button; send the
+      // member to the page that carries the offline-payment instructions.
+      href: paymentsOpen ? "/account/invoices" : "/account/payments",
+      priority: "high",
+    });
+  }
+  const examCount = Math.max(0, Math.trunc(input.examsAwaitingPayment ?? 0));
+  if (examCount > 0) {
+    steps.push({
+      id: "pay-exam-registration",
+      title:
+        examCount === 1
+          ? "Complete payment for your exam registration"
+          : `Complete payment for ${examCount} exam registrations`,
+      detail: paymentsOpen
+        ? "Your exam pre-registration is saved. ABCAC starts pre-registering you once the fee is paid — finish payment from Exam Registration."
+        : "Your exam pre-registration is saved. Online payment is not open yet — Exam Registration explains how to pay by check or money order, and ABCAC staff will mark it paid and start your pre-registration.",
+      // Saved and waiting on payment: started, not finished.
+      status: "in_progress",
+      href: "/account/testing",
+      priority: "high",
+    });
+  }
 
   // 4 ─ Earn your CEUs ────────────────────────────────────────────────────────
   // Only relevant once the member holds an active credential to renew.

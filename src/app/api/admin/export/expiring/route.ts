@@ -1,79 +1,58 @@
-import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { isAdminRole } from "@/lib/auth/roles";
+import { businessToday, calendarDaysBetween, fetchAllPages } from "@/lib/admin-reports";
+import { csvResponse, staffClientOrForbidden } from "../csv";
 
 export const runtime = "nodejs";
 
-function escCsv(val: string | null | undefined): string {
-  let s = val ?? "";
-  // Neutralize spreadsheet formula injection: a leading =, +, -, @, tab, or CR
-  // can be interpreted as a formula by Excel/Sheets when the admin opens the CSV.
-  if (/^[=+\-@\t\r]/.test(s)) {
-    s = "'" + s;
-  }
-  if (s.includes(",") || s.includes('"') || s.includes("\n") || s.includes("\r")) {
-    return '"' + s.replace(/"/g, '""') + '"';
-  }
-  return s;
-}
+// Expiring CSV: active credentials that expire from today through the next 90
+// days, soonest first. "Today" is the date in Arizona. Escaping (including the
+// formula guard) lives in ../csv.ts. Email and Days left are appended after the
+// original four columns so existing spreadsheets keep their column positions.
 
-function toCsv(rows: string[][]): string {
-  return rows.map((row) => row.map(escCsv).join(",")).join("\n");
+const WINDOW_DAYS = 90;
+
+type ProfileRef = { first_name: string | null; last_name: string | null; email?: string | null };
+
+interface ExpiringRow {
+  cert_type: string | null;
+  cert_number: string | null;
+  expiration_date: string | null;
+  profiles: ProfileRef | ProfileRef[] | null;
 }
 
 export async function GET() {
-  const sb = createSupabaseServerClient();
-  const { data: { user } } = await sb.auth.getUser();
-  if (!user) return new Response("Forbidden", { status: 403 });
+  const staff = await staffClientOrForbidden();
+  if (!staff.ok) return staff.response;
+  const sb = staff.sb;
 
-  const { data: profile } = await sb
-    .from("profiles")
-    .select("portal_role")
-    .eq("id", user.id)
-    .maybeSingle();
-  if (!profile || !isAdminRole(profile.portal_role)) {
-    return new Response("Forbidden", { status: 403 });
-  }
+  const today = businessToday();
+  const cutoff = new Date(Date.parse(`${today}T00:00:00Z`) + WINDOW_DAYS * 86_400_000).toISOString().slice(0, 10);
 
-  const now = new Date();
-  const in90 = new Date(now.getTime() + 90 * 86400000);
-  const today = now.toISOString().slice(0, 10);
-  const cutoff = in90.toISOString().slice(0, 10);
+  const { rows, error } = await fetchAllPages<ExpiringRow>((from, to) =>
+    sb
+      .from("certifications")
+      .select("cert_type,cert_number,expiration_date,profiles(first_name,last_name,email)")
+      .eq("status", "active")
+      .gte("expiration_date", today)
+      .lte("expiration_date", cutoff)
+      .order("expiration_date", { ascending: true })
+      .order("id", { ascending: true })
+      .range(from, to),
+  );
+  if (error) return new Response(`The expiring-credentials export could not be created: ${error}`, { status: 500 });
 
-  const { data } = await sb
-    .from("certifications")
-    .select("cert_type,cert_number,expiration_date,profiles(first_name,last_name)")
-    .eq("status", "active")
-    .gte("expiration_date", today)
-    .lte("expiration_date", cutoff)
-    .order("expiration_date", { ascending: true });
-
-  const rows = (data ?? []) as unknown as Array<{
-    cert_type: string | null;
-    cert_number: string | null;
-    expiration_date: string | null;
-    profiles: { first_name: string | null; last_name: string | null } | { first_name: string | null; last_name: string | null }[] | null;
-  }>;
-
-  const header = ["Member", "Credential", "Number", "Expires"];
+  const header = ["Member", "Credential", "Number", "Expires", "Email", "Days left"];
   const body = rows.map((c) => {
     const prof = Array.isArray(c.profiles) ? c.profiles[0] : c.profiles;
-    const memberName = [prof?.first_name, prof?.last_name]
-      .filter(Boolean)
-      .join(" ") || "";
+    const memberName = [prof?.first_name, prof?.last_name].filter(Boolean).join(" ") || "";
     return [
       memberName,
       c.cert_type ?? "",
       c.cert_number ?? "",
       c.expiration_date ?? "",
+      prof?.email ?? "",
+      c.expiration_date ? String(calendarDaysBetween(today, c.expiration_date.slice(0, 10))) : "",
     ];
   });
 
-  const csv = toCsv([header, ...body]);
-
-  return new Response(csv, {
-    headers: {
-      "Content-Type": "text/csv; charset=utf-8",
-      "Content-Disposition": `attachment; filename="abcac-expiring-${today}.csv"`,
-    },
-  });
+  return csvResponse(`abcac-expiring-${today}`, [header, ...body]);
 }

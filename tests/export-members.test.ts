@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // Tests reconfigure `mockUser` (the auth session) and the per-table query
 // results before invoking the route.
 let mockUser: { id: string } | null;
+let listError: { message: string } | null = null;
 let mockProfileRow: { portal_role: string | null } | null;
 let mockMembers: unknown[] | null;
 
@@ -14,8 +15,10 @@ function makeQuery(table: string) {
   const chain = () => builder;
   builder.select = vi.fn(chain);
   builder.eq = vi.fn(chain);
-  builder.order = vi.fn(() =>
-    Promise.resolve({ data: mockMembers, error: null }),
+  builder.order = vi.fn(chain);
+  // The listing is read in pages of 1,000 and ends in .range(from, to).
+  builder.range = vi.fn((from: number, to: number) =>
+    Promise.resolve({ data: (mockMembers ?? []).slice(from, to + 1), error: listError }),
   );
   builder.maybeSingle = vi.fn(() =>
     Promise.resolve({ data: mockProfileRow, error: null }),
@@ -40,6 +43,7 @@ beforeEach(() => {
   mockUser = { id: "admin-1" };
   mockProfileRow = { portal_role: "admin" };
   mockMembers = [];
+  listError = null;
   vi.clearAllMocks();
 });
 
@@ -182,5 +186,25 @@ describe("GET /api/admin/export/members — CSV shape & escaping", () => {
     const res = await GET();
     const row = (await res.text()).split("\n")[1];
     expect(row).toBe(",,,,,,,");
+  });
+});
+
+describe("GET /api/admin/export/members — Arizona dates, paging", () => {
+  const member = (over: Record<string, unknown> = {}) => ({ first_name: "A", last_name: "B", email: "a@example.org", phone: null, cert_status: null, account_status: "approved", portal_role: "member", created_at: "2026-03-01T02:00:00Z", ...over });
+
+  it("shows the joined date as the Arizona calendar day", async () => {
+    // 02:00 UTC on Mar 1 is 7 pm on Feb 28 in Phoenix.
+    mockMembers = [member()];
+    expect((await (await GET()).text()).split("\n")[1].split(",")[7]).toBe("2026-02-28");
+  });
+
+  it("reads past the 1,000-row page size", async () => {
+    mockMembers = Array.from({ length: 2300 }, () => member());
+    expect((await (await GET()).text()).split("\n")).toHaveLength(2301);
+  });
+
+  it("returns an error instead of a short file when the read fails", async () => {
+    listError = { message: "boom" };
+    expect((await GET()).status).toBe(500);
   });
 });

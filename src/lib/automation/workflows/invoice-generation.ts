@@ -11,6 +11,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { formatCents } from "@/lib/format";
 import { DAY_MS } from "../time";
 import type { DispatchInput, RuleResult } from "../types";
+import { DEACTIVATED_ANOMALY, isMemberDeactivated } from "../member-status";
 
 export const INVOICE_GENERATION_RULE_VERSION = "invgen-1";
 
@@ -54,6 +55,18 @@ export async function invoiceGenerationRule(
   if (days === null || days < 0 || days > RENEWAL_WINDOW_DAYS) return null;
 
   const type = cert.cert_type ?? "certification";
+
+  // Never bill a deactivated account automatically. (The sweep already skips
+  // these members.)
+  if (await isMemberDeactivated(admin, cert.member_id)) {
+    return {
+      decisive: true,
+      tier: "escalate",
+      ruleVersion: INVOICE_GENERATION_RULE_VERSION,
+      anomalies: [DEACTIVATED_ANOMALY],
+      summary: `${type} expires in ${Math.round(days)} days but the member's account is deactivated — no renewal invoice created; review manually.`,
+    };
+  }
   const description = `Biennial certification renewal — ${type}`;
 
   return {

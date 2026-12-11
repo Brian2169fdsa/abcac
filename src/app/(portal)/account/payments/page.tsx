@@ -7,7 +7,7 @@ import { Section } from "@/components/section";
 import { PortalProductPay } from "@/components/portal-product-pay";
 import { buttonVariants } from "@/components/ui/button";
 import { paymentsEnabled } from "@/lib/feature-flags";
-import { PaymentsPausedNotice } from "@/components/payments-paused-notice";
+import { OfflinePaymentNotice } from "@/components/account/offline-payment-notice";
 import {
   applicationTypeForProduct,
   productRequiresApplication,
@@ -70,10 +70,10 @@ export default async function PortalPaymentsPage({ searchParams }: { searchParam
       <PageHero
         eyebrow="Member Portal"
         title="Payments"
-        intro="Pay ABCAC fees securely from your account. Your details are pre-filled, every payment is attached to your member record, and receipts appear under Invoices & Receipts."
+        intro={paymentsEnabled ? "Pay ABCAC fees securely from your account. Your details are pre-filled, every payment is attached to your member record, and receipts appear under Invoices & Receipts." : "Every ABCAC fee is attached to your member record, and receipts appear under Invoices & Receipts once staff record your payment."}
       />
       <Section compact>
-        {!paymentsEnabled && <div className="mb-8"><PaymentsPausedNotice /></div>}
+        {!paymentsEnabled && <div className="mb-8"><OfflinePaymentNotice /></div>}
         {paymentsEnabled && invalidApplicationPayment && (
           <div className="mb-8 rounded-xl border border-amber-300 bg-amber-50 p-5 text-sm text-amber-950">
             <p className="font-bold">Submit the related form before paying this fee.</p>
@@ -113,9 +113,16 @@ export default async function PortalPaymentsPage({ searchParams }: { searchParam
           ))}
         </div>}
 
+        {/* With card payment on, the mailing address is offered as an alternative.
+            With it off, the notice above already carries the same instructions —
+            do not repeat them in different words. */}
         <div className="mt-10 rounded-xl border border-line bg-bg p-5 text-sm text-muted">
-          Prefer to pay by check or money order? Mail it payable to &ldquo;ABCAC&rdquo; at PO Box 83165, Phoenix, AZ 85071 —
-          or <Link href="/contact" className="font-semibold text-brand">contact us</Link> with any billing question.
+          {paymentsEnabled ? (
+            <>Prefer to pay by check or money order? Mail it payable to &ldquo;ABCAC&rdquo; at PO Box 83165, Phoenix, AZ 85071 —
+            or <Link href="/contact" className="font-semibold text-brand">contact us</Link> with any billing question.</>
+          ) : (
+            <>Billing question? <Link href="/account/messages" className="font-semibold text-brand">Message ABCAC</Link> or <Link href="/contact" className="font-semibold text-brand">contact us</Link>.</>
+          )}
           <Link href="/account/invoices" className={`${buttonVariants({ variant: "outline", size: "sm" })} ml-3`}>View payment history</Link>
         </div>
       </Section>

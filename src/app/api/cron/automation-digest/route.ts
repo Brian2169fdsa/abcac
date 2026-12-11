@@ -11,6 +11,7 @@
 import { createSupabaseAdminClient } from "@/lib/supabase/server";
 import { sendEmail } from "@/lib/email";
 import { buildDigest, type AutomationRunRow } from "@/lib/automation/digest";
+import { fetchAllRows } from "@/lib/automation/paging";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -29,17 +30,19 @@ export async function GET(request: Request): Promise<Response> {
     const admin = createSupabaseAdminClient();
     const sinceISO = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
 
-    const { data: runData, error: runErr } = await admin
-      .from("automation_runs")
-      .select(
-        "created_at, workflow, entity_type, entity_id, member_id, tier, confidence, status, summary, anomaly_flags, staged_action",
-      )
-      .gte("created_at", sinceISO)
-      .order("created_at", { ascending: false });
-
-    if (runErr) throw new Error(runErr.message);
-
-    const runs = (runData ?? []) as AutomationRunRow[];
+    // Paged: a busy day (every reminder send is mirrored as a run) can exceed
+    // the 1,000-row cap, and a truncated digest would under-report what ran.
+    const runs = await fetchAllRows<AutomationRunRow>((from, to) =>
+      admin
+        .from("automation_runs")
+        .select(
+          "id, created_at, workflow, entity_type, entity_id, member_id, tier, confidence, status, summary, anomaly_flags, staged_action",
+        )
+        .gte("created_at", sinceISO)
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: true })
+        .range(from, to),
+    );
 
     // Nothing happened — don't bother anyone.
     if (runs.length === 0) {
@@ -48,12 +51,14 @@ export async function GET(request: Request): Promise<Response> {
 
     const { data: admins, error: adminErr } = await admin
       .from("profiles")
-      .select("email")
+      .select("email, account_status")
       .eq("portal_role", "superadmin");
 
     if (adminErr) throw new Error(adminErr.message);
 
     const recipients = (admins ?? [])
+      // A deactivated staff account no longer receives operational email.
+      .filter((a) => (a as { account_status?: string | null }).account_status !== "deactivated")
       .map((a) => (a as { email: string | null }).email)
       .filter((e): e is string => typeof e === "string" && e.length > 0);
 

@@ -18,7 +18,7 @@ vi.mock("@/lib/supabase/server", () => ({
   createSupabaseAdminClient: () => adminRef.current!.client,
 }));
 vi.mock("next/cache", () => ({ revalidatePath: (p: string) => revalidatePath(p) }));
-vi.mock("@/lib/email", () => ({ sendEmail: (opts: unknown) => sendEmail(opts) }));
+vi.mock("@/lib/email", () => ({ deliverEmail: (opts: unknown) => sendEmail(opts) }));
 vi.mock("@/app/(admin)/admin/approvals/approve-account", () => ({
   sendApprovalCredentialsEmail: (id: string) => sendApprovalCredentialsEmail(id),
 }));
@@ -63,7 +63,7 @@ beforeEach(() => {
   updateUserById.mockReset().mockResolvedValue({ data: {}, error: null });
   inviteUserByEmail.mockReset().mockResolvedValue({ data: { user: { id: "new-user" } }, error: null });
   sendApprovalCredentialsEmail.mockReset().mockResolvedValue({ ok: true });
-  sendEmail.mockReset().mockResolvedValue(true);
+  sendEmail.mockReset().mockResolvedValue({ ok: true, id: "e1" });
 });
 
 describe.each([
@@ -214,7 +214,11 @@ describe("approveMemberAccount", () => {
               : { data: null },
     });
     sendApprovalCredentialsEmail.mockResolvedValue({ ok: false, error: "no_email" });
-    expect(await approveMemberAccount("m1")).toEqual({ ok: true });
+    // The approval stands, and staff are told the email did not go out.
+    expect(await approveMemberAccount("m1")).toEqual({
+      ok: true,
+      message: expect.stringMatching(/approval email was NOT sent \(the member has no email address on file\)/),
+    });
     expect(audits()[0].details).toEqual({
       member_id: "m1",
       previous_status: "pending",
@@ -265,10 +269,18 @@ describe("approveMemberAccount", () => {
     expect(audits()).toHaveLength(0);
   });
 
+  it("tells staff when email is not configured instead of claiming the email went out", async () => {
+    setup({ user: { id: "a1" }, callerRole: "admin", target: { account_status: "pending" } });
+    sendApprovalCredentialsEmail.mockResolvedValue({ ok: false, error: "email_not_configured" });
+    const res = await approveMemberAccount("m1");
+    expect(res).toEqual({ ok: true, message: expect.stringContaining("email sending is not set up on this site") });
+    expect(audits()[0].details).toMatchObject({ approval_email: "email_not_configured" });
+  });
+
   it("still succeeds when the approval email throws", async () => {
     setup({ user: { id: "a1" }, callerRole: "admin", target: { account_status: "rejected" } });
     sendApprovalCredentialsEmail.mockRejectedValue(new Error("resend down"));
-    expect(await approveMemberAccount("m1")).toEqual({ ok: true });
+    expect(await approveMemberAccount("m1")).toEqual({ ok: true, message: expect.stringContaining("approval email was NOT sent") });
     expect(audits()[0]).toMatchObject({
       action: "account_approved",
       details: { previous_status: "rejected", approval_email: "failed" },
@@ -314,10 +326,13 @@ describe("rejectMemberAccount", () => {
     expect(sendEmail).toHaveBeenCalledTimes(1);
     const mail = sendEmail.mock.calls[0][0] as { to: string; subject: string; html: string };
     expect(mail.to).toBe("pat@example.com");
-    expect(mail.subject).toBe("Your ABCAC account needs changes");
+    expect(mail.subject).toBe("Your ABCAC registration needs changes");
     expect(mail.html).toContain("Hi Pat,");
-    expect(mail.html).toContain("Note: Upload your &lt;CAC&gt; certificate");
+    // The staff note is its own block — it no longer runs into the next sentence.
+    expect(mail.html).toContain("Note from ABCAC staff:</strong><br/>Upload your &lt;CAC&gt; certificate</p>");
     expect(mail.html).not.toContain("<CAC>");
+    expect(mail.html).toContain("/account/onboarding");
+    expect((mail as unknown as { text: string }).text).toContain("Upload your <CAC> certificate");
     expect(sendApprovalCredentialsEmail).not.toHaveBeenCalled();
 
     expect(audits()).toEqual([
@@ -331,6 +346,7 @@ describe("rejectMemberAccount", () => {
           previous_status: "pending",
           note: "Upload your <CAC> certificate",
           emailed: true,
+          email_status: "ok",
         },
       }),
     ]);
@@ -341,18 +357,21 @@ describe("rejectMemberAccount", () => {
 
   it("stores no note when staff leave it blank, and records an email that was not sent", async () => {
     setup({ user: { id: "a1" }, callerRole: "superadmin", target: pendingMember });
-    sendEmail.mockResolvedValue(false); // e.g. RESEND_API_KEY not configured
-    expect(await rejectMemberAccount("m1", "   ")).toEqual({ ok: true });
+    sendEmail.mockResolvedValue({ ok: false, skipped: true, reason: "not_configured" }); // RESEND_API_KEY unset
+    expect(await rejectMemberAccount("m1", "   ")).toEqual({
+      ok: true,
+      message: expect.stringMatching(/email to the member was NOT sent \(email sending is not set up on this site\)/),
+    });
     expect(profileUpdates()[0].payload).toMatchObject({ account_status: "rejected", account_review_notes: null });
-    expect((sendEmail.mock.calls[0][0] as { html: string }).html).not.toContain("Note:");
-    expect(audits()[0].details).toMatchObject({ note: null, emailed: false });
+    expect((sendEmail.mock.calls[0][0] as { html: string }).html).not.toContain("Note from");
+    expect(audits()[0].details).toMatchObject({ note: null, emailed: false, email_status: "not_configured" });
   });
 
   it("does not try to email a member with no address on file", async () => {
     setup({ user: { id: "a1" }, callerRole: "admin", target: { account_status: "pending", email: null, first_name: null } });
-    expect(await rejectMemberAccount("m1")).toEqual({ ok: true });
+    expect(await rejectMemberAccount("m1")).toEqual({ ok: true, message: expect.stringContaining("no usable email address") });
     expect(sendEmail).not.toHaveBeenCalled();
-    expect(audits()[0].details).toMatchObject({ emailed: false });
+    expect(audits()[0].details).toMatchObject({ emailed: false, email_status: "no_recipient" });
   });
 
   it.each(["approved", "rejected", "deactivated"])(

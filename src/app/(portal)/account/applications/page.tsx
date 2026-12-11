@@ -8,7 +8,7 @@ import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { paymentOptionsForApplication } from "@/lib/portal-routing";
 import { getWorkflowForApplication } from "@/lib/form-library";
 import { paymentsEnabled } from "@/lib/feature-flags";
-import { PaymentsPausedNotice } from "@/components/payments-paused-notice";
+import { OfflinePaymentNotice } from "@/components/account/offline-payment-notice";
 
 export const metadata = { title: "Application Status" };
 export const dynamic = "force-dynamic";
@@ -170,7 +170,7 @@ export default async function ApplicationsPage() {
                 )}
 
                 {(a.status === null || a.status === "submitted") && !feePaid(a.id, submissions) && !paymentsEnabled && paymentOptionsForApplication(a.app_type ?? "", a.id, a.cert_type).length > 0 && (
-                  <div className="mt-4"><PaymentsPausedNotice compact /></div>
+                  <div className="mt-4"><OfflinePaymentNotice compact /></div>
                 )}
                 {(a.status === null || a.status === "submitted") && !feePaid(a.id, submissions) && paymentsEnabled && (
                   <div className="mt-4 rounded-xl border border-brand/15 bg-brand/[0.04] p-4">

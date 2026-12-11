@@ -2,14 +2,17 @@
 
 import { revalidatePath } from "next/cache";
 import { createSupabaseServerClient, createSupabaseAdminClient } from "@/lib/supabase/server";
-import { siteConfig } from "@/lib/site-config";
+import { deliverEmail, type EmailResult } from "@/lib/email";
+import { verificationDecisionMemberEmail, verificationOutcomeEmail } from "@/lib/email-templates";
 import { isAdminRole } from "@/lib/auth/roles";
 import { generateVerificationLetterPdf } from "@/lib/verification-letter-pdf";
 
 // `noteSaved: false` means the decision was recorded but the staff note could
 // not be stored because migration 059 (verification_requests.admin_notes) has
 // not been applied yet. The UI tells staff so the reason is not silently lost.
-type DecisionResult = { ok: true; noteSaved?: boolean } | { ok: false; error: string };
+// `emailWarning` is set when an outcome email that should have gone out did not
+// (email not configured, provider error) — the decision itself is saved.
+type DecisionResult = { ok: true; noteSaved?: boolean; emailWarning?: string } | { ok: false; error: string };
 
 const MAX_NOTE = 2000;
 
@@ -140,7 +143,7 @@ export async function decideVerification(
   }
 
   let memberEmail: string | null = null;
-  let memberName = "there";
+  let memberFirstName: string | null = null;
   if (row?.member_id) {
     try {
       const { data: memberProfile } = await admin
@@ -149,7 +152,7 @@ export async function decideVerification(
         .eq("id", row.member_id)
         .maybeSingle();
       memberEmail = memberProfile?.email ?? null;
-      memberName = [memberProfile?.first_name, memberProfile?.last_name].filter(Boolean).join(" ") || "there";
+      memberFirstName = memberProfile?.first_name ?? null;
 
       if (letterBytes) {
         const letterPath = `${row.member_id}/verification-letters/${id}.pdf`;
@@ -165,94 +168,64 @@ export async function decideVerification(
     }
   }
 
-  // 5. Email the requester the outcome inline, with the letter attached (graceful if no key).
+  // 5. Email the requester the outcome with the letter attached — shared
+  //    template, one delivery wrapper. Best-effort: the decision is saved.
   const to = row?.requester_email || row?.recipient_email || null;
-  const resendKey = process.env.RESEND_API_KEY;
-  const subjectName = row?.subject_name || "";
-  const certNumber = row?.subject_cert_number || "";
-  const subjectLine = subjectName || certNumber || "the requested certification";
   const verified = result === "verified";
+  const attachments = letterBase64 ? [{ filename: "abcac-verification-letter.pdf", content: letterBase64 }] : undefined;
+  const notSent: string[] = [];
+  const track = (who: string, delivery: EmailResult) => {
+    if (delivery.ok) return;
+    notSent.push(`${who} (${delivery.skipped ? (delivery.reason === "not_configured" ? "email sending is not set up on this site" : "no usable email address") : "the email could not be delivered"})`);
+  };
 
-  if (to && resendKey) {
-    try {
-      const name = row?.requester_name || row?.recipient_name || "there";
-      const outcome = verified
-        ? `We can confirm that <strong>${escapeHtml(subjectLine)}</strong> holds a valid ${escapeHtml(siteConfig.shortName)} certification in good standing.`
-        : `We are unable to verify a valid ${escapeHtml(siteConfig.shortName)} certification for <strong>${escapeHtml(subjectLine)}</strong> based on the information provided.`;
-
-      const html = `
-<div style="font-family:sans-serif;max-width:560px;margin:0 auto;color:#111">
-  <h2 style="color:#1a3c5e">${escapeHtml(siteConfig.shortName)} Certification Verification</h2>
-  <p>Hi ${escapeHtml(name)},</p>
-  <p>${outcome}</p>
-  ${certNumber ? `<p style="color:#6b7280">Certification number: ${escapeHtml(certNumber)}</p>` : ""}
-  <p style="color:#6b7280">A copy of the verification letter is attached to this email for your records.</p>
-  <p style="color:#6b7280;font-size:14px">If you have questions, contact us at
-     <a href="${escapeHtml(siteConfig.contact.emailHref)}">${escapeHtml(siteConfig.contact.email)}</a>.</p>
-  <p style="color:#6b7280;font-size:12px;margin-top:24px">${escapeHtml(siteConfig.shortName)} &mdash; ${escapeHtml(siteConfig.name)}</p>
-</div>`.trim();
-
-      await fetch("https://api.resend.com/emails", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${resendKey}`, "Content-Type": "application/json" },
-        body: JSON.stringify({
-          from: process.env.RESEND_FROM_EMAIL ?? "ABCAC <noreply@abcac.org>",
-          to,
-          subject: verified
-            ? `${siteConfig.shortName} certification verified`
-            : `${siteConfig.shortName} certification verification result`,
-          html,
-          ...(letterBase64
-            ? { attachments: [{ filename: "abcac-verification-letter.pdf", content: letterBase64 }] }
-            : {}),
+  if (to) {
+    track(
+      "the requester",
+      await deliverEmail({
+        to,
+        ...verificationOutcomeEmail({
+          name: row?.requester_name || row?.recipient_name || null,
+          verified,
+          subject: row?.subject_name || null,
+          certNumber: row?.subject_cert_number || null,
+          letterAttached: Boolean(letterBase64),
         }),
-      });
-    } catch {
-      /* email is best-effort — the decision is already saved */
-    }
+        attachments,
+      }),
+    );
   }
 
-  // 6. Separately notify the member directly — previously a member who
-  //    submitted their own verification request never received an email at
-  //    all (only the third-party requester/recipient did). Skip if the
-  //    member's own address is also the one already emailed above.
-  if (memberEmail && resendKey && memberEmail !== to) {
-    try {
-      const html = `
-<div style="font-family:sans-serif;max-width:560px;margin:0 auto;color:#111">
-  <h2 style="color:#1a3c5e">Your verification request has been decided</h2>
-  <p>Hi ${escapeHtml(memberName)},</p>
-  <p>Your ${escapeHtml(siteConfig.shortName)} verification request${row?.recipient_name ? ` for ${escapeHtml(row.recipient_name)}` : ""} has been reviewed. Result: <strong>${verified ? "Verified" : "Not Verified"}</strong>.</p>
-  ${staffNote ? `<p><strong>Note from ${escapeHtml(siteConfig.shortName)}:</strong> ${escapeHtml(staffNote).replace(/\n/g, "<br/>")}</p>` : ""}
-  <p style="color:#6b7280">A copy of the verification letter is attached, and you can also download it any time from the Requests page in your member portal.</p>
-  <p style="color:#6b7280;font-size:14px">If you have questions, contact us at
-     <a href="${escapeHtml(siteConfig.contact.emailHref)}">${escapeHtml(siteConfig.contact.email)}</a>.</p>
-  <p style="color:#6b7280;font-size:12px;margin-top:24px">${escapeHtml(siteConfig.shortName)} &mdash; ${escapeHtml(siteConfig.name)}</p>
-</div>`.trim();
-
-      await fetch("https://api.resend.com/emails", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${resendKey}`, "Content-Type": "application/json" },
-        body: JSON.stringify({
-          from: process.env.RESEND_FROM_EMAIL ?? "ABCAC <noreply@abcac.org>",
-          to: memberEmail,
-          subject: `Your ${siteConfig.shortName} verification request has been decided`,
-          html,
-          ...(letterBase64
-            ? { attachments: [{ filename: "abcac-verification-letter.pdf", content: letterBase64 }] }
-            : {}),
+  // 6. Separately notify the member directly (with the staff note, which the
+  //    third-party requester never sees). Skip if the member's own address is
+  //    the one already emailed above.
+  if (memberEmail && memberEmail !== to) {
+    track(
+      "the member",
+      await deliverEmail({
+        to: memberEmail,
+        ...verificationDecisionMemberEmail({
+          firstName: memberFirstName,
+          verified,
+          recipientName: row?.recipient_name || null,
+          note: staffNote,
+          letterAttached: Boolean(letterBase64),
         }),
-      });
-    } catch {
-      /* email is best-effort — the decision is already saved */
-    }
+        attachments,
+      }),
+    );
   }
 
   revalidatePath("/admin/requests");
   revalidatePath("/account/requests");
-  return noteSaved ? { ok: true } : { ok: true, noteSaved: false };
+  return {
+    ok: true,
+    ...(noteSaved ? {} : { noteSaved: false }),
+    ...(notSent.length
+      ? { emailWarning: `The decision was saved, but an email was NOT sent to ${notSent.join(" or to ")}. Please follow up another way.` }
+      : {}),
+  };
 }
-
 // Reopen a decided verification request (back to the pending queue). ADMIN-
 // GATED and audited. The stored letter and staff note are left in place: the
 // member page only shows the note on a decided request, and the next decision
@@ -287,8 +260,4 @@ export async function reopenVerification(id: string): Promise<DecisionResult> {
   revalidatePath("/admin/requests");
   revalidatePath("/account/requests");
   return { ok: true };
-}
-
-function escapeHtml(s: string) {
-  return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c] as string));
 }

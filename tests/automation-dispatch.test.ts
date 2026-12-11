@@ -8,7 +8,7 @@ vi.mock("@/lib/supabase/server", () => ({
   createSupabaseAdminClient: () => active.client,
 }));
 
-import { executeApprovedRun } from "@/lib/automation/dispatch";
+import { executeApprovedRun, dispatch, rejectRun, RUN_NOT_RECORDED } from "@/lib/automation/dispatch";
 import { crossCheckArgs } from "@/lib/automation/registry";
 
 // ---------------------------------------------------------------------------
@@ -176,5 +176,70 @@ describe("executeApprovedRun", () => {
     expect(r.ok).toBe(false);
     expect(r.error).toBe("state_moved");
     expect(active.callsFor("ceu_records", "update")).toHaveLength(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// dispatch — no run row, no write (the run row is the sweep's dedup key)
+// ---------------------------------------------------------------------------
+describe("dispatch fails closed when the run cannot be recorded", () => {
+  const OLD = new Date(Date.now() - 30 * 86_400_000).toISOString();
+
+  function dunningClient(runInsert: QueryResult) {
+    return makeClient({ id: "admin" }, (table, op) => {
+      if (table === "automation_global") return { data: { paused: false } };
+      if (table === "automation_config") return { data: { enabled: true, auto_threshold: 0.9, propose_threshold: 0.6 } };
+      if (table === "invoices") return { data: { id: "inv-1", member_id: "m1", status: "unpaid", invoice_number: "INV-1", amount_cents: 15000, created_at: OLD } };
+      if (table === "automation_runs" && op === "insert") return runInsert;
+      return { data: null };
+    });
+  }
+
+  it("does not send the dunning message when the automation_runs insert returns nothing", async () => {
+    active = dunningClient({ data: null, error: { message: "insert failed" } });
+    const out = await dispatch({ workflow: "dunning", entityType: "invoice", entityId: "inv-1", memberId: "m1" });
+    expect(out).toMatchObject({ status: "failed", error: RUN_NOT_RECORDED });
+    expect(active.callsFor("messages", "insert")).toHaveLength(0);
+    expect(active.callsFor("admin_audit_log", "insert")).toHaveLength(0);
+  });
+
+  it("sends it (and audits) once the run row exists", async () => {
+    active = dunningClient({ data: { id: "run-9" } });
+    const out = await dispatch({ workflow: "dunning", entityType: "invoice", entityId: "inv-1", memberId: "m1" });
+    expect(out.runId).toBe("run-9");
+    expect(active.callsFor("messages", "insert")).toHaveLength(1);
+    expect(active.callsFor("admin_audit_log", "insert")).toHaveLength(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// rejectRun — only a pending proposal, and always leaves an audit entry
+// ---------------------------------------------------------------------------
+describe("rejectRun", () => {
+  it("writes an auto_rejected audit entry for the staged action", async () => {
+    active = makeClient({ id: "admin" }, (table, op) => {
+      if (table === "automation_runs" && op === "update")
+        return { data: { id: "run-1", workflow: "name_change", entity_type: "name_change_request", entity_id: "nc-1", staged_action: { handler: "apply_name_change", args: { id: "nc-1" } } } };
+      return { data: null };
+    });
+    expect(await rejectRun("run-1", "staff-1")).toEqual({ ok: true });
+    const upd = active.callsFor("automation_runs", "update")[0];
+    expect(upd.payload).toMatchObject({ status: "rejected", resolved_by: "staff-1" });
+    expect(upd.filters).toEqual(expect.arrayContaining([{ col: "status", val: "pending_approval" }]));
+    const audit = active.callsFor("admin_audit_log", "insert")[0].payload as Record<string, unknown>;
+    expect(audit).toMatchObject({
+      admin_id: "staff-1",
+      action: "auto_rejected:apply_name_change",
+      target_table: "name_change_request",
+      target_id: "nc-1",
+      actor_type: "human",
+      automation_run_id: "run-1",
+    });
+  });
+
+  it("reports not_pending (and audits nothing) when the proposal was already decided", async () => {
+    active = makeClient({ id: "admin" }, () => ({ data: null }));
+    expect(await rejectRun("run-1", "staff-1")).toEqual({ ok: false, error: "not_pending" });
+    expect(active.callsFor("admin_audit_log", "insert")).toHaveLength(0);
   });
 });

@@ -134,14 +134,16 @@ describe("create_invoice executor", () => {
   it("inserts an unpaid invoice when none exists", async () => {
     const c = client((t, op) => {
       if (t === "invoices" && op === "select") return { data: null }; // no dup
-      if (t === "invoices" && op === "insert") return { data: { id: "new-inv" } };
+      if (t === "invoices" && op === "insert") return { data: { id: "new-inv", invoice_number: "INV-2026-0042" } };
       return { data: null };
     });
     const res = await REGISTRY.create_invoice(c.client, { memberId: "m1", description: "Biennial certification renewal — CAC", amountCents: 15000 });
     expect(res.ok).toBe(true);
     const ins = c.callsFor("invoices", "insert")[0].payload as Record<string, unknown>;
     expect(ins).toMatchObject({ member_id: "m1", amount_cents: 15000, status: "unpaid" });
-    expect(String(ins.invoice_number)).toMatch(/^INV-AUTO-/);
+    // The number comes from the database sequence (migration 055), never from here.
+    expect("invoice_number" in ins).toBe(false);
+    expect(res.after).toMatchObject({ id: "new-inv", invoiceNumber: "INV-2026-0042" });
   });
 
   it("dedups against an existing unpaid invoice (no double-billing)", async () => {

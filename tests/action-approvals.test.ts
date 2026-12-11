@@ -59,10 +59,10 @@ describe("sendApprovalCredentialsEmail", () => {
     expect(await sendApprovalCredentialsEmail("m1")).toEqual({ ok: false, error: "no_email" });
   });
 
-  it("admin caller: looks up member by id and returns ok (no-op without Resend key)", async () => {
+  it("admin caller: looks up member by id; without a Resend key it reports that NOTHING was sent", async () => {
     setup({ user: { id: "u1" }, callerRole: "admin", memberEmail: "pat@example.com" });
     const fetchSpy = vi.spyOn(global, "fetch");
-    expect(await sendApprovalCredentialsEmail("m1")).toEqual({ ok: true });
+    expect(await sendApprovalCredentialsEmail("m1")).toEqual({ ok: false, error: "email_not_configured" });
     // The member lookup uses the admin (service-role) client, filtered by id.
     const lookup = adminRef.current!.callsFor("profiles", "select")[0];
     expect(lookup.filters).toContainEqual({ col: "id", val: "m1" });
@@ -73,7 +73,10 @@ describe("sendApprovalCredentialsEmail", () => {
 
   it("superadmin caller is also allowed", async () => {
     setup({ user: { id: "u1" }, callerRole: "superadmin", memberEmail: "pat@example.com" });
+    process.env.RESEND_API_KEY = "re_test";
+    const fetchSpy = vi.spyOn(global, "fetch").mockResolvedValue(new Response("{}"));
     expect(await sendApprovalCredentialsEmail("m1")).toEqual({ ok: true });
+    fetchSpy.mockRestore();
   });
 
   it("sends via Resend when configured", async () => {
@@ -85,6 +88,23 @@ describe("sendApprovalCredentialsEmail", () => {
       "https://api.resend.com/emails",
       expect.objectContaining({ method: "POST" }),
     );
+    const body = JSON.parse((fetchSpy.mock.calls[0][1] as RequestInit).body as string);
+    expect(body.to).toBe("pat@example.com");
+    expect(body.subject).toBe("Your ABCAC account is approved");
+    // "Forgot your password?" goes to the forgot page, not the sign-in page.
+    expect(body.html).toMatch(/Forgot your password\?[^<]*\/forgot/);
+    expect(body.text).toContain("/forgot");
+    expect(body.reply_to).toBeTruthy();
     fetchSpy.mockRestore();
+  });
+
+  it("reports email_failed when the provider rejects the message", async () => {
+    setup({ user: { id: "u1" }, callerRole: "admin", memberEmail: "pat@example.com" });
+    process.env.RESEND_API_KEY = "re_test";
+    const fetchSpy = vi.spyOn(global, "fetch").mockResolvedValue(new Response("nope", { status: 422 }));
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await sendApprovalCredentialsEmail("m1")).toEqual({ ok: false, error: "email_failed" });
+    fetchSpy.mockRestore();
+    errSpy.mockRestore();
   });
 });

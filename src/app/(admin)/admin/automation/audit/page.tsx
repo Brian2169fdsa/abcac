@@ -10,6 +10,7 @@ import {
   isAutomationScoped,
   matchesJsFilters,
   applyScalarFilters,
+  fetchAuditRows,
   rowOutcome,
   rowWorkflow,
   rowError,
@@ -22,6 +23,8 @@ import {
 export const dynamic = "force-dynamic";
 
 const PAGE_SIZE = 50;
+/** Newest audit rows the explorer loads before the in-page filters run. */
+const EXPLORER_ROW_CAP = 2000;
 
 interface AuditProfile {
   first_name: string | null;
@@ -93,20 +96,23 @@ export default async function AutomationAuditPage({
   const sb = createSupabaseServerClient();
 
   // Automation base scope: tied to a run OR a non-human actor.
-  const query = applyScalarFilters(
-    sb
-      .from("admin_audit_log")
-      .select("*, profiles!admin_id(first_name,last_name,email)")
-      .or(AUTOMATION_SCOPE_OR)
-      .order("created_at", { ascending: false })
-      .limit(2000),
-    filters,
+  // Paged: a single request is cut to 1,000 rows by PostgREST.
+  const { rows: data, error } = await fetchAuditRows<AuditRow>(
+    () =>
+      applyScalarFilters(
+        sb
+          .from("admin_audit_log")
+          .select("*, profiles!admin_id(first_name,last_name,email)")
+          .or(AUTOMATION_SCOPE_OR)
+          .order("created_at", { ascending: false })
+          .order("id", { ascending: false }),
+        filters,
+      ),
+    EXPLORER_ROW_CAP,
   );
 
-  const { data, error } = await query;
-
   // workflow + outcome live inside details jsonb → matched in JS (see route).
-  const matched = ((data as AuditRow[] | null) ?? [])
+  const matched = data
     .filter(isAutomationScoped)
     .filter((r) => matchesJsFilters(r, filters));
 

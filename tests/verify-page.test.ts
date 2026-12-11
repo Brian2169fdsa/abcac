@@ -6,7 +6,11 @@ import {
   certResultKind,
   clampLimit,
   formatCredDate,
+  clientIpFromHeaders,
+  checkPublicLookup,
+  VERIFY_LOOKUP_RULES,
 } from "@/lib/verify-lookup";
+import { __resetRateLimitStore } from "@/lib/public-rate-limit";
 import type { PublicCredential } from "@/lib/directory";
 
 const CRED: PublicCredential = {
@@ -32,13 +36,14 @@ describe("firstParam", () => {
 
 describe("parseVerifyParams", () => {
   it("extracts and trims cert + name", () => {
-    expect(parseVerifyParams({ cert: " AZ-1 ", name: " Linda " })).toEqual({
+    expect(parseVerifyParams({ cert: " AZ-1 ", name: " Linda ", type: " CADAC " })).toEqual({
       cert: "AZ-1",
       name: "Linda",
+      type: "CADAC",
     });
   });
   it("defaults missing params to empty strings", () => {
-    expect(parseVerifyParams({})).toEqual({ cert: "", name: "" });
+    expect(parseVerifyParams({})).toEqual({ cert: "", name: "", type: "" });
   });
 });
 
@@ -51,6 +56,11 @@ describe("decideMode", () => {
   });
   it("returns name when only a name is given", () => {
     expect(decideMode({ cert: "", name: "Linda" })).toBe("name");
+  });
+  it("refuses a one-letter or wildcard-only name search", () => {
+    expect(decideMode({ cert: "", name: "a" })).toBe("name-too-short");
+    expect(decideMode({ cert: "", name: "*" })).toBe("name-too-short");
+    expect(decideMode({ cert: "", name: "%%" })).toBe("name-too-short");
   });
 });
 
@@ -85,5 +95,29 @@ describe("formatCredDate", () => {
   it("returns an em dash for null/invalid", () => {
     expect(formatCredDate(null)).toBe("—");
     expect(formatCredDate("not-a-date")).toBe("—");
+  });
+});
+
+describe("public lookup rate limit", () => {
+  const h = (map: Record<string, string>) => ({ get: (k: string) => map[k] ?? null });
+
+  it("reads the first forwarded hop, then x-real-ip, then a shared bucket", () => {
+    expect(clientIpFromHeaders(h({ "x-forwarded-for": " 1.2.3.4 , 10.0.0.1" }))).toBe("1.2.3.4");
+    expect(clientIpFromHeaders(h({ "x-real-ip": "5.6.7.8" }))).toBe("5.6.7.8");
+    expect(clientIpFromHeaders(h({}))).toBe("unknown");
+  });
+
+  it("blocks an IP after the per-minute allowance and leaves other IPs alone", () => {
+    __resetRateLimitStore();
+    const perMinute = VERIFY_LOOKUP_RULES[0].limit;
+    const a = h({ "x-forwarded-for": "9.9.9.9" });
+    for (let i = 0; i < perMinute; i++) expect(checkPublicLookup("verify-lookup", a).ok).toBe(true);
+    const blocked = checkPublicLookup("verify-lookup", a);
+    expect(blocked.ok).toBe(false);
+    expect(blocked.retryAfter).toBeGreaterThan(0);
+    expect(checkPublicLookup("verify-lookup", h({ "x-forwarded-for": "8.8.8.8" })).ok).toBe(true);
+    // The directory has its own bucket.
+    expect(checkPublicLookup("directory", a).ok).toBe(true);
+    __resetRateLimitStore();
   });
 });

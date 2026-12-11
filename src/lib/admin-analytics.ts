@@ -8,6 +8,7 @@
 // always agree.
 
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { businessMonth, businessToday, fetchAllPages } from "@/lib/admin-reports";
 import { invoicesNotOnPayments, paymentAmounts } from "@/lib/payment-amounts";
 
 export interface AdminKpis {
@@ -63,7 +64,8 @@ type Row = Record<string, unknown>;
 const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
 const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
 
-const monthKey = (iso: string): string => iso.slice(0, 7);
+// Months and years are Arizona time (America/Phoenix) — see admin-reports.ts.
+const monthKey = (iso: string): string => businessMonth(iso) ?? "";
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /**
@@ -96,8 +98,9 @@ export function computeKpis(args: {
   now?: Date;
 }): AdminKpis {
   const now = args.now ?? new Date();
-  const year = now.getUTCFullYear();
-  const ym = `${year}-${String(now.getUTCMonth() + 1).padStart(2, "0")}`;
+  const today = businessToday(now);
+  const year = Number(today.slice(0, 4));
+  const ym = today.slice(0, 7);
 
   let certsYtd = 0;
   const ytdTypes = new Set<string>();
@@ -123,8 +126,9 @@ export function computeKpis(args: {
   let revenueYtdCents = 0;
   for (const { cents, when } of revenueEntries(args.invoices, args.payments)) {
     if (!when) continue;
-    if (when.slice(0, 4) === String(year)) revenueYtdCents += cents;
-    if (monthKey(when) === ym) revenueMtdCents += cents;
+    const month = monthKey(when);
+    if (month.slice(0, 4) === String(year)) revenueYtdCents += cents;
+    if (month === ym) revenueMtdCents += cents;
   }
 
   return {
@@ -146,7 +150,8 @@ export function computeTrends(
 ): TrendPoint[] {
   const series: TrendPoint[] = [];
   const index = new Map<string, TrendPoint>();
-  const anchor = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+  const [anchorYear, anchorMonth] = businessToday(now).split("-").map(Number);
+  const anchor = new Date(Date.UTC(anchorYear, anchorMonth - 1, 1));
   for (let i = months - 1; i >= 0; i--) {
     const d = new Date(Date.UTC(anchor.getUTCFullYear(), anchor.getUTCMonth() - i, 1));
     const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
@@ -162,7 +167,7 @@ export function computeTrends(
   for (const { cents, when } of revenueEntries(args.invoices, args.payments)) bump(when, (p) => (p.revenueCents += cents));
   for (const c of args.certs) bump(str(c.issued_date), (p) => (p.certsIssued += 1));
   for (const m of args.profiles) bump(str(m.created_at), (p) => (p.newMembers += 1));
-  for (const e of args.ceus) bump(str(e.completion_date) ?? str(e.created_at), (p) => (p.ceusLogged += 1));
+  for (const e of args.ceus) bump(str(e.completion_date) ?? str(e.submitted_at) ?? str(e.created_at), (p) => (p.ceusLogged += 1));
   return series;
 }
 
@@ -193,8 +198,8 @@ async function count(admin: SupabaseClient, table: string, build?: (q: any) => a
 
 /** Tally the open-work queues that feed "needs attention". */
 export async function getNeedsAttention(admin: SupabaseClient): Promise<NeedsAttention> {
-  const todayIso = new Date().toISOString().slice(0, 10);
-  const in60 = new Date(Date.now() + 60 * 86_400_000).toISOString().slice(0, 10);
+  const todayIso = businessToday();
+  const in60 = new Date(Date.parse(`${todayIso}T00:00:00Z`) + 60 * 86_400_000).toISOString().slice(0, 10);
   const [pendingApprovals, pendingCeus, openDocRequests, pendingApplications, ncReq, recReq, verReq, escalations, expiringSoon] =
     await Promise.all([
       count(admin, "profiles", (q) => q.eq("account_status", "pending").not("account_submitted_at", "is", null)),
@@ -215,21 +220,26 @@ export async function getNeedsAttention(admin: SupabaseClient): Promise<NeedsAtt
 /** One-call real analytics for the AI Agent workspace + data tools. */
 export async function getAdminAnalytics(admin: SupabaseClient, opts: { months?: number } = {}): Promise<AdminAnalytics> {
   const months = opts.months ?? 12;
+  // Read whole tables in pages: one request returns at most 1,000 rows, which
+  // would silently shorten every total once a table grows past that.
+  const all = (table: string, columns: string) =>
+    fetchAllPages<Row>((from, to) => admin.from(table).select(columns).order("id", { ascending: true }).range(from, to));
   const [certsRes, invoicesRes, paymentsRes, profilesRes, ceusRes, needsAttention] = await Promise.all([
-    admin.from("certifications").select("member_id,cert_type,status,issued_date,expiration_date").limit(20000),
+    all("certifications", "id,member_id,cert_type,status,issued_date,expiration_date"),
     // select("*") on the two money tables: refunded_cents arrives with migration
     // 057, and naming it would fail the whole query on a database without it.
-    admin.from("invoices").select("*").limit(20000),
-    admin.from("payments").select("*").limit(20000),
-    admin.from("profiles").select("id,created_at,cert_status,account_status").limit(20000),
-    admin.from("ceu_records").select("status,created_at,completion_date").limit(20000),
+    all("invoices", "*"),
+    all("payments", "*"),
+    all("profiles", "id,created_at,cert_status,account_status"),
+    // ceu_records has no created_at column (migration 001): it is submitted_at.
+    all("ceu_records", "id,status,submitted_at,completion_date"),
     getNeedsAttention(admin),
   ]);
-  const certs = (certsRes.data as Row[] | null) ?? [];
-  const invoices = (invoicesRes.data as Row[] | null) ?? [];
-  const payments = (paymentsRes.data as Row[] | null) ?? [];
-  const profiles = (profilesRes.data as Row[] | null) ?? [];
-  const ceus = (ceusRes.data as Row[] | null) ?? [];
+  const certs = certsRes.rows;
+  const invoices = invoicesRes.rows;
+  const payments = paymentsRes.rows;
+  const profiles = profilesRes.rows;
+  const ceus = ceusRes.rows;
 
   return {
     kpis: computeKpis({ certs, invoices, payments, profiles, needsAttention }),

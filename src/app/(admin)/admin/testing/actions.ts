@@ -38,6 +38,12 @@ export async function updateTestingRequest(id: string, status: TestingDecision, 
   if ((status === "processing" || status === "pre_registered") && request.payment_status !== "paid") {
     return { ok: false, error: "Payment has not been recorded for this request yet. Record the check or money order first, or wait for the card payment to clear." };
   }
+  // An unpaid request can only take a payment while it is "awaiting payment"
+  // (src/lib/offline-payments.ts). Putting it on hold first would leave it
+  // stuck: no payment could be recorded and it could never move forward.
+  if (status === "on_hold" && request.payment_status !== "paid") {
+    return { ok: false, error: "This request has not been paid yet, and a request on hold cannot take a payment. Record the check or money order first, or send the candidate a message from their member record instead." };
+  }
   // Repeating the same step would notify and email the candidate again.
   if (status === request.status && status !== "on_hold") {
     return { ok: false, error: "This request is already in that status." };

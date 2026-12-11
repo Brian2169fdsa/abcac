@@ -442,6 +442,95 @@ describe("decideVerification", () => {
   });
 });
 
+describe("request decisions use the shared email layer", () => {
+  const sentMail = (fetchMock: ReturnType<typeof vi.fn>) =>
+    (fetchMock.mock.calls as unknown as Array<[string, { body: string }]>).map(([, init]) => JSON.parse(init.body));
+  const withMember: ResultFor = (table, op) =>
+    table === "profiles" && op === "select" ? { data: { email: "member@example.org", first_name: "Jane", last_name: "Doe" } } : { data: null };
+
+  it("declined name change: the staff note is its own block and the link is absolute", async () => {
+    const fetchMock = vi.fn(async () => new Response("{}"));
+    vi.stubGlobal("fetch", fetchMock);
+    process.env.RESEND_API_KEY = "test-key";
+    setup({
+      user: { id: "admin1" },
+      callerRole: "admin",
+      adminResult: requestRow("name_change_requests", { status: "pending", member_id: "m1", new_name: "Jane <Roe>" }, { other: withMember }),
+    });
+    expect(await decideRequest("name_change_requests", "r1", "deny", "Court order is missing.")).toEqual({ ok: true });
+    const [mail] = sentMail(fetchMock);
+    expect(mail.to).toBe("member@example.org");
+    expect(mail.subject).toBe("ABCAC name change request update");
+    expect(mail.html).toContain("Note from ABCAC staff:</strong><br/>Court order is missing.</p>");
+    expect(mail.html).not.toMatch(/Court order is missing\. ?Please contact/);
+    expect(mail.html).toContain("Jane &lt;Roe&gt;");
+    expect(mail.html).toMatch(/href="https?:\/\/[^"]+\/account\/requests"/);
+    expect(mail.text).toContain("Court order is missing.");
+    expect(mail.reply_to).toBeTruthy();
+    vi.unstubAllGlobals();
+  });
+
+  it("reciprocity emails no longer shout (\"out of Arizona\", not \"OUT of Arizona\")", async () => {
+    const fetchMock = vi.fn(async () => new Response("{}"));
+    vi.stubGlobal("fetch", fetchMock);
+    process.env.RESEND_API_KEY = "test-key";
+    setup({
+      user: { id: "admin1" },
+      callerRole: "admin",
+      adminResult: requestRow("reciprocity_requests", { status: "pending", member_id: "m1", direction: "out_of_az", credential: "CADAC" }, { other: withMember }),
+    });
+    expect(await decideRequest("reciprocity_requests", "r1", "approve")).toEqual({ ok: true });
+    const [mail] = sentMail(fetchMock);
+    expect(mail.html).toContain("out of Arizona");
+    expect(mail.html).not.toMatch(/OUT of Arizona|INTO Arizona/);
+    vi.unstubAllGlobals();
+  });
+
+  it("tells staff when the outcome email was not sent (email not configured)", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    setup({
+      user: { id: "admin1" },
+      callerRole: "admin",
+      adminResult: requestRow("name_change_requests", { status: "pending", member_id: "m1", new_name: "Jane Roe" }, { other: withMember }),
+    });
+    const res = await decideRequest("name_change_requests", "r1", "approve");
+    expect(res).toEqual({ ok: true, emailWarning: expect.stringMatching(/NOT sent to the member \(email sending is not set up/) });
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    setup({
+      user: { id: "admin1" },
+      callerRole: "admin",
+      adminResult: requestRow("verification_requests", { status: "pending", requester_email: "employer@example.org" }),
+    });
+    expect(await decideVerification("v1", "verified")).toEqual({
+      ok: true,
+      emailWarning: expect.stringContaining("NOT sent to the requester"),
+    });
+    vi.unstubAllGlobals();
+  });
+
+  it("verification: requester email uses the shared template, with a text part and the letter attached", async () => {
+    const fetchMock = vi.fn(async () => new Response("{}"));
+    vi.stubGlobal("fetch", fetchMock);
+    process.env.RESEND_API_KEY = "test-key";
+    setup({
+      user: { id: "admin1" },
+      callerRole: "admin",
+      adminResult: requestRow("verification_requests", {
+        status: "pending", requester_email: "employer@example.org", requester_name: "Sam", subject_name: "Jane Doe", subject_cert_number: "C-1",
+      }),
+    });
+    expect(await decideVerification("v1", "verified")).toEqual({ ok: true });
+    const [mail] = sentMail(fetchMock);
+    expect(mail.subject).toBe("ABCAC certification verified");
+    expect(mail.text).toContain("Jane Doe");
+    expect(mail.reply_to).toBeTruthy();
+    expect(mail.attachments?.[0]?.filename).toBe("abcac-verification-letter.pdf");
+    vi.unstubAllGlobals();
+  });
+});
+
 describe("reopenVerification", () => {
   it("is staff-only", async () => {
     setup({ user: null, callerRole: null });

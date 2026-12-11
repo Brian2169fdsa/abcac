@@ -14,7 +14,8 @@ import { paymentReconciliationRule } from "@/lib/automation/workflows/payment-re
 import {
   certificateIssuanceRule,
   renewalTargetExpiration,
-  CERT_EXTENSION_YEARS,
+  renewalCycleMonths,
+  currentTermStart,
 } from "@/lib/automation/workflows/certificate-issuance";
 import { reciprocityRule } from "@/lib/automation/workflows/reciprocity";
 import { refundVoidRule } from "@/lib/automation/workflows/refund-void";
@@ -152,6 +153,14 @@ describe("paymentReconciliationRule", () => {
 describe("certificateIssuanceRule", () => {
   const INPUT = { workflow: "certificate_issuance", entityType: "application", entityId: "app-1" };
   const RENEWAL_APP = { id: "app-1", member_id: "m1", app_type: "renewal", status: "approved", cert_type: "CAC" };
+  // cert_schedules: CAC renews every 24 months, CCS every 36. CADAC has no row.
+  const CYCLE = 24;
+  const SCHEDULES = [
+    { credential_type: "CAC", renewal_cycle_months: CYCLE },
+    { credential_type: "CCS", renewal_cycle_months: 36 },
+  ];
+  const ruleClient = (map: (t: string, op: Op) => QueryResult, schedules: unknown = SCHEDULES): FakeClient =>
+    client((t, op) => (t === "cert_schedules" ? { data: schedules } : map(t, op)));
 
   it("returns null for missing / non-approved / out-of-scope applications", async () => {
     expect(await certificateIssuanceRule(client(() => ({ data: null })).client, INPUT)).toBeNull();
@@ -170,7 +179,7 @@ describe("certificateIssuanceRule", () => {
   });
 
   it("escalates an approved-but-unpaid renewal (M3 paid-guard)", async () => {
-    const c = client((t) => {
+    const c = ruleClient((t) => {
       if (t === "applications") return { data: RENEWAL_APP };
       if (t === "invoices") return { data: [] }; // no paid invoices at all
       if (t === "payments") return { data: null }; // no payment for the app
@@ -185,7 +194,7 @@ describe("certificateIssuanceRule", () => {
   });
 
   it("a paid invoice that doesn't mention renewal does not satisfy the guard", async () => {
-    const c = client((t) => {
+    const c = ruleClient((t) => {
       if (t === "applications") return { data: RENEWAL_APP };
       if (t === "invoices") return { data: [{ id: "inv-9", description: "Exam fee" }] };
       if (t === "payments") return { data: null };
@@ -198,27 +207,29 @@ describe("certificateIssuanceRule", () => {
 
   it("auto-extends the active cert for a renewal paid via invoice", async () => {
     const exp = daysAhead(30);
-    const c = client((t) => {
+    const c = ruleClient((t) => {
       if (t === "applications") return { data: RENEWAL_APP };
-      if (t === "invoices") return { data: [{ id: "inv-1", description: "Biennial certification renewal — CAC" }] };
+      if (t === "invoices")
+        return { data: [{ id: "inv-1", description: "Biennial certification renewal — CAC", paid_at: `${daysAgo(3)}T12:00:00Z` }] };
       if (t === "certifications")
-        return { data: { id: "c-1", member_id: "m1", status: "active", cert_type: "CAC", expiration_date: exp } };
+        return { data: [{ id: "c-1", member_id: "m1", status: "active", cert_type: "CAC", expiration_date: exp }] };
       return { data: null };
     });
     const r = await certificateIssuanceRule(c.client, INPUT);
     expect(r?.decisive).toBe(true);
     expect(r?.tier).toBe("auto");
     expect(r?.action?.handler).toBe("extend_certification");
-    expect(r?.action?.args).toMatchObject({ certId: "c-1", memberId: "m1", targetExpiration: renewalTargetExpiration(exp) });
+    expect(r?.action?.args).toMatchObject({ certId: "c-1", memberId: "m1", targetExpiration: renewalTargetExpiration(exp, CYCLE), cycleMonths: CYCLE });
+    expect(String(r?.summary)).toContain("24-month");
   });
 
   it("auto-extends for a renewal paid via a completed payment on the application", async () => {
-    const c = client((t) => {
+    const c = ruleClient((t) => {
       if (t === "applications") return { data: RENEWAL_APP };
       if (t === "invoices") return { data: [] };
-      if (t === "payments") return { data: { id: "pay-7" } };
+      if (t === "payments") return { data: { id: "pay-7", created_at: `${daysAgo(2)}T12:00:00Z` } };
       if (t === "certifications")
-        return { data: { id: "c-1", member_id: "m1", status: "active", cert_type: "CAC", expiration_date: daysAhead(10) } };
+        return { data: [{ id: "c-1", member_id: "m1", status: "active", cert_type: "CAC", expiration_date: daysAhead(10) }] };
       return { data: null };
     });
     const r = await certificateIssuanceRule(c.client, INPUT);
@@ -226,11 +237,242 @@ describe("certificateIssuanceRule", () => {
     expect(r?.action?.handler).toBe("extend_certification");
   });
 
-  it("escalates a paid renewal when the member has no active cert to extend", async () => {
-    const c = client((t) => {
+  // ── The cycle comes from cert_schedules, never a hard-coded two years ──
+  it("extends by the credential's own cert_schedules cycle (36 months for CCS)", async () => {
+    const exp = daysAhead(30);
+    const c = ruleClient((t) => {
+      if (t === "applications") return { data: { ...RENEWAL_APP, cert_type: "CCS" } };
+      if (t === "invoices") return { data: [{ id: "inv-1", description: "CCS renewal", paid_at: `${daysAgo(3)}T12:00:00Z` }] };
+      if (t === "certifications") return { data: [{ id: "c-2", member_id: "m1", status: "active", cert_type: "CCS", expiration_date: exp }] };
+      return { data: null };
+    });
+    const r = await certificateIssuanceRule(c.client, INPUT);
+    expect(r?.tier).toBe("auto");
+    expect(r?.action?.args).toMatchObject({ certId: "c-2", targetExpiration: renewalTargetExpiration(exp, 36), cycleMonths: 36 });
+    expect(r?.action?.args?.targetExpiration).not.toBe(renewalTargetExpiration(exp, 24));
+  });
+
+  it.each([
+    ["no row for the credential", [{ credential_type: "CCS", renewal_cycle_months: 36 }]],
+    ["an empty cert_schedules table", []],
+    ["an unreadable cert_schedules table", null],
+    ["a row with no usable cycle", [{ credential_type: "CAC", renewal_cycle_months: 0 }]],
+  ])("escalates instead of guessing a cycle: %s", async (_n, schedules) => {
+    const c = ruleClient((t) => {
       if (t === "applications") return { data: RENEWAL_APP };
-      if (t === "invoices") return { data: [{ id: "inv-1", description: "renewal" }] };
-      if (t === "certifications") return { data: null };
+      if (t === "invoices") return { data: [PAID_INV] };
+      if (t === "certifications") return { data: [CAC] };
+      return { data: null };
+    }, schedules);
+    const r = await certificateIssuanceRule(c.client, INPUT);
+    expect(r?.tier).toBe("escalate");
+    expect(r?.action).toBeUndefined();
+    expect(r?.anomalies).toContain("no_renewal_schedule");
+    expect(String(r?.summary)).toContain("Cert Schedules");
+  });
+
+  // ── Never a second extension after staff approved the renewal by hand ──
+  it("escalates when a renewal_approved audit entry set the current expiration", async () => {
+    // Staff approved on the Renewals page: expiration moved one cycle out.
+    const renewedTo = daysAhead(30 + 730);
+    const c = ruleClient((t) => {
+      if (t === "applications") return { data: RENEWAL_APP };
+      if (t === "invoices") return { data: [PAID_INV] };
+      if (t === "certifications") return { data: [{ ...CAC, expiration_date: renewedTo }] };
+      if (t === "admin_audit_log")
+        return { data: [{ target_id: "c-1", created_at: `${daysAgo(1)}T15:00:00Z`, details: { new_expiration: renewedTo } }] };
+      return { data: null };
+    });
+    const r = await certificateIssuanceRule(c.client, INPUT);
+    expect(r?.tier).toBe("escalate");
+    expect(r?.action).toBeUndefined();
+    expect(r?.anomalies).toContain("renewal_already_approved");
+    const lookup = c.callsFor("admin_audit_log", "select")[0];
+    expect(lookup.filters).toEqual([{ col: "action", val: "renewal_approved" }, { col: "target_id", val: "c-1" }]);
+  });
+
+  it("escalates when staff approved a renewal inside the current term (expiration edited since)", async () => {
+    const c = ruleClient((t) => {
+      if (t === "applications") return { data: RENEWAL_APP };
+      // Paid inside the term, so only the audit entry stops a second extension.
+      if (t === "invoices") return { data: [{ ...PAID_INV, paid_at: `${daysAgo(2)}T12:00:00Z` }] };
+      if (t === "certifications") return { data: [{ ...CAC, expiration_date: daysAhead(700) }] };
+      if (t === "admin_audit_log")
+        return { data: [{ target_id: "c-1", created_at: `${daysAgo(1)}T15:00:00Z`, details: { new_expiration: daysAhead(720) } }] };
+      return { data: null };
+    });
+    const r = await certificateIssuanceRule(c.client, INPUT);
+    expect(r?.tier).toBe("escalate");
+    expect(r?.anomalies).toContain("renewal_already_approved");
+  });
+
+  it("an approval from an EARLIER term does not block this term's renewal", async () => {
+    const c = ruleClient((t) => {
+      if (t === "applications") return { data: RENEWAL_APP };
+      if (t === "invoices") return { data: [PAID_INV] };
+      if (t === "certifications") return { data: [CAC] };
+      if (t === "admin_audit_log")
+        return { data: [{ target_id: "c-1", created_at: `${daysAgo(800)}T15:00:00Z`, details: { new_expiration: daysAgo(70) } }] };
+      return { data: null };
+    });
+    const r = await certificateIssuanceRule(c.client, INPUT);
+    expect(r?.tier).toBe("auto");
+  });
+
+  it("escalates when the certification already points at this application", async () => {
+    const c = ruleClient((t) => {
+      if (t === "applications") return { data: RENEWAL_APP };
+      if (t === "invoices") return { data: [PAID_INV] };
+      if (t === "certifications") return { data: [{ ...CAC, source_application_id: "app-1" }] };
+      return { data: null };
+    });
+    const r = await certificateIssuanceRule(c.client, INPUT);
+    expect(r?.tier).toBe("escalate");
+    expect(r?.anomalies).toContain("renewal_already_approved");
+  });
+
+  it("escalates when the renewal history cannot be read", async () => {
+    const c = ruleClient((t) => {
+      if (t === "applications") return { data: RENEWAL_APP };
+      if (t === "invoices") return { data: [PAID_INV] };
+      if (t === "certifications") return { data: [CAC] };
+      if (t === "admin_audit_log") return { error: { message: "timeout" } };
+      return { data: null };
+    });
+    const r = await certificateIssuanceRule(c.client, INPUT);
+    expect(r?.tier).toBe("escalate");
+    expect(r?.action).toBeUndefined();
+    expect(r?.anomalies).toContain("renewal_history_unreadable");
+  });
+
+  // ── Monday-readiness guards (certissue-2) ──
+  const PAID_INV = { id: "inv-1", description: "Biennial certification renewal — CAC", paid_at: `${daysAgo(3)}T12:00:00Z` };
+  const CAC = { id: "c-1", member_id: "m1", status: "active", cert_type: "CAC", expiration_date: daysAhead(30) };
+
+  it("never touches the credential of a deactivated account", async () => {
+    const c = ruleClient((t) => {
+      if (t === "applications") return { data: RENEWAL_APP };
+      if (t === "profiles") return { data: { id: "m1", account_status: "deactivated" } };
+      if (t === "invoices") return { data: [PAID_INV] };
+      if (t === "certifications") return { data: [CAC] };
+      return { data: null };
+    });
+    const r = await certificateIssuanceRule(c.client, INPUT);
+    expect(r?.tier).toBe("escalate");
+    expect(r?.action).toBeUndefined();
+    expect(r?.anomalies).toContain("account_deactivated");
+  });
+
+  it("a paid digital 'initial' packet is escalated, never extended", async () => {
+    const c = ruleClient((t) => {
+      if (t === "applications") return { data: { ...RENEWAL_APP, app_type: "initial" } };
+      if (t === "invoices") return { data: [PAID_INV] };
+      if (t === "certifications") return { data: [CAC] };
+      return { data: null };
+    });
+    const r = await certificateIssuanceRule(c.client, INPUT);
+    expect(r?.tier).toBe("escalate");
+    expect(r?.action).toBeUndefined();
+    expect(c.callsFor("certifications")).toHaveLength(0);
+  });
+
+  it("a payment from before the current term cannot buy a second extension", async () => {
+    // Already extended: expiration one cycle out, so the term began ~today; the
+    // invoice was paid 40 days ago, i.e. for the previous term.
+    const c = ruleClient((t) => {
+      if (t === "applications") return { data: RENEWAL_APP };
+      if (t === "invoices") return { data: [{ ...PAID_INV, paid_at: `${daysAgo(40)}T12:00:00Z` }] };
+      if (t === "certifications") return { data: [{ ...CAC, expiration_date: daysAhead(730) }] };
+      return { data: null };
+    });
+    const r = await certificateIssuanceRule(c.client, INPUT);
+    expect(r?.tier).toBe("escalate");
+    expect(r?.action).toBeUndefined();
+    expect(r?.anomalies).toContain("renewal_payment_not_for_this_term");
+  });
+
+  it("escalates when the application's credential is not one of the active certs", async () => {
+    const c = ruleClient((t) => {
+      if (t === "applications") return { data: { ...RENEWAL_APP, cert_type: "CCS" } };
+      if (t === "invoices") return { data: [PAID_INV] };
+      if (t === "certifications") return { data: [CAC] };
+      return { data: null };
+    });
+    const r = await certificateIssuanceRule(c.client, INPUT);
+    expect(r?.tier).toBe("escalate");
+    expect(r?.anomalies).toContain("ambiguous_certification");
+  });
+
+  it("with two active credentials, a renewal invoice naming the other one does not count", async () => {
+    const c = ruleClient((t) => {
+      if (t === "applications") return { data: { ...RENEWAL_APP, cert_type: "CCS" } };
+      if (t === "invoices") return { data: [PAID_INV] }; // names CAC
+      if (t === "certifications") return { data: [CAC, { ...CAC, id: "c-2", cert_type: "CCS" }] };
+      return { data: null };
+    });
+    const r = await certificateIssuanceRule(c.client, INPUT);
+    expect(r?.tier).toBe("escalate");
+    expect(r?.anomalies).toContain("renewal_payment_not_for_this_term");
+  });
+
+  it("escalates when the certification has no expiration date", async () => {
+    const c = ruleClient((t) => {
+      if (t === "applications") return { data: RENEWAL_APP };
+      if (t === "invoices") return { data: [PAID_INV] };
+      if (t === "certifications") return { data: [{ ...CAC, expiration_date: null }] };
+      return { data: null };
+    });
+    const r = await certificateIssuanceRule(c.client, INPUT);
+    expect(r?.anomalies).toContain("no_expiration_on_record");
+  });
+
+  it.each(["refunded", "partially_refunded", "disputed", "dispute_lost"])(
+    "a reconciled (cs_) invoice whose payment is now %s is not proof of payment",
+    async (status) => {
+      const c = ruleClient((t) => {
+        if (t === "applications") return { data: RENEWAL_APP };
+        if (t === "invoices") return { data: [{ ...PAID_INV, stripe_payment_intent: "cs_abc" }] };
+        // The fake cannot tell the two payments reads apart: the session
+        // lookup sees this row; the application lookup also sees it but that
+        // query filters on PAID statuses in the database, so emulate "none"
+        // by giving it no created_at (unusable evidence).
+        if (t === "payments") return { data: { id: "pay-1", status } };
+        if (t === "certifications") return { data: [CAC] };
+        return { data: null };
+      });
+      const r = await certificateIssuanceRule(c.client, INPUT);
+      expect(r?.tier).toBe("escalate");
+      expect(r?.action).toBeUndefined();
+    },
+  );
+
+  it("currentTermStart is the expiration minus the credential's cycle", () => {
+    expect(currentTermStart("2028-06-11", 24)).toBe(Date.parse("2026-06-11"));
+    expect(currentTermStart("2028-06-11", 36)).toBe(Date.parse("2025-06-11"));
+    expect(currentTermStart("2028-06-11T00:00:00Z", 12)).toBe(Date.parse("2027-06-11"));
+    expect(currentTermStart(null, 24)).toBeNull();
+    expect(currentTermStart("not a date", 24)).toBeNull();
+  });
+
+  it("renewalCycleMonths reads the cycle from cert_schedules and never defaults", () => {
+    const rows = [
+      { credential_type: "CAC", renewal_cycle_months: 24 },
+      { credential_type: "CPRS", renewal_cycle_months: 12 },
+      { credential_type: "BAD", renewal_cycle_months: 0 },
+    ] as never[];
+    expect(renewalCycleMonths(rows, "cac")).toBe(24);
+    expect(renewalCycleMonths(rows, " CPRS ")).toBe(12);
+    expect(renewalCycleMonths(rows, "BAD")).toBeNull();
+    expect(renewalCycleMonths(rows, "CADAC")).toBeNull();
+    expect(renewalCycleMonths(rows, null)).toBeNull();
+    expect(renewalCycleMonths([], "CAC")).toBeNull();
+  });
+
+  it("escalates a paid renewal when the member has no active cert to extend", async () => {
+    const c = ruleClient((t) => {
+      if (t === "applications") return { data: RENEWAL_APP };
+      if (t === "invoices") return { data: [{ id: "inv-1", description: "renewal", paid_at: `${daysAgo(1)}T00:00:00Z` }] };
+      if (t === "certifications") return { data: [] };
       return { data: null };
     });
     const r = await certificateIssuanceRule(c.client, INPUT);
@@ -240,7 +482,7 @@ describe("certificateIssuanceRule", () => {
   });
 
   it("escalates a PAID initial certification (cert number is a human ceremony)", async () => {
-    const c = client((t) => {
+    const c = ruleClient((t) => {
       if (t === "applications")
         return { data: { ...RENEWAL_APP, app_type: "initial_certification", cert_type: "CADAC" } };
       if (t === "invoices") return { data: [] };
@@ -256,14 +498,16 @@ describe("certificateIssuanceRule", () => {
     expect(c.callsFor("certifications")).toHaveLength(0);
   });
 
-  it("renewalTargetExpiration extends from the later of today / current expiration", () => {
-    const now = new Date("2026-06-11T00:00:00Z");
-    // future expiration → +2y from the expiration
-    expect(renewalTargetExpiration("2026-12-01", now)).toBe(`${2026 + CERT_EXTENSION_YEARS}-12-01`);
-    // lapsed expiration → +2y from today
-    expect(renewalTargetExpiration("2020-01-01", now)).toBe(`${2026 + CERT_EXTENSION_YEARS}-06-11`);
-    // missing expiration → +2y from today
-    expect(renewalTargetExpiration(null, now)).toBe(`${2026 + CERT_EXTENSION_YEARS}-06-11`);
+  it("renewalTargetExpiration adds the cycle to the later of today / current expiration", () => {
+    const now = new Date("2026-06-11T18:00:00Z"); // June 11 in Arizona
+    // future expiration → one cycle from the expiration
+    expect(renewalTargetExpiration("2026-12-01", 24, now)).toBe("2028-12-01");
+    expect(renewalTargetExpiration("2026-12-01", 12, now)).toBe("2027-12-01");
+    expect(renewalTargetExpiration("2026-12-01", 36, now)).toBe("2029-12-01");
+    // lapsed expiration → one cycle from today
+    expect(renewalTargetExpiration("2020-01-01", 24, now)).toBe("2028-06-11");
+    // missing expiration → one cycle from today
+    expect(renewalTargetExpiration(null, 24, now)).toBe("2028-06-11");
   });
 });
 
@@ -463,7 +707,7 @@ describe("batch-3 sweeps", () => {
   it("sweepPaymentReconciliation dispatches payments with a matching unpaid invoice", async () => {
     active = client((t) => {
       if (t === "payments") return { data: [{ id: "p1", member_id: "m1", status: "paid", amount_cents: 15000 }] };
-      if (t === "invoices") return { data: { id: "inv-1" } }; // pre-filter match
+      if (t === "invoices") return { data: [{ member_id: "m1", amount_cents: 15000 }] }; // pre-filter match
       if (t === "automation_runs") return { data: null };
       return { data: null };
     });
@@ -526,6 +770,20 @@ describe("batch-3 sweeps", () => {
     expect(dispatchMock).toHaveBeenCalledWith(
       expect.objectContaining({ workflow: "certificate_issuance", entityType: "application", entityId: "a1", memberId: "m1" }),
     );
+  });
+
+  it("sweepCertificateIssuance skips applications a certification already points at", async () => {
+    active = client((t) => {
+      if (t === "applications")
+        return { data: [{ id: "a1", member_id: "m1", app_type: "renewal" }, { id: "a3", member_id: "m3", app_type: "initial" }] };
+      // Staff approved a1's renewal on the Renewals page (source_application_id).
+      if (t === "certifications") return { data: [{ source_application_id: "a1" }] };
+      return { data: null };
+    });
+    expect(await sweepCertificateIssuance(active.client)).toEqual({ scanned: 2, dispatched: 1 });
+    expect(dispatchMock).toHaveBeenCalledTimes(1);
+    expect(dispatchMock).toHaveBeenCalledWith(expect.objectContaining({ entityId: "a3" }));
+    expect(active.callsFor("certifications", "select")[0].filters).toContainEqual({ col: "source_application_id", val: ["a1", "a3"] });
   });
 
   it("sweepCertificateIssuance dedups applications that already have a run", async () => {

@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { paymentsEnabled } from "@/lib/feature-flags";
-import { PaymentsPausedNotice } from "@/components/payments-paused-notice";
+import { OfflinePaymentNotice } from "@/components/account/offline-payment-notice";
 import Link from "next/link";
 import { CheckCircle2, Download, Loader2, Upload } from "lucide-react";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -71,6 +71,10 @@ export function CertificationSyncForm({
   const [busy, setBusy] = useState<"save" | "submit" | "pay" | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // The checkout route said card payment is unavailable (flag off, or Stripe
+  // not configured): show the offline instructions instead of a pay button.
+  const [paymentUnavailable, setPaymentUnavailable] = useState(false);
+  const canPayOnline = paymentsEnabled && !paymentUnavailable;
 
   const pending = requestStatus === "submitted" || requestStatus === "under_review";
 
@@ -143,7 +147,7 @@ export function CertificationSyncForm({
       setRequestId(result.id);
       setRequestStatus(result.status);
       setSavedPlan(result.plan);
-      setMessage(status === "draft" ? "Draft saved. You can safely leave and return later." : "Request submitted. Continue to secure payment to complete the request.");
+      setMessage(status === "draft" ? "Draft saved. You can safely leave and return later." : paymentsEnabled ? "Request submitted. Continue to secure payment to complete the request." : "Request submitted. It is saved and visible to ABCAC — see the payment note below for how to pay.");
       return { id: result.id, plan: result.plan };
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Unable to save your request.");
@@ -172,7 +176,7 @@ export function CertificationSyncForm({
       const data = await response.json();
       if (!response.ok || !data.url) {
         if (["payments_not_configured", "price_not_found", "payments_paused"].includes(data.error)) {
-          setMessage("Your request is saved and visible to ABCAC. Online payment is coming soon; staff can follow up without you re-entering the form.");
+          setPaymentUnavailable(true);
           return;
         }
         throw new Error("Secure checkout could not be started. Your request is still saved.");
@@ -238,10 +242,10 @@ export function CertificationSyncForm({
           <p className="mt-2 text-muted">ABCAC can now see this paper request in the admin queue.</p>
         )}
         <div className="mt-6 flex flex-col gap-3 sm:flex-row">
-          {paymentsEnabled && savedPlan && <Button size="lg" onClick={() => checkout(requestId, savedPlan)} disabled={busy === "pay"}>{busy === "pay" ? <Loader2 className="h-5 w-5 animate-spin" aria-hidden /> : `Pay $${total.toFixed(2)} securely`}</Button>}
+          {canPayOnline && savedPlan && <Button size="lg" onClick={() => checkout(requestId, savedPlan)} disabled={busy === "pay"}>{busy === "pay" ? <Loader2 className="h-5 w-5 animate-spin" aria-hidden /> : `Pay $${total.toFixed(2)} securely`}</Button>}
           <Link href="/account/applications" className={buttonVariants({ variant: "outline", size: "lg" })}>Track request status</Link>
         </div>
-        {!paymentsEnabled && <div className="mt-6"><PaymentsPausedNotice compact /></div>}
+        {!canPayOnline && <div className="mt-6"><OfflinePaymentNotice compact /></div>}
         {message && <p className="mt-4 rounded-lg border border-line bg-surface p-3 text-sm text-muted">{message}</p>}
         {error && <p className="mt-4 text-sm text-red-600">{error}</p>}
       </div>

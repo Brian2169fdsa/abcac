@@ -3,7 +3,7 @@ import { ReportsDashboard } from "@/components/admin/reports-dashboard";
 import { adminReportsDashboardEnabled } from "@/lib/feature-flags";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { getProducts } from "@/lib/catalog";
-import { buildReportsData, type CertRow, type PaymentRow, type ReportsData } from "@/lib/admin-reports";
+import { buildReportsData, fetchAllPages, invoicesAsPaymentRows, type CertRow, type PaymentRow, type ReportsData } from "@/lib/admin-reports";
 
 export const dynamic = "force-dynamic";
 
@@ -23,32 +23,52 @@ async function countOf(sb: Sb, table: string, build?: (q: any) => any) {
   }
 }
 
-/** Fetch the raw rows + queue counts and shape them for the dashboard. */
-async function loadReportsData(): Promise<ReportsData> {
+/**
+ * Fetch the raw rows + queue counts and shape them for the dashboard.
+ *
+ * Where each figure comes from:
+ *   certifications issued per month — certifications.issued_date
+ *   active credentials by type      — certifications with status "active"
+ *   revenue per month / by stream   — payments, plus invoices staff marked paid
+ *                                     with no payment recorded (the same rule as
+ *                                     Finance, so the two screens agree); what a
+ *                                     row is worth is src/lib/payment-amounts.ts
+ *   members / approvals / CEU queue — row counts on profiles and ceu_records
+ * Months are Arizona time. Tables are read in pages because one request
+ * returns at most 1,000 rows.
+ */
+async function loadReportsData(): Promise<{ data: ReportsData; loadError: string | null }> {
   const sb = createSupabaseServerClient();
 
-  const [certsRes, paymentsRes, totalMembers, approvedMembers, pendingApprovals, pendingCeus] = await Promise.all([
-    sb.from("certifications").select("issued_date,cert_type,status").limit(20000),
+  const [certsRes, paymentsRes, invoicesRes, totalMembers, approvedMembers, pendingApprovals, pendingCeus] = await Promise.all([
+    fetchAllPages<CertRow>((from, to) =>
+      sb.from("certifications").select("issued_date,cert_type,status").order("id", { ascending: true }).range(from, to),
+    ),
     // select("*"): refunded_cents arrives with migration 057, and naming it would
     // fail the query (and blank revenue) on a database that does not have it yet.
-    sb.from("payments").select("*").limit(20000),
+    fetchAllPages<PaymentRow & { stripe_event_id?: string | null }>((from, to) =>
+      sb.from("payments").select("*").order("id", { ascending: true }).range(from, to),
+    ),
+    fetchAllPages<Record<string, unknown>>((from, to) => sb.from("invoices").select("*").order("id", { ascending: true }).range(from, to)),
     countOf(sb, "profiles"),
     countOf(sb, "profiles", (q) => q.eq("account_status", "approved")),
     countOf(sb, "profiles", (q) => q.eq("account_status", "pending").not("account_submitted_at", "is", null)),
     countOf(sb, "ceu_records", (q) => q.eq("status", "pending")),
   ]);
 
-  return buildReportsData({
-    certs: (certsRes.data ?? []) as CertRow[],
-    payments: (paymentsRes.data ?? []) as PaymentRow[],
+  const data = buildReportsData({
+    certs: certsRes.rows,
+    payments: [...paymentsRes.rows, ...invoicesAsPaymentRows(invoicesRes.rows, paymentsRes.rows)],
     products: getProducts(),
     counts: { totalMembers, approvedMembers, pendingApprovals, pendingCeus },
   });
+  return { data, loadError: certsRes.error ?? paymentsRes.error ?? invoicesRes.error };
 }
 
 export default async function AdminReportsPage() {
   await requireStaff();
-  const data = adminReportsDashboardEnabled ? await loadReportsData() : null;
+  const loaded = adminReportsDashboardEnabled ? await loadReportsData() : null;
+  const data = loaded?.data ?? null;
 
   return (
     <>
@@ -56,7 +76,7 @@ export default async function AdminReportsPage() {
         <div>
           <h1 className="text-2xl font-bold">Reports</h1>
           <p className="mt-1 text-muted">
-            Certification &amp; revenue analytics — switch lenses to pivot the view.
+            Certification and revenue figures for the last 12 months. Months are Arizona time; revenue is net of refunds and matches the Finance page.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -66,6 +86,11 @@ export default async function AdminReportsPage() {
         </div>
       </div>
 
+      {loaded?.loadError && (
+        <p className="mb-6 rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700">
+          Some report data could not be loaded, so the figures below may be incomplete: {loaded.loadError}
+        </p>
+      )}
       {data ? (
         <ReportsDashboard data={data} />
       ) : (

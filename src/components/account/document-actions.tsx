@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
+import { deleteOwnDocument } from "@/app/(portal)/account/documents/actions";
 
 // Editing/deleting is only offered for 'pending' documents by the caller —
 // the guard_document_write / guard_document_delete triggers (migration 053)
@@ -23,7 +24,7 @@ export function EditDocumentTypeForm({ id, currentType }: { id: string; currentT
     try {
       const supabase = createSupabaseBrowserClient();
       const { data: { user } } = await supabase.auth.getUser();
-      if (!user) return;
+      if (!user) { setError("Session expired — sign in again."); return; }
       const { error: updErr } = await supabase.from("documents").update({ document_type: value.trim() }).eq("id", id).eq("member_id", user.id);
       if (updErr) throw updErr;
       setOpen(false);
@@ -46,27 +47,32 @@ export function EditDocumentTypeForm({ id, currentType }: { id: string; currentT
   );
 }
 
-export function DeleteDocumentButton({ id, filePath }: { id: string; filePath: string | null }) {
+export function DeleteDocumentButton({ id }: { id: string; /** Kept for callers; the server looks the path up itself. */ filePath?: string | null }) {
   const router = useRouter();
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   async function onDelete() {
-    if (!confirm("Delete this document? This cannot be undone.")) return;
+    if (!confirm("Delete this document and its file? This cannot be undone.")) return;
     setLoading(true);
+    setError(null);
     try {
-      const supabase = createSupabaseBrowserClient();
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user) return;
-      const { error } = await supabase.from("documents").delete().eq("id", id).eq("member_id", user.id);
-      if (error) { alert(error.message); return; }
-      if (filePath) await supabase.storage.from("member-documents").remove([filePath]);
+      // Server action: the browser has no permission to remove files from the
+      // private bucket, so a client-side delete left the file behind.
+      const result = await deleteOwnDocument(id);
+      if (!result.ok) { setError(result.error); return; }
       router.refresh();
+    } catch {
+      setError("Could not delete this document. Please try again.");
     } finally {
       setLoading(false);
     }
   }
   return (
-    <Button size="sm" variant="ghost" onClick={onDelete} disabled={loading} className="text-red-600 hover:text-red-700">
-      {loading ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : "Delete"}
-    </Button>
+    <>
+      <Button size="sm" variant="ghost" onClick={onDelete} disabled={loading} className="text-red-600 hover:text-red-700">
+        {loading ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : "Delete"}
+      </Button>
+      {error && <p role="alert" className="max-w-[16rem] text-right text-xs text-red-600">{error}</p>}
+    </>
   );
 }

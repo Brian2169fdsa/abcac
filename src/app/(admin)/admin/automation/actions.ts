@@ -126,6 +126,20 @@ export async function runSweepNow(): Promise<SweepActionResult> {
 
   const result = await runAutomationSweep();
 
+  // A manual sweep can send reminders and change records — record who ran it.
+  try {
+    await createSupabaseAdminClient().from("admin_audit_log").insert({
+      admin_id: caller.userId,
+      action: "automation_sweep_run",
+      target_table: "automation_runs",
+      target_id: null,
+      details: { trigger: "manual", result },
+      actor_type: "human",
+    });
+  } catch {
+    /* best-effort */
+  }
+
   revalidatePath(PAGE);
   return { ok: true, result };
 }

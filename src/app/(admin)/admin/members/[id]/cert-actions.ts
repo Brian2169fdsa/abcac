@@ -16,12 +16,31 @@ import { applyCertSyncPlan } from "@/lib/automation/workflows/cert-sync-apply";
 // revalidates the member page. `certifications` is member-read-only
 // (migration 013) but the admin RLS policy permits these admin writes.
 
-type ActionResult = { ok: true } | { ok: false; error: string };
+type ActionResult = { ok: true } | { ok: false; error: string; message?: string };
 
 const MEMBER_PAGE = (memberId: string) => `/admin/members/${memberId}`;
 
-const VALID_STATUSES = ["active", "expired", "revoked"] as const;
+// Statuses staff can set on a credential. `suspended` is read everywhere a
+// credential's standing is shown (credentialStanding in lib/certifications.ts)
+// and, like expired / revoked, is left out of the public directory by the
+// directory_credentials view (status = 'active' only). `pending` is the
+// member's self-reported state and is never set from here.
+const VALID_STATUSES = ["active", "expired", "suspended", "revoked"] as const;
 type CertStatus = (typeof VALID_STATUSES)[number];
+
+const MAX_CERT_TEXT = 64;
+
+/** A real calendar date in YYYY-MM-DD form. */
+function isIsoDate(v: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
+  const d = new Date(v + "T00:00:00Z");
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
+}
+
+const invalid = (message: string): ActionResult => ({ ok: false, error: "bad_request", message });
+
+/** The date part of a stored date / timestamp, or null. */
+const day = (v: unknown): string | null => (typeof v === "string" && v ? v.slice(0, 10) : null);
 
 /** Editable scalar fields on a certification (lifecycle edit, not re-issue). */
 export type CertEditableFields = {
@@ -62,13 +81,21 @@ function norm(v: string | null | undefined): string | null {
  * cert by passing a mismatched pair. Only cert_number, issued_date,
  * expiration_date, and ic_rc_level are editable here — re-issuing a cert
  * (cert_type / file upload) lives in issue-cert-form.
+ *
+ * Dates must be real YYYY-MM-DD dates and the expiration cannot fall before
+ * the issue date (checked against the stored value of whichever date is not
+ * being edited). The audit entry records each changed field old → new.
  */
 export async function updateCertification(
   memberId: string,
   id: string,
   fields: CertEditableFields,
 ): Promise<ActionResult> {
-  if (!memberId || !id) return { ok: false, error: "bad_request" };
+  if (!memberId || !id || !fields || typeof fields !== "object") return { ok: false, error: "bad_request" };
+  for (const key of ["cert_number", "issued_date", "expiration_date", "ic_rc_level"] as const) {
+    const v = fields[key];
+    if (v != null && typeof v !== "string") return { ok: false, error: "bad_request" };
+  }
 
   // Build the patch from only the provided keys, so a partial edit leaves
   // untouched columns alone.
@@ -79,17 +106,63 @@ export async function updateCertification(
   if ("ic_rc_level" in fields) patch.ic_rc_level = norm(fields.ic_rc_level);
   if (Object.keys(patch).length === 0) return { ok: false, error: "bad_request" };
 
+  if ((patch.cert_number?.length ?? 0) > MAX_CERT_TEXT || (patch.ic_rc_level?.length ?? 0) > MAX_CERT_TEXT) {
+    return invalid(`Keep the certificate number and IC&RC level under ${MAX_CERT_TEXT} characters.`);
+  }
+  if (patch.issued_date && !isIsoDate(patch.issued_date)) return invalid("The issued date is not a valid date.");
+  if (patch.expiration_date && !isIsoDate(patch.expiration_date)) return invalid("The expiration date is not a valid date.");
+
   const caller = await requireCaller();
   if (!caller.ok) return caller;
   if (!isAdminRole(caller.role)) return { ok: false, error: "forbidden" };
 
   const admin = createSupabaseAdminClient();
+  const { data: current, error: readError } = await admin
+    .from("certifications")
+    .select("id,member_id,cert_type,cert_number,issued_date,expiration_date,ic_rc_level,status")
+    .eq("id", id)
+    .eq("member_id", memberId)
+    .maybeSingle();
+  if (readError) return { ok: false, error: readError.message };
+  if (!current) return { ok: false, error: "not_found", message: "That certification was not found for this member." };
+  const before = current as Record<string, unknown>;
+
+  // Stored dates may be timestamps; compare and record the date part.
+  const stored = (key: string): string | null =>
+    key === "issued_date" || key === "expiration_date" ? day(before[key]) : ((before[key] as string | null | undefined) ?? null);
+  const issued = "issued_date" in patch ? patch.issued_date : stored("issued_date");
+  const expires = "expiration_date" in patch ? patch.expiration_date : stored("expiration_date");
+  if (issued && expires && expires < issued) {
+    return invalid("The expiration date cannot be before the issued date.");
+  }
+
+  // Only what actually changes is written and audited.
+  const changes: Record<string, { from: string | null; to: string | null }> = {};
+  const write: Record<string, string | null> = {};
+  for (const [key, value] of Object.entries(patch)) {
+    const from = stored(key);
+    if (from === value) continue;
+    changes[key] = { from, to: value };
+    write[key] = value;
+  }
+  if (Object.keys(write).length === 0) return { ok: true };
+
   const { error } = await admin
     .from("certifications")
-    .update(patch)
+    .update(write)
     .eq("id", id)
     .eq("member_id", memberId);
-  if (error) return { ok: false, error: error.message };
+  if (error) {
+    // certifications_type_number_key (migration 045): one number per credential type.
+    if ((error as { code?: string }).code === "23505") {
+      return {
+        ok: false,
+        error: "duplicate_cert_number",
+        message: `Another ${(before.cert_type as string | null) ?? ""} certification already has number ${write.cert_number ?? ""}.`.replace(/\s+/g, " "),
+      };
+    }
+    return { ok: false, error: error.message };
+  }
 
   try {
     await admin.from("admin_audit_log").insert({
@@ -97,7 +170,7 @@ export async function updateCertification(
       action: "certification_updated",
       target_table: "certifications",
       target_id: id,
-      details: { member_id: memberId, fields: patch },
+      details: { member_id: memberId, cert_type: before.cert_type ?? null, fields: write, changes },
     });
   } catch {
     /* best-effort */
@@ -108,9 +181,9 @@ export async function updateCertification(
 }
 
 /**
- * Set a certification's status to active | expired | revoked. ADMIN-GATED.
- * Scoped by id AND member_id and audited (old/new transition is recorded via
- * the new status; the page revalidates to reflect the change).
+ * Set a certification's status to active | expired | suspended | revoked.
+ * ADMIN-GATED. Any other value is refused. Scoped by id AND member_id; the
+ * audit entry records the transition (previous_status → status).
  */
 export async function setCertStatus(
   memberId: string,
@@ -118,8 +191,8 @@ export async function setCertStatus(
   status: string,
 ): Promise<ActionResult> {
   if (!memberId || !id) return { ok: false, error: "bad_request" };
-  if (!VALID_STATUSES.includes(status as CertStatus)) {
-    return { ok: false, error: "bad_request" };
+  if (typeof status !== "string" || !VALID_STATUSES.includes(status as CertStatus)) {
+    return invalid("That is not a status a certification can be set to.");
   }
 
   const caller = await requireCaller();
@@ -127,6 +200,18 @@ export async function setCertStatus(
   if (!isAdminRole(caller.role)) return { ok: false, error: "forbidden" };
 
   const admin = createSupabaseAdminClient();
+  const { data: current, error: readError } = await admin
+    .from("certifications")
+    .select("id,member_id,cert_type,status")
+    .eq("id", id)
+    .eq("member_id", memberId)
+    .maybeSingle();
+  if (readError) return { ok: false, error: readError.message };
+  if (!current) return { ok: false, error: "not_found", message: "That certification was not found for this member." };
+  const before = current as { cert_type?: string | null; status?: string | null };
+  const previous = before.status ?? null;
+  if (previous === status) return { ok: true };
+
   const { error } = await admin
     .from("certifications")
     .update({ status })
@@ -140,7 +225,7 @@ export async function setCertStatus(
       action: "certification_status_changed",
       target_table: "certifications",
       target_id: id,
-      details: { member_id: memberId, status },
+      details: { member_id: memberId, cert_type: before.cert_type ?? null, previous_status: previous, status },
     });
   } catch {
     /* best-effort */
@@ -253,16 +338,15 @@ type IssueResult =
 
 /** Credentials staff can issue from the form (cert_type has no CHECK — migration 045). */
 const ISSUABLE_CREDENTIALS = ["CAC", "CADAC", "AADC", "CCS", "CCJP", "CPRS", "CPS", "PRA"];
-const ISSUANCE_APP_TYPES = ["initial", "initial_certification", "renewal"];
+/** Application types a NEW certificate is issued for. A renewal extends the existing one (Renewals page). */
+const ISSUANCE_APP_TYPES = ["initial", "initial_certification"];
 const CERT_FILE_EXT = ["pdf", "jpg", "jpeg", "png"];
-const MAX_CERT_TEXT = 64;
 
-/** A real calendar date in YYYY-MM-DD form. */
-function isIsoDate(v: string): boolean {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
-  const d = new Date(v + "T00:00:00Z");
-  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
-}
+const ACCOUNT_NOT_APPROVED: Record<string, string> = {
+  pending: "This member's account is still pending review. Approve the account before issuing a certification.",
+  rejected: "This member's account was rejected. A certification cannot be issued to it.",
+  deactivated: "This member's account is deactivated. Reactivate the account before issuing a certification.",
+};
 
 const bad = (message: string): IssueResult => ({ ok: false, error: "bad_request", message });
 
@@ -270,11 +354,17 @@ const bad = (message: string): IssueResult => ({ ok: false, error: "bad_request"
  * Issue a certification to a member (inserts an `active` certifications row).
  * ADMIN-GATED. Replaces the browser insert in issue-cert-form.tsx.
  *
+ * - The member's account must be approved (profiles.account_status): a
+ *   pending, rejected or deactivated account is refused.
  * - `credential` must be one of the issuable credentials, or the cert_type of
  *   the source application.
- * - `sourceApplicationId`, when given, must be an APPROVED initial / renewal
- *   application of THIS member, for the same credential, with no certificate
- *   issued for it yet.
+ * - `expirationDate` is required. The form suggests it from the credential's
+ *   cert_schedules cycle; nothing here invents one.
+ * - `sourceApplicationId`, when given, must be an APPROVED INITIAL application
+ *   of THIS member, for the same credential, with no certificate issued for it
+ *   yet. A renewal application is refused: renewals extend the existing
+ *   credential on the Renewals page, and a second certificate would leave the
+ *   member with two rows for one credential.
  * - `certificatePath`, when given, must be a file under `<memberId>/certs/` in
  *   the member-documents bucket (the form uploads it there before calling):
  *   the member-read storage policy is keyed on that leading folder, so a path
@@ -308,8 +398,9 @@ export async function issueCertification(
     return bad(`Keep the certificate number and IC&RC level under ${MAX_CERT_TEXT} characters.`);
   }
   if (issuedDate && !isIsoDate(issuedDate)) return bad("The issued date is not a valid date.");
-  if (expirationDate && !isIsoDate(expirationDate)) return bad("The expiration date is not a valid date.");
-  if (issuedDate && expirationDate && expirationDate < issuedDate) {
+  if (!expirationDate) return bad("Enter the expiration date.");
+  if (!isIsoDate(expirationDate)) return bad("The expiration date is not a valid date.");
+  if (issuedDate && expirationDate < issuedDate) {
     return bad("The expiration date cannot be before the issued date.");
   }
   if (certificatePath) {
@@ -326,8 +417,18 @@ export async function issueCertification(
   if (!isAdminRole(caller.role)) return { ok: false, error: "forbidden" };
 
   const admin = createSupabaseAdminClient();
-  const { data: member } = await admin.from("profiles").select("id").eq("id", memberId).maybeSingle();
+  const { data: member } = await admin.from("profiles").select("id,account_status").eq("id", memberId).maybeSingle();
   if (!member) return { ok: false, error: "not_found", message: "That member no longer exists." };
+  const accountStatus = (member as { account_status?: string | null }).account_status ?? null;
+  if (accountStatus !== "approved") {
+    return {
+      ok: false,
+      error: "account_not_approved",
+      message:
+        ACCOUNT_NOT_APPROVED[accountStatus ?? ""] ??
+        "This member's account is not approved. Approve the account before issuing a certification.",
+    };
+  }
 
   if (sourceApplicationId) {
     const { data: app } = await admin
@@ -340,11 +441,19 @@ export async function issueCertification(
     if (!a) {
       return { ok: false, error: "application_not_found", message: "That application does not belong to this member." };
     }
+    if (a.app_type === "renewal") {
+      return {
+        ok: false,
+        error: "renewal_application",
+        message:
+          "That is a renewal application. A renewal extends the member's existing credential: approve it on the Renewals page (Admin → Renewals) instead of issuing a new certificate.",
+      };
+    }
     if (a.status !== "approved" || !ISSUANCE_APP_TYPES.includes(a.app_type ?? "")) {
       return {
         ok: false,
         error: "application_not_approved",
-        message: "A certificate can only be issued for an approved initial or renewal application.",
+        message: "A certificate can only be issued for an approved initial certification application.",
       };
     }
     if (a.cert_type !== credential) {

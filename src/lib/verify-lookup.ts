@@ -3,7 +3,8 @@
 // These are deliberately framework-free (no Supabase, no React) so the server
 // page stays thin and the parsing / decision logic is unit-testable.
 
-import type { PublicCredential } from "@/lib/directory";
+import { isSearchableName, type PublicCredential } from "@/lib/directory";
+import { checkRateLimit, type RateLimitResult, type RateLimitRule } from "@/lib/public-rate-limit";
 
 /** Raw Next.js searchParams for the /verify page (plain object in Next 14.2). */
 export type VerifySearchParams = Record<string, string | string[] | undefined>;
@@ -14,6 +15,8 @@ export interface VerifyQuery {
   cert: string;
   /** Trimmed name, or "" when absent/blank. */
   name: string;
+  /** Optional credential type narrowing a cert-number lookup (QR links carry it). */
+  type: string;
 }
 
 /** Coerce a possibly-array search param to a single trimmed string. */
@@ -27,6 +30,7 @@ export function parseVerifyParams(params: VerifySearchParams): VerifyQuery {
   return {
     cert: firstParam(params.cert),
     name: firstParam(params.name),
+    type: firstParam(params.type).slice(0, 32),
   };
 }
 
@@ -38,12 +42,44 @@ export function parseVerifyParams(params: VerifySearchParams): VerifyQuery {
  *
  * A cert number always wins over a name (exact verification is the headline use).
  */
-export type VerifyMode = "idle" | "cert" | "name";
+export type VerifyMode = "idle" | "cert" | "name" | "name-too-short";
 
-export function decideMode(q: VerifyQuery): VerifyMode {
+export function decideMode(q: Pick<VerifyQuery, "cert" | "name">): VerifyMode {
   if (q.cert) return "cert";
-  if (q.name) return "name";
+  if (q.name) return isSearchableName(q.name) ? "name" : "name-too-short";
   return "idle";
+}
+
+// ── Abuse protection for the public lookups ──────────────────────────────────
+// /verify and /directory are unauthenticated GET pages over the public register.
+// They only ever return public fields, but a per-IP limit keeps the register
+// from being scraped or the cert-number lookup from being brute-forced at speed.
+// Same in-memory, per-instance limiter as the public POST endpoints.
+
+/** /verify lookups: 20 a minute, 200 an hour per IP. */
+export const VERIFY_LOOKUP_RULES: RateLimitRule[] = [
+  { limit: 20, windowMs: 60_000 },
+  { limit: 200, windowMs: 60 * 60_000 },
+];
+
+/** /directory pages: 40 a minute, 400 an hour per IP. */
+export const DIRECTORY_RULES: RateLimitRule[] = [
+  { limit: 40, windowMs: 60_000 },
+  { limit: 400, windowMs: 60 * 60_000 },
+];
+
+/** Client IP from request headers (first x-forwarded-for hop, then x-real-ip). */
+export function clientIpFromHeaders(h: { get(name: string): string | null }): string {
+  const first = h.get("x-forwarded-for")?.split(",")[0]?.trim();
+  return first || h.get("x-real-ip")?.trim() || "unknown";
+}
+
+/** Consume one public-lookup unit for the caller's IP in the named bucket. */
+export function checkPublicLookup(
+  bucket: "verify-lookup" | "directory",
+  h: { get(name: string): string | null },
+): RateLimitResult {
+  return checkRateLimit(bucket, clientIpFromHeaders(h), bucket === "directory" ? DIRECTORY_RULES : VERIFY_LOOKUP_RULES);
 }
 
 /**

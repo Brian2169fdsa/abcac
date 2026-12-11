@@ -250,6 +250,31 @@ export function buildCsv(rows: ExportRow[]): string {
 
 export const EXPORT_ROW_CAP = 5000;
 
+/** PostgREST returns at most this many rows per request. */
+export const AUDIT_FETCH_PAGE = 1000;
+
+/**
+ * Read up to `cap` audit rows, newest first, one PostgREST page at a time. A
+ * single `.limit(cap)` request is silently cut to 1,000 rows, so an export or
+ * the explorer would look complete while missing everything older. `build()`
+ * must return a FRESH, already filtered and ordered query on every call.
+ */
+export async function fetchAuditRows<T>(
+  build: () => { range: (from: number, to: number) => PromiseLike<{ data: unknown; error?: unknown }> },
+  cap: number,
+): Promise<{ rows: T[]; error: { message?: string } | null }> {
+  const rows: T[] = [];
+  for (let from = 0; from < cap; from += AUDIT_FETCH_PAGE) {
+    const to = Math.min(from + AUDIT_FETCH_PAGE, cap) - 1;
+    const { data, error } = await build().range(from, to);
+    if (error) return { rows, error: error as { message?: string } };
+    const page = (Array.isArray(data) ? data : []) as T[];
+    rows.push(...page);
+    if (page.length < to - from + 1) break;
+  }
+  return { rows, error: null };
+}
+
 /**
  * Apply the scalar (non-jsonb) filters that map cleanly onto Supabase query
  * builder methods. Returns the same builder for chaining. The workflow + outcome

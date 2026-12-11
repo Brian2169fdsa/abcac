@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { createSupabaseAdminClient } from "@/lib/supabase/server";
-import { siteConfig } from "@/lib/site-config";
+import { sendEmail } from "@/lib/email";
+import { verificationReceivedEmail } from "@/lib/email-templates";
 import { checkRateLimit, getClientIp } from "@/lib/public-rate-limit";
 import { dispatch } from "@/lib/automation/dispatch";
 
@@ -120,47 +121,18 @@ export async function POST(req: Request) {
     }
   }
 
-  // Best-effort confirmation email to the requester (inline Resend, graceful).
-  const resendKey = process.env.RESEND_API_KEY;
-  if (resendKey) {
-    try {
-      const subjectLine = subjectName || subjectCertNumber;
-      const html = `
-<div style="font-family:sans-serif;max-width:560px;margin:0 auto;color:#111">
-  <h2 style="color:#1a3c5e">${escapeHtml(siteConfig.shortName)} Verification Request Received</h2>
-  <p>Hi ${escapeHtml(requesterName)},</p>
-  <p>We have received your request to verify a certification with the
-     ${escapeHtml(siteConfig.name)}. Our team will review it and respond to this
-     email address with the outcome.</p>
-  <table style="border-collapse:collapse;width:100%;margin:16px 0">
-    <tr><td style="padding:6px 0;color:#6b7280">Verifying</td>
-        <td style="padding:6px 0;text-align:right">${escapeHtml(subjectLine)}</td></tr>
-    ${subjectCertNumber ? `<tr><td style="padding:6px 0;color:#6b7280">Certification #</td><td style="padding:6px 0;text-align:right">${escapeHtml(subjectCertNumber)}</td></tr>` : ""}
-    ${organization ? `<tr><td style="padding:6px 0;color:#6b7280">Organization</td><td style="padding:6px 0;text-align:right">${escapeHtml(organization)}</td></tr>` : ""}
-  </table>
-  <p style="color:#6b7280;font-size:14px">If you have questions, contact us at
-     <a href="${escapeHtml(siteConfig.contact.emailHref)}">${escapeHtml(siteConfig.contact.email)}</a>.</p>
-  <p style="color:#6b7280;font-size:12px;margin-top:24px">${escapeHtml(siteConfig.shortName)} &mdash; ${escapeHtml(siteConfig.name)}</p>
-</div>`.trim();
-
-      await fetch("https://api.resend.com/emails", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${resendKey}`, "Content-Type": "application/json" },
-        body: JSON.stringify({
-          from: process.env.RESEND_FROM_EMAIL ?? "ABCAC <noreply@abcac.org>",
-          to: requesterEmail,
-          subject: `${siteConfig.shortName} verification request received`,
-          html,
-        }),
-      });
-    } catch {
-      // Email is best-effort — the request is already persisted.
-    }
-  }
+  // Best-effort confirmation email to the requester — shared template, sent
+  // through the delivery wrapper (clean no-op without RESEND_API_KEY). The
+  // request is already persisted, so a failed send never fails the submission.
+  await sendEmail({
+    to: requesterEmail,
+    ...verificationReceivedEmail({
+      requesterName,
+      subject: subjectName || subjectCertNumber || "",
+      certNumber: subjectCertNumber,
+      organization,
+    }),
+  });
 
   return NextResponse.json({ ok: true });
-}
-
-function escapeHtml(s: string) {
-  return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c] as string));
 }

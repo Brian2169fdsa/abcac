@@ -4,10 +4,21 @@ import { ApplyCertSyncButton } from "@/components/admin/apply-cert-sync-button";
 import Link from "next/link";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { parseStoredCertSyncPlan } from "@/lib/automation/workflows/cert-sync-apply";
+import { fetchAllPages, formatBusinessDate } from "@/lib/admin-reports";
+import { param } from "../finance/helpers";
+import { APPLICATION_STATUS_FILTERS, applicationTypeOptions, filterApplications, nextStepFor, titleCase } from "./helpers";
 
 export const dynamic = "force-dynamic";
-function fmt(d: string | null) { return d ? new Date(d).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" }) : "—"; }
-function title(s: string | null) { return (s ?? "").replace(/_/g, " ").replace(/\b\w/g, (l) => l.toUpperCase()); }
+/** Dates are shown in Arizona time. */
+const fmt = formatBusinessDate;
+const title = titleCase;
+
+/** How many applications the list shows at once (filter or search to narrow it). */
+const LIST_LIMIT = 200;
+const CHUNK = 200;
+const field = "h-10 rounded-lg border border-line bg-bg px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";
+const button =
+  "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-brand bg-transparent px-4 py-2 text-sm font-semibold text-brand transition-colors hover:bg-brand hover:text-white";
 
 function syncDetails(notes: string | null) {
   if (!notes) return null;
@@ -26,33 +37,54 @@ function digitalDetails(notes: string | null) {
   } catch { return null; }
 }
 
-export default async function AdminApplications() {
+export default async function AdminApplications({
+  searchParams,
+}: {
+  searchParams?: Record<string, string | string[] | undefined>;
+}) {
   await requireStaff();
   const sb = createSupabaseServerClient();
-  const { data } = await sb.from("applications").select("*, profiles(first_name,last_name,email)").neq("status", "draft").order("submitted_at", { ascending: false });
-  const rows = data ?? [];
+  const filters = { q: param(searchParams?.q), type: param(searchParams?.type), status: param(searchParams?.status) };
+  const filtered = Boolean(filters.q || filters.type || filters.status);
+
+  // Every submitted application, read in pages (one request returns at most
+  // 1,000 rows), then filtered here so the Type menu lists every type on file.
+  const loaded = await fetchAllPages<any>((from, to) =>
+    sb
+      .from("applications")
+      .select("*, profiles(first_name,last_name,email)")
+      .neq("status", "draft")
+      .order("submitted_at", { ascending: false })
+      .order("id", { ascending: true })
+      .range(from, to),
+  );
+  const allRows = loaded.rows;
+  const typeOptions = applicationTypeOptions(allRows);
+  const matching = filterApplications(allRows, filters);
+  const rows = matching.slice(0, LIST_LIMIT);
+  const rowIds = rows.map((a: any) => a.id as string);
 
   // Fee-paid indicator: paid payment_submissions linked to these applications.
   const paidApplicationIds = new Set<string>();
-  if (rows.length) {
+  for (let i = 0; i < rowIds.length; i += CHUNK) {
     const { data: paidFees } = await sb
       .from("payment_submissions")
       .select("linked_record_id")
       .eq("linked_record_type", "applications")
       .eq("status", "paid")
-      .in("linked_record_id", rows.map((a: any) => a.id));
+      .in("linked_record_id", rowIds.slice(i, i + CHUNK));
     for (const fee of paidFees ?? []) if (fee.linked_record_id) paidApplicationIds.add(fee.linked_record_id);
   }
 
   // Certificate-issuance indicator: an approved initial/renewal application
   // with no certifications row pointing back at it yet still needs one.
   const issuedApplicationIds = new Set<string>();
-  if (rows.length) {
+  for (let i = 0; i < rowIds.length; i += CHUNK) {
     const { data: issued } = await sb
       .from("certifications")
       .select("source_application_id")
       .not("source_application_id", "is", null)
-      .in("source_application_id", rows.map((a: any) => a.id));
+      .in("source_application_id", rowIds.slice(i, i + CHUNK));
     for (const row of issued ?? []) if (row.source_application_id) issuedApplicationIds.add(row.source_application_id);
   }
 
@@ -68,7 +100,34 @@ export default async function AdminApplications() {
   return (
     <>
       <h1 className="text-2xl font-bold">Applications</h1>
-      <p className="mb-6 text-muted">Update certification and recertification application status. Members are emailed on changes.</p>
+      <p className="mb-5 text-muted">Review certification and recertification applications. Open an application to see its packet, record a fee paid by check or money order, and send the member a note with your decision. Members are notified when the status changes.</p>
+      <form method="get" className="mb-3 flex flex-wrap items-end gap-3">
+        <label className="block">
+          <span className="mb-1 block text-xs font-semibold text-muted">Search by member name or email</span>
+          <input name="q" defaultValue={filters.q} className={`${field} w-64`} placeholder="e.g. Garcia" />
+        </label>
+        <label className="block">
+          <span className="mb-1 block text-xs font-semibold text-muted">Type</span>
+          <select name="type" defaultValue={filters.type} className={field}>
+            <option value="">Any type</option>
+            {typeOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+          </select>
+        </label>
+        <label className="block">
+          <span className="mb-1 block text-xs font-semibold text-muted">Status</span>
+          <select name="status" defaultValue={filters.status} className={field}>
+            {APPLICATION_STATUS_FILTERS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+          </select>
+        </label>
+        <button type="submit" className={button}>Apply</button>
+        {filtered && <Link href="/admin/applications" className="pb-2 text-sm font-semibold text-brand hover:underline">Clear</Link>}
+      </form>
+      {loaded.error && <p className="mb-3 rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700">Some applications could not be loaded, so this list may be incomplete: {loaded.error}</p>}
+      <p className="mb-3 text-sm text-muted">
+        {matching.length > rows.length
+          ? `Showing the ${rows.length} most recent of ${matching.length} applications. Filter or search to narrow the list.`
+          : `${matching.length} application${matching.length === 1 ? "" : "s"}${filtered ? " match" : ""}.`}
+      </p>
       <div className="overflow-x-auto rounded-xl border border-line bg-surface">
         <table className="w-full text-sm">
           <thead>
@@ -79,10 +138,11 @@ export default async function AdminApplications() {
           </thead>
           <tbody>
             {rows.length === 0 ? (
-              <tr><td colSpan={7} className="px-5 py-8 text-center text-muted">No applications.</td></tr>
+              <tr><td colSpan={7} className="px-5 py-8 text-center text-muted">{filtered ? "No applications match these filters." : "No applications."}</td></tr>
             ) : rows.map((a: any) => {
               const sync = a.app_type === "cert_sync" ? syncDetails(a.member_notes) : null;
               const digital = digitalDetails(a.member_notes);
+              const nextStep = nextStepFor(a, issuedApplicationIds.has(a.id));
               return <tr key={a.id} className="border-b border-line last:border-0">
                 <td className="px-5 py-3"><Link href={`/admin/applications/${a.id}`} className="font-semibold text-brand hover:underline">{[a.profiles?.first_name, a.profiles?.last_name].filter(Boolean).join(" ") || a.profiles?.email || "—"}</Link></td>
                 <td className="px-5 py-3 text-muted">{title(a.app_type)}</td>
@@ -108,9 +168,9 @@ export default async function AdminApplications() {
                     </div>
                   )}
                   {sync?.plan && a.status === "under_review" && <div className="mt-2"><ApplyCertSyncButton applicationId={a.id} /></div>}
-                  {["initial", "initial_certification", "renewal"].includes(a.app_type) && a.status === "approved" && a.cert_type && !issuedApplicationIds.has(a.id) && (
-                    <Link href={`/admin/members/${a.member_id}#certifications`} className="mt-2 inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-1 text-xs font-semibold text-amber-800 hover:bg-amber-200">
-                      Needs certificate →
+                  {nextStep && (
+                    <Link href={nextStep.href} className="mt-2 inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-1 text-xs font-semibold text-amber-800 hover:bg-amber-200">
+                      {nextStep.linkLabel} →
                     </Link>
                   )}
                 </td>

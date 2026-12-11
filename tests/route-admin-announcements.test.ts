@@ -92,7 +92,7 @@ describe("POST /api/admin/announcements", () => {
     const page = (start: number, n: number) => Array.from({ length: n }, (_, i) => prefRow(start + i));
     setup({ pages: [page(0, 1000), page(1000, 1000), page(2000, 5)] });
     const res = await POST(makeReq(valid));
-    await expect(res.json()).resolves.toEqual({ ok: true, recipients: 2005, emailed: 0, emailFailed: 0 });
+    await expect(res.json()).resolves.toEqual({ ok: true, recipients: 2005, emailed: 0, emailFailed: 0, emailConfigured: false });
     expect(adminRef.current!.callsFor("notification_preferences", "select")).toHaveLength(3);
     // Inbox rows are written in bounded chunks, one row per recipient overall.
     const inserts = adminRef.current!.callsFor("messages", "insert");
@@ -120,7 +120,7 @@ describe("POST /api/admin/announcements", () => {
   it("does not email without a Resend key", async () => {
     setup();
     const res = await POST(makeReq(valid));
-    await expect(res.json()).resolves.toEqual({ ok: true, recipients: 2, emailed: 0, emailFailed: 0 });
+    await expect(res.json()).resolves.toEqual({ ok: true, recipients: 2, emailed: 0, emailFailed: 0, emailConfigured: false });
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -132,7 +132,12 @@ describe("POST /api/admin/announcements", () => {
     const sent = JSON.parse(fetchMock.mock.calls[0][1].body);
     expect(sent.to).toBe("m1@example.org");
     expect(sent.subject).toBe("Board & Staff <update>");
-    expect(sent.html).toContain("<strong>Board &amp; Staff &lt;update&gt;</strong>");
+    expect(sent.html).toContain("Board &amp; Staff &lt;update&gt;</h2>");
+    // Shared layer: text alternative, reply-to, and a link to change preferences.
+    expect(sent.text).toContain("Line one\nLine <two>");
+    expect(sent.reply_to).toBeTruthy();
+    expect(sent.html).toMatch(/href="[^"]*\/account"/);
+    expect(sent.html).toContain("/account/settings");
     expect(sent.html).toContain("Line one<br/>Line &lt;two&gt;");
     expect(sent.html).not.toContain("<update>");
     // The inbox copy is stored as typed too.
@@ -158,7 +163,7 @@ describe("POST /api/admin/announcements", () => {
       return { ok: call % 5 !== 0 }; // calls 0, 5, 10, 15, 20 are rejected by the provider
     });
     const res = await POST(makeReq(valid));
-    await expect(res.json()).resolves.toEqual({ ok: true, recipients: 25, emailed: 17, emailFailed: 6 });
+    await expect(res.json()).resolves.toEqual({ ok: true, recipients: 25, emailed: 17, emailFailed: 6, emailConfigured: true });
     expect(fetchMock).toHaveBeenCalledTimes(23);
     expect(peak).toBeLessThanOrEqual(10);
     expect(peak).toBeGreaterThan(1);

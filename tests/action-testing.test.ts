@@ -156,6 +156,16 @@ describe("updateTestingRequest", () => {
     expect(adminRef.current!.callsFor("member_tasks", "update")).toHaveLength(0);
   });
 
+  it("refuses to put an unpaid request on hold, because a request on hold cannot take a payment", async () => {
+    setup({ request: { ...REQUEST, status: "awaiting_payment", payment_status: "unpaid" } });
+    const res = await updateTestingRequest("t1", "on_hold", "", "Please upload your photo ID.");
+    expect(res.ok).toBe(false);
+    expect((res as { error: string }).error).toMatch(/has not been paid yet/);
+    expect(adminRef.current!.callsFor("testing_requests", "update")).toHaveLength(0);
+    expect(adminRef.current!.callsFor("notifications", "insert")).toHaveLength(0);
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
   it("cancelling closes the staff to-do as cancelled", async () => {
     setup({});
     expect(await updateTestingRequest("t1", "cancelled", "", "")).toEqual({ ok: true });

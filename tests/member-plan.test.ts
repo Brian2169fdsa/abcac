@@ -198,3 +198,140 @@ describe("isPlanComplete", () => {
     expect(isPlanComplete([])).toBe(false);
   });
 });
+
+describe("application step follows the real applications.status values", () => {
+  it("treats under_review and pending_payment as in progress", () => {
+    for (const accountStatus of ["under_review", "pending_payment", "submitted"] as const) {
+      const step = buildMemberPlan(base({ accountStatus })).find((s) => s.id === "submit-application")!;
+      expect(step.status).toBe("in_progress");
+      expect(step.title).toBe("Application under review");
+      expect(step.href).toBe("/account/applications");
+    }
+  });
+
+  it("does not call an unsent draft 'under review'", () => {
+    const step = buildMemberPlan(base({ accountStatus: "draft" })).find((s) => s.id === "submit-application")!;
+    expect(step.status).toBe("in_progress");
+    expect(step.title).toBe("Finish and submit your application");
+    expect(step.href).toBe("/account/applications");
+  });
+
+  it("tells a member whose application was rejected to start a new one", () => {
+    const step = buildMemberPlan(base({ accountStatus: "rejected" })).find((s) => s.id === "submit-application")!;
+    expect(step.status).toBe("todo");
+    expect(step.title).toBe("Submit a new certification application");
+    expect(step.detail).toMatch(/not approved/);
+    expect(step.href).toBe("/account/certification");
+  });
+
+  it("links a brand-new member straight to the Certification hub", () => {
+    const step = buildMemberPlan(base()).find((s) => s.id === "submit-application")!;
+    expect(step.href).toBe("/account/certification");
+  });
+});
+
+describe("staff-decision steps (same items as the dashboard Action Items)", () => {
+  const attentionItems = [
+    { id: "rejected-ceus", title: "1 CEU entry was not approved", detail: "Open the CEU Tracker to see ABCAC's note on it.", href: "/account/ceus", cta: "Review →" },
+    { id: "documents-need-attention", title: "2 documents need your attention", detail: "ABCAC did not accept some documents as uploaded.", href: "/account/documents", cta: "Review →" },
+    { id: "application-not-approved", title: "Your CAC application was not approved", detail: "Open Application Status for the reviewer note.", href: "/account/applications", cta: "View →" },
+  ];
+
+  it("adds one high-priority todo step per item, with the item's own wording and link", () => {
+    const steps = buildMemberPlan(base({ attentionItems }));
+    for (const item of attentionItems) {
+      const step = steps.find((s) => s.id === item.id)!;
+      expect(step).toMatchObject({ title: item.title, detail: item.detail, href: item.href, status: "todo", priority: "high" });
+    }
+  });
+
+  it("places them after the documents step and before CEUs / renewal", () => {
+    const steps = buildMemberPlan(
+      base({
+        accountStatus: "active",
+        certifications: [{ cert_type: "CAC", status: "active", expiration_date: "2027-01-01" }],
+        attentionItems,
+      }),
+    );
+    expect(steps.map((s) => s.id)).toEqual([
+      "complete-profile",
+      "submit-application",
+      "upload-documents",
+      "rejected-ceus",
+      "documents-need-attention",
+      "application-not-approved",
+      "earn-ceus",
+      "renew-certification",
+    ]);
+  });
+
+  it("ignores duplicates and malformed items, and adds nothing when there are none", () => {
+    const steps = buildMemberPlan(
+      base({ attentionItems: [attentionItems[0], attentionItems[0], { id: "", title: "x", detail: "", href: "/" }] }),
+    );
+    expect(steps.filter((s) => s.id === "rejected-ceus")).toHaveLength(1);
+    expect(steps).toHaveLength(4);
+    expect(buildMemberPlan(base({ attentionItems: [] }))).toHaveLength(3);
+  });
+
+  it("keeps the plan from reading as complete while something is sent back", () => {
+    const done = base({ profileCompleteness: 100, accountStatus: "approved" });
+    expect(isPlanComplete(buildMemberPlan(done))).toBe(true);
+    expect(isPlanComplete(buildMemberPlan({ ...done, attentionItems: [attentionItems[1]] }))).toBe(false);
+  });
+});
+
+describe("money-owed steps", () => {
+  it("adds an unpaid-invoice step with the count and amount due", () => {
+    const step = buildMemberPlan(base({ unpaidInvoices: { count: 2, totalCents: 17500 } })).find((s) => s.id === "pay-invoices")!;
+    expect(step.title).toBe("Pay 2 unpaid invoices");
+    expect(step.detail).toContain("$175.00 due");
+    expect(step.href).toBe("/account/invoices");
+    expect(step.status).toBe("todo");
+    expect(step.priority).toBe("high");
+  });
+
+  it("uses the singular and omits an unknown amount", () => {
+    const step = buildMemberPlan(base({ unpaidInvoices: { count: 1, totalCents: 0 } })).find((s) => s.id === "pay-invoices")!;
+    expect(step.title).toBe("Pay 1 unpaid invoice");
+    expect(step.detail).not.toContain("$");
+  });
+
+  it("adds an exam-awaiting-payment step linking to Exam Registration", () => {
+    const one = buildMemberPlan(base({ examsAwaitingPayment: 1 })).find((s) => s.id === "pay-exam-registration")!;
+    expect(one.title).toBe("Complete payment for your exam registration");
+    expect(one.href).toBe("/account/testing");
+    expect(one.status).toBe("in_progress");
+    const two = buildMemberPlan(base({ examsAwaitingPayment: 2 })).find((s) => s.id === "pay-exam-registration")!;
+    expect(two.title).toBe("Complete payment for 2 exam registrations");
+  });
+
+  it("adds neither step when nothing is owed", () => {
+    const ids = buildMemberPlan(base({ unpaidInvoices: { count: 0, totalCents: 0 }, examsAwaitingPayment: 0 })).map((s) => s.id);
+    expect(ids).not.toContain("pay-invoices");
+    expect(ids).not.toContain("pay-exam-registration");
+  });
+
+  it("while online payment is off, says the item is saved, how to pay, and that staff mark it paid", () => {
+    const steps = buildMemberPlan(
+      base({ unpaidInvoices: { count: 1, totalCents: 5000 }, examsAwaitingPayment: 1, onlinePaymentsOpen: false }),
+    );
+    const invoice = steps.find((s) => s.id === "pay-invoices")!;
+    expect(invoice.detail).toMatch(/check or money order/);
+    expect(invoice.detail).toMatch(/staff will mark it paid/);
+    // No pay button on the invoice list while payments are off.
+    expect(invoice.href).toBe("/account/payments");
+    const exam = steps.find((s) => s.id === "pay-exam-registration")!;
+    expect(exam.detail).toMatch(/saved/);
+    expect(exam.detail).toMatch(/check or money order/);
+    expect(exam.detail).toMatch(/mark it paid/);
+    expect(exam.href).toBe("/account/testing");
+  });
+
+  it("does not mention offline payment while online payment is on", () => {
+    const steps = buildMemberPlan(base({ unpaidInvoices: { count: 1, totalCents: 5000 }, examsAwaitingPayment: 1 }));
+    for (const id of ["pay-invoices", "pay-exam-registration"]) {
+      expect(steps.find((s) => s.id === id)!.detail).not.toMatch(/money order/);
+    }
+  });
+});

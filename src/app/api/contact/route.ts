@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { createSupabaseAdminClient } from "@/lib/supabase/server";
 import { siteConfig } from "@/lib/site-config";
+import { sendEmail } from "@/lib/email";
+import { staffContactFormEmail } from "@/lib/email-templates";
 import { checkRateLimit, getClientIp } from "@/lib/public-rate-limit";
 
 export const runtime = "nodejs";
@@ -58,38 +60,17 @@ export async function POST(req: Request) {
     // Persistence failed — fall through; we may still notify via email below.
   }
 
-  // Best-effort notification: email ABCAC via Resend.
-  let emailed = false;
-  const resendKey = process.env.RESEND_API_KEY;
-  if (resendKey) {
-    try {
-      const res = await fetch("https://api.resend.com/emails", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${resendKey}`, "Content-Type": "application/json" },
-        body: JSON.stringify({
-          from: "ABCAC Website <noreply@abcac.org>",
-          to: siteConfig.contact.email,
-          reply_to: email,
-          subject: `Website contact from ${name}`,
-          html: `<p><strong>Name:</strong> ${escapeHtml(name)}</p>
-                 <p><strong>Email:</strong> ${escapeHtml(email)}</p>
-                 <p><strong>Phone:</strong> ${escapeHtml(phone ?? "—")}</p>
-                 <p><strong>Message:</strong></p><p>${escapeHtml(message)}</p>`,
-        }),
-      });
-      emailed = res.ok;
-    } catch {
-      // Ignore — persistence above is the durable record.
-    }
-  }
+  // Best-effort notification to the board's inbox — shared template, sender
+  // from RESEND_FROM_EMAIL (src/lib/email.ts), reply-to the visitor.
+  const emailed = await sendEmail({
+    to: siteConfig.contact.email,
+    replyTo: email,
+    ...staffContactFormEmail({ name, email, phone, message }),
+  });
 
   // Success if we either persisted the record or delivered the email.
   if (persisted || emailed) return NextResponse.json({ ok: true });
 
   // Neither path worked — surface an error so the form shows the retry message.
   return NextResponse.json({ error: "delivery_unavailable" }, { status: 502 });
-}
-
-function escapeHtml(s: string) {
-  return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c] as string));
 }

@@ -12,7 +12,8 @@
 // workflow is enabled (Phase 1+). Unknown handlers fail closed.
 
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { siteConfig } from "@/lib/site-config";
+import { deliverEmail, sendEmail } from "@/lib/email";
+import { contactReplyEmail, verificationOutcomeEmail } from "@/lib/email-templates";
 import { DAY_MS } from "./time";
 import { isPrintProduct, printTaskMarker, PRINT_PRODUCT_SLUG } from "./workflows/print-request";
 import { applyCertSyncPlan } from "./workflows/cert-sync-apply";
@@ -197,15 +198,17 @@ export const REGISTRY: Record<string, Executor> = {
     if (existing) {
       return { ok: true, before: existing, after: { id: (existing as { id?: string }).id, deduped: true } };
     }
-    const invoiceNumber =
-      "INV-AUTO-" + Date.now().toString(36).toUpperCase() + "-" + Math.random().toString(36).slice(2, 6).toUpperCase();
+    // invoice_number is assigned by the database (tr_set_invoice_number,
+    // migration 055) exactly as for a staff-issued invoice — one sequence, no
+    // separate "auto" numbering.
     const { data, error } = await admin
       .from("invoices")
-      .insert({ member_id: memberId, invoice_number: invoiceNumber, description, amount_cents: cents, status: "unpaid" })
-      .select("id")
+      .insert({ member_id: memberId, description, amount_cents: cents, status: "unpaid" })
+      .select("id,invoice_number")
       .maybeSingle();
     if (error) return { ok: false, error: error.message };
-    return { ok: true, after: { id: (data as { id?: string } | null)?.id, invoiceNumber, amountCents: cents } };
+    const row = (data ?? {}) as { id?: string; invoice_number?: string | null };
+    return { ok: true, after: { id: row.id, invoiceNumber: row.invoice_number ?? null, amountCents: cents } };
   },
 
   // Reconcile a completed payment to its invoice (payment_reconciliation).
@@ -308,10 +311,10 @@ export const REGISTRY: Record<string, Executor> = {
   // PROMPT-INJECTION HARDENING: the recipient is ALWAYS the email on the
   // contact_messages row, re-read here by id (which H3 cross-checks against the
   // run's entity) — never anything in the staged args, so model output can
-  // never redirect a reply. IDEMPOTENCY: contact_messages has no status/reply
-  // column to flip, so the one-run-per-entity dedup in sweepInboxFaq
-  // (hasExistingRun) is the idempotency boundary — this executor performs NO
-  // database writes. Unlike best-effort notification emails, the reply IS this
+  // never redirect a reply. IDEMPOTENCY: the one-run-per-entity dedup in
+  // sweepInboxFaq (existingRunEntityIds) is the idempotency boundary — this
+  // executor performs NO database writes (it does not mark the message
+  // handled; staff still see it in /admin/inbox). Unlike best-effort notification emails, the reply IS this
   // workflow's whole effect: without RESEND_API_KEY it fails loudly
   // (email_not_configured) so the run is marked failed rather than silently
   // pretending the visitor was answered.
@@ -322,41 +325,22 @@ export const REGISTRY: Record<string, Executor> = {
     if (!id || !subject || !body) return { ok: false, error: "bad_args" };
     const { data } = await admin
       .from("contact_messages")
-      .select("id,name,email")
+      .select("id,name,email,handled_at")
       .eq("id", id)
       .maybeSingle();
     if (!data) return { ok: false, error: "not_found" };
-    const row = data as { id: string; name: string | null; email: string | null };
+    const row = data as { id: string; name: string | null; email: string | null; handled_at?: string | null };
+    // M1 — staff marked this message handled in /admin/inbox (migration 061)
+    // after it was staged: a person dealt with it, so never also auto-reply.
+    if (row.handled_at) return { ok: false, error: "state_moved", before: { id: row.id, handled_at: row.handled_at } };
     const to = (row.email ?? "").trim();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) return { ok: false, error: "invalid_recipient" };
-    const resendKey = process.env.RESEND_API_KEY;
-    if (!resendKey) return { ok: false, error: "email_not_configured" };
-    const html = `
-<div style="font-family:sans-serif;max-width:560px;margin:0 auto;color:#111">
-  <h2 style="color:#1a3c5e">${esc(siteConfig.shortName)}</h2>
-  <p>Hi ${esc(row.name || "there")},</p>
-  <p style="white-space:pre-wrap">${esc(body)}</p>
-  <p style="color:#6b7280;font-size:14px">If this doesn't answer your question, just reply to this
-     email or contact us at <a href="${esc(siteConfig.contact.emailHref)}">${esc(siteConfig.contact.email)}</a>
-     or ${esc(siteConfig.contact.phone)}.</p>
-  <p style="color:#6b7280;font-size:12px;margin-top:24px">${esc(siteConfig.shortName)} &mdash; ${esc(siteConfig.name)}<br/>
-     ${esc(siteConfig.contact.addressLine)}, ${esc(siteConfig.contact.cityStateZip)}</p>
-</div>`.trim();
-    try {
-      const res = await fetch("https://api.resend.com/emails", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${resendKey}`, "Content-Type": "application/json" },
-        body: JSON.stringify({
-          from: process.env.RESEND_FROM_EMAIL ?? "ABCAC <noreply@abcac.org>",
-          to,
-          reply_to: siteConfig.contact.email,
-          subject,
-          html,
-        }),
-      });
-      if (!res.ok) return { ok: false, error: `resend_error_${res.status}` };
-    } catch {
-      return { ok: false, error: "resend_unreachable" };
+    // Rendered by the shared template (escaped body + text alternative) and
+    // delivered through the one Resend wrapper; replies go to the board.
+    const sent = await deliverEmail({ to, ...contactReplyEmail({ name: row.name, subject, body }) });
+    if (!sent.ok) {
+      if (sent.skipped) return { ok: false, error: sent.reason === "not_configured" ? "email_not_configured" : "invalid_recipient" };
+      return { ok: false, error: sent.reason === "provider_error" ? `resend_error_${sent.status ?? "unknown"}` : "resend_unreachable" };
     }
     return { ok: true, before: { id: row.id }, after: { id: row.id, to, subject } };
   },
@@ -567,41 +551,17 @@ interface VerificationRow {
   subject_cert_number?: string | null;
 }
 
-function esc(s: string): string {
-  return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c] as string));
-}
-
 /** Best-effort Resend email of a verification outcome. No-op without a key. */
 async function notifyVerificationOutcome(row: VerificationRow, result: "verified" | "not_verified"): Promise<void> {
   const to = row.requester_email || row.recipient_email || null;
-  const resendKey = process.env.RESEND_API_KEY;
-  if (!to || !resendKey) return;
-  const name = row.requester_name || row.recipient_name || "there";
-  const subjectLine = row.subject_name || row.subject_cert_number || "the requested certification";
-  const verified = result === "verified";
-  const outcome = verified
-    ? `We can confirm that <strong>${esc(subjectLine)}</strong> holds a valid ${esc(siteConfig.shortName)} certification in good standing.`
-    : `We are unable to verify a valid ${esc(siteConfig.shortName)} certification for <strong>${esc(subjectLine)}</strong> based on the information provided.`;
-  const html = `
-<div style="font-family:sans-serif;max-width:560px;margin:0 auto;color:#111">
-  <h2 style="color:#1a3c5e">${esc(siteConfig.shortName)} Certification Verification</h2>
-  <p>Hi ${esc(name)},</p>
-  <p>${outcome}</p>
-  ${row.subject_cert_number ? `<p style="color:#6b7280">Certification number: ${esc(row.subject_cert_number)}</p>` : ""}
-  <p style="color:#6b7280;font-size:14px">If you have questions, contact us at
-     <a href="${esc(siteConfig.contact.emailHref)}">${esc(siteConfig.contact.email)}</a>.</p>
-  <p style="color:#6b7280;font-size:12px;margin-top:24px">${esc(siteConfig.shortName)} &mdash; ${esc(siteConfig.name)}</p>
-</div>`.trim();
-  await fetch("https://api.resend.com/emails", {
-    method: "POST",
-    headers: { Authorization: `Bearer ${resendKey}`, "Content-Type": "application/json" },
-    body: JSON.stringify({
-      from: process.env.RESEND_FROM_EMAIL ?? "ABCAC <noreply@abcac.org>",
-      to,
-      subject: verified
-        ? `${siteConfig.shortName} certification verified`
-        : `${siteConfig.shortName} certification verification result`,
-      html,
+  if (!to) return;
+  await sendEmail({
+    to,
+    ...verificationOutcomeEmail({
+      name: row.requester_name || row.recipient_name,
+      verified: result === "verified",
+      subject: row.subject_name,
+      certNumber: row.subject_cert_number,
     }),
   });
 }

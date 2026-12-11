@@ -1,6 +1,6 @@
 -- ============================================================================
--- ABCAC — APPLY MIGRATIONS 046 THROUGH 060 TO THE LIVE DATABASE
--- (replaces docs/ship/apply-046-048.sql, which covered only 046–048)
+-- ABCAC — APPLY MIGRATIONS 046 THROUGH 063 TO THE LIVE DATABASE
+-- (replaces the earlier apply-046-048 / -060 / -061 scripts, which are removed)
 --
 -- WHAT THIS DOES, IN PLAIN ENGLISH
 --   Brings the live database up to date with the portal code. It adds safety
@@ -33,26 +33,46 @@
 --   057  Two new columns (payments.refunded_cents, invoices.refunded_cents) so
 --        Stripe refunds and disputes can be recorded. Apply before registering
 --        the refund / dispute webhook events in Stripe.
---   058  Closes two permission holes: members can now only read and update
+--   058  Closes three permission holes: members can now only read and update
 --        their own profile (not delete and re-create it with a staff role),
---        and can only read their own applications (all saves already go
---        through the portal's server). NOTE: the old static pages under
+--        can only read their own applications (all saves already go through
+--        the portal's server), and can only read their own credentials (the
+--        original database's rule that let a member add a credential row
+--        themselves is removed). NOTE: the old static pages under
 --        /portal/index.html can no longer submit applications after this.
 --   059  Adds a staff note to verification requests (the reason shown to the
 --        member when a request is "not verified"); members cannot write it.
+--        Also removes an old rule that would have refused a "not verified"
+--        decision outright.
 --   060  A deactivated account can no longer put itself back in the approval
 --        queue; only staff can reactivate it.
+--   061  Contact-form inbox: staff can mark a message handled or reopen it
+--        (two new columns on contact_messages). Members can no longer change
+--        where their verification letter points.
+--   062  The public directory and "verify a credential" pages list only
+--        people whose account is approved. A deactivated, rejected or
+--        still-pending account no longer shows as an active counselor.
+--   063  Removes seven old rules left over from the original database that
+--        would refuse things the portal does today (board / workshop / testing
+--        applications, document labels, "approved" documents, "revoked"
+--        credentials, completed name changes, and so on). Members can still
+--        read their requests and file new ones, but can no longer delete or
+--        rewrite a verification, name-change or reciprocity request, and a
+--        new reciprocity request always starts as pending. Members
+--        can no longer delete an uploaded file directly from storage (deleting
+--        a not-yet-reviewed document on the Documents page still works).
 --
 -- HOW TO RUN
 --   Supabase → SQL Editor → New query → paste this ENTIRE file → Run. Once.
 --   It should finish in a few seconds (well under a minute).
 --   The result table shown at the end is the VERIFY summary: every row should
---   say OK (rows marked "info" are just counts for your records).
+--   say OK (rows marked "info" are just counts for your records; if the last
+--   row, 33, is not 0, copy that row and send it on — nothing is broken).
 --
 -- SAFE TO RUN MORE THAN ONCE
 --   Every statement checks before it changes anything ("if not exists",
 --   "drop if exists then create", "create or replace"). It does not matter
---   which of 046–056 were already applied; running it again changes nothing.
+--   which of 046–063 were already applied; running it again changes nothing.
 --
 -- IF ANYTHING ERRORS
 --   STOP. Everything between BEGIN and COMMIT is one all-or-nothing unit, so an
@@ -63,7 +83,7 @@
 --   busy. Nothing was changed. Wait a minute and run the whole file again.
 --
 -- TECHNICAL NOTES (for whoever maintains this)
---   * Body = supabase/migrations/046 … 056 concatenated verbatim, in order.
+--   * Body = supabase/migrations/046 … 063 concatenated verbatim, in order.
 --     Added by this bundle only: BEGIN/COMMIT, SET LOCAL lock_timeout, the
 --     read-only PREFLIGHT block, banners, and the read-only VERIFY block.
 --   * One transaction is correct here: every statement is transaction-safe
@@ -75,11 +95,21 @@
 --   * Order matters: 053 redefines guard_ceu_write / guard_document_write that
 --     046 creates (053 must come after 046); 051 needs testing_requests (038);
 --     052 needs application_signer_requests (037); 048/052 need
---     create_notification() (034). PREFLIGHT checks all pre-046 prerequisites
---     and stops with a readable list if any is missing.
+--     create_notification() (034); 061 redefines guard_verification_write that
+--     059 redefines (061 must come after 059). PREFLIGHT checks all pre-046
+--     prerequisites and stops with a readable list if any is missing.
+--   * Proven on a local PostgreSQL 16 before being handed over: first run,
+--     second run (idempotent), and on a database shaped like the original
+--     pre-repo schema. See docs/ship/07-migration-dry-run.md.
+--   * 063 drops one policy on storage.objects. If the SQL Editor role may not
+--     alter storage policies on this project, that one statement turns into a
+--     NOTICE instead of an error and summary row 26 reads PROBLEM; everything
+--     else is still applied. Remove the policy under Storage → Policies then.
 --   * Locks: brief exclusive locks on certifications, verification_requests,
---     applications, member_tasks, ceu_records, documents, invoices, profiles and
---     the request tables while columns/triggers are added. No table is
+--     applications, member_tasks, ceu_records, documents, invoices, payments,
+--     profiles, contact_messages, supervision_records, storage.objects and the
+--     request tables while columns /
+--     triggers / policies are added. No table is
 --     rewritten and no rows are scanned or backfilled, so they are held for
 --     milliseconds. lock_timeout makes the script give up (changing nothing)
 --     instead of queueing behind a long-running query and stalling the portal.
@@ -90,7 +120,7 @@ BEGIN;
 SET LOCAL lock_timeout = '15s';
 
 -- ############################################################################
--- PREFLIGHT (read-only) — everything 046–056 relies on from migrations 001–045
+-- PREFLIGHT (read-only) — everything 046–063 relies on from migrations 001–045
 -- must already exist. If anything is missing this raises one clear error and
 -- the whole script is rolled back with nothing changed.
 -- ############################################################################
@@ -144,7 +174,28 @@ BEGIN
       ('public.invoices',                     'invoice_number',       '055'),
       ('public.member_tasks',                 'member_id',            '056 (table from 027)'),
       ('storage.buckets',                     'file_size_limit',      '054'),
-      ('storage.buckets',                     'allowed_mime_types',   '054')
+      ('storage.buckets',                     'allowed_mime_types',   '054'),
+      ('public.payments',                     'status',               '057 (table from 004)'),
+      ('public.invoices',                     'status',               '057'),
+      ('public.verification_requests',        'source',               '059/061 (added in 015)'),
+      ('public.verification_requests',        'verification_result',  '059/061 (added in 015)'),
+      ('public.verification_requests',        'verified_at',          '059/061 (added in 015)'),
+      ('public.verification_requests',        'completed_at',         '059/061'),
+      ('public.profiles',                     'portal_role',          '060'),
+      ('public.profiles',                     'account_reviewed_at',  '060 (added in 007)'),
+      ('public.profiles',                     'stripe_customer_id',   '060 (added in 011)'),
+      ('public.profiles',                     'cert_status',          '060'),
+      ('public.profiles',                     'middle_name',          '060'),
+      ('public.contact_messages',             'id',                   '061 (table from 004)'),
+      ('public.profiles',                     'directory_opt_out',    '062 (added in 035)'),
+      ('public.certifications',               'cert_number',          '062'),
+      ('public.certifications',               'issued_date',          '062'),
+      ('public.supervision_records',          'status',               '063'),
+      ('public.name_change_requests',         'reason',               '063'),
+      ('public.reciprocity_requests',         'direction',            '063 (added in 017)'),
+      ('public.reciprocity_requests',         'reviewed_by',          '063 (added in 017)'),
+      ('public.reciprocity_requests',         'decided_at',           '063 (added in 017)'),
+      ('public.reciprocity_requests',         'payment_status',       '063 (added in 017)')
     ) AS t(tbl, col, needed_by)
   LOOP
     IF to_regclass(r.tbl) IS NULL THEN
@@ -162,6 +213,12 @@ BEGIN
   END IF;
   IF to_regprocedure('public.create_notification(uuid,text,text,text,text)') IS NULL THEN
     missing := missing || E'\n  - function public.create_notification(...) (from 034; needed by 048/052)';
+  END IF;
+  IF to_regprocedure('public.is_superadmin()') IS NULL THEN
+    missing := missing || E'\n  - function public.is_superadmin() (from 025; needed by 060)';
+  END IF;
+  IF to_regclass('public.directory_credentials') IS NULL THEN
+    missing := missing || E'\n  - view public.directory_credentials (from 035; replaced by 062)';
   END IF;
   IF to_regprocedure('auth.role()') IS NULL THEN
     missing := missing || E'\n  - function auth.role() (Supabase built-in; needed by 046/053)';
@@ -781,13 +838,31 @@ ALTER TABLE public.invoices DROP CONSTRAINT IF EXISTS invoices_status_check;
 --    account/certification-sync/save-certification-sync.ts), so members only
 --    need SELECT.
 --
--- Admin access is unchanged (admin_all_profiles / admin_all_applications, 002).
--- Idempotent.
+-- 3. PRE-REPO POLICY NAMES. The live database was first built from the original
+--    static-portal schema, whose member policies are named "member_…" (singular),
+--    not the "members_…" names 001 uses. 036 documents one of them
+--    (member_update_own_profile) as verified live. Dropping only the 001 names
+--    therefore leaves the original policies in place there, and two of those are
+--    FOR ALL:
+--      member_all_own_applications  — keeps hole 2 above open after this migration
+--      member_all_own_certs         — 013 dropped "members_own_certs" for exactly
+--                                     this reason, but not this name, so on such a
+--                                     database a member can still INSERT a
+--                                     fabricated active credential
+--    Both were reproduced in a local dry run (docs/ship/07-migration-dry-run.md).
+--    They are dropped here by name. DROP POLICY IF EXISTS is a no-op on a
+--    database that never had them, and members keep read access through the
+--    SELECT policies created below / in 013.
+--
+-- Admin access is unchanged (admin_all_profiles / admin_all_applications /
+-- admin_all_certs, 002). Idempotent.
 
 -- ───────────────────────────────────────────────────────────
 -- 1. PROFILES — members: read and update their own row, nothing else
 -- ───────────────────────────────────────────────────────────
 DROP POLICY IF EXISTS "members_own_profile"        ON public.profiles;
+DROP POLICY IF EXISTS "member_select_own_profile"  ON public.profiles;  -- pre-repo name
+DROP POLICY IF EXISTS "member_update_own_profile"  ON public.profiles;  -- pre-repo name
 DROP POLICY IF EXISTS "members_select_own_profile" ON public.profiles;
 DROP POLICY IF EXISTS "members_update_own_profile" ON public.profiles;
 
@@ -801,9 +876,21 @@ CREATE POLICY "members_update_own_profile" ON public.profiles
 -- 2. APPLICATIONS — members: read their own rows, nothing else
 -- ───────────────────────────────────────────────────────────
 DROP POLICY IF EXISTS "members_own_applications"        ON public.applications;
+DROP POLICY IF EXISTS "member_all_own_applications"     ON public.applications;  -- pre-repo name
 DROP POLICY IF EXISTS "members_select_own_applications" ON public.applications;
 
 CREATE POLICY "members_select_own_applications" ON public.applications
+  FOR SELECT USING (auth.uid() = member_id);
+
+-- ───────────────────────────────────────────────────────────
+-- 3. CERTIFICATIONS — members: read their own rows, nothing else (013's rule,
+--    applied to the pre-repo policy name as well)
+-- ───────────────────────────────────────────────────────────
+DROP POLICY IF EXISTS "members_own_certs"    ON public.certifications;
+DROP POLICY IF EXISTS "member_all_own_certs" ON public.certifications;  -- pre-repo name
+DROP POLICY IF EXISTS "members_read_certs"   ON public.certifications;
+
+CREATE POLICY "members_read_certs" ON public.certifications
   FOR SELECT USING (auth.uid() = member_id);
 
 -- ############################################################################
@@ -825,6 +912,18 @@ CREATE POLICY "members_select_own_applications" ON public.applications
 -- 1. The column.
 ALTER TABLE public.verification_requests
   ADD COLUMN IF NOT EXISTS admin_notes TEXT;
+
+-- 1b. A "Not Verified" decision is stored as status = 'rejected' (015,
+--     decide-verification.ts, the set_verification_result automation). The repo
+--     schema treats verification_requests.status as free text, but the pre-repo
+--     schema the live database was first built from declared
+--       CHECK (status IN ('pending','sent','completed'))
+--     which rejects that value — the decision this note belongs to would fail
+--     with "violates check constraint" (reproduced in the local dry run,
+--     docs/ship/07-migration-dry-run.md). Same class as 044 / 045 / 057: drop it
+--     to match the repo schema. No-op where the constraint does not exist.
+ALTER TABLE public.verification_requests
+  DROP CONSTRAINT IF EXISTS verification_requests_status_check;
 
 -- 2. Members must not be able to write the staff note on their own request.
 --    Same function as 029, with admin_notes pinned alongside the other
@@ -943,6 +1042,330 @@ BEGIN
 END;
 $function$;
 
+-- ############################################################################
+-- 061 — supabase/migrations/061_contact_inbox_and_letter_guard.sql
+-- ############################################################################
+-- ABCAC — contact inbox "handled" state + pin verification letter_path.
+--
+-- 1. contact_messages (004) had no way to record that a submission was dealt
+--    with, and staff could only read it. Adds handled_at / handled_by and a
+--    staff UPDATE policy so the admin Inbox can mark a message handled or
+--    reopen it. Inserts still come from the contact API with the service-role
+--    key; members and anonymous visitors still have no access to the table.
+--
+-- 2. guard_verification_write() (029, 059) pins the decision columns of a
+--    verification request against member writes but not letter_path (050), so
+--    a member could point their own request at any storage path. letter_path
+--    is now pinned with the rest. Staff and the service role (which stores the
+--    generated letter) are unaffected.
+--
+-- Additive and idempotent. The application works before this migration is
+-- applied: the Inbox selects `*` and reports a clear error if the handled
+-- columns are missing.
+
+-- 1a. Handled state.
+ALTER TABLE public.contact_messages
+  ADD COLUMN IF NOT EXISTS handled_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS handled_by UUID REFERENCES public.profiles(id);
+
+CREATE INDEX IF NOT EXISTS idx_contact_messages_handled_at
+  ON public.contact_messages (handled_at);
+
+-- 1b. Staff may update (existing policy "admin_read_contact" is SELECT only).
+DROP POLICY IF EXISTS "admin_update_contact" ON public.contact_messages;
+CREATE POLICY "admin_update_contact" ON public.contact_messages
+  FOR UPDATE USING (public.is_admin()) WITH CHECK (public.is_admin());
+
+-- 2. Same function as 059, with letter_path pinned alongside the other
+--    staff-owned columns. The trigger itself (tr_guard_verification_write) is
+--    unchanged and already points at this function.
+CREATE OR REPLACE FUNCTION public.guard_verification_write()
+RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+  IF public.is_admin() OR (SELECT auth.role()) = 'service_role' THEN
+    RETURN NEW;
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    -- A signed-in member's request is always a pending portal request.
+    NEW.status              := 'pending';
+    NEW.source              := 'portal';
+    NEW.verification_result := NULL;
+    NEW.verified_at         := NULL;
+    NEW.completed_at        := NULL;
+    NEW.admin_notes         := NULL;
+    NEW.letter_path         := NULL;
+  ELSE
+    NEW.status              := OLD.status;
+    NEW.source              := OLD.source;
+    NEW.verification_result := OLD.verification_result;
+    NEW.verified_at         := OLD.verified_at;
+    NEW.completed_at        := OLD.completed_at;
+    NEW.admin_notes         := OLD.admin_notes;
+    NEW.letter_path         := OLD.letter_path;
+  END IF;
+  RETURN NEW;
+END; $$;
+
+-- ############################################################################
+-- 062 — supabase/migrations/062_directory_public_safety.sql
+-- ############################################################################
+-- ABCAC — public directory / verification: only approved accounts are listed.
+--
+-- The `directory_credentials` view (035) is what the public /directory and
+-- /verify pages read, as anon. It filtered on the credential (status = 'active',
+-- has a number) and on the member's opt-out, but NOT on the account itself, so:
+--
+--   * a DEACTIVATED account (profiles.account_status = 'deactivated', set by
+--     staff — deactivation does not touch the certifications rows) kept showing
+--     as an active, verified counselor;
+--   * an account sent back as REJECTED, or still PENDING review, was listed as
+--     soon as it held any `active` certifications row (legacy import, or a
+--     credential issued/activated before the account decision).
+--
+-- This re-creates the view with the same columns, in the same order, adding
+-- `account_status = 'approved'`. Pending / expired / revoked certifications rows
+-- stay excluded by `c.status = 'active'`. A row that is still `active` after its
+-- expiration date stays in the view on purpose: nothing flips status to
+-- 'expired' automatically, and the public pages label such a credential
+-- "Expired" from expiration_date (src/lib/directory.ts → publicStatus).
+--
+-- Only safe columns are projected (no email / phone / address / DOB / SSN /
+-- notes / member id). `security_barrier` keeps caller-supplied filters from
+-- being evaluated against rows the WHERE clause excludes.
+--
+-- Idempotent. No data change.
+
+CREATE OR REPLACE VIEW public.directory_credentials
+WITH (security_barrier = true) AS
+  SELECT
+    c.cert_number,
+    c.cert_type,
+    c.status,
+    c.issued_date,
+    c.expiration_date,
+    btrim(coalesce(p.first_name,'') || ' ' || coalesce(p.last_name,'')) AS full_name,
+    p.last_name
+  FROM public.certifications c
+  JOIN public.profiles p ON p.id = c.member_id
+  WHERE c.status = 'active'
+    AND p.account_status = 'approved'
+    AND p.directory_opt_out = false
+    AND c.cert_number IS NOT NULL
+    AND btrim(c.cert_number) <> ''
+    AND btrim(coalesce(p.first_name,'') || ' ' || coalesce(p.last_name,'')) <> '';
+
+-- Public read: the view's projection is the safety boundary. Re-stated so the
+-- grant is exactly SELECT for these two roles and nothing wider.
+REVOKE ALL ON public.directory_credentials FROM anon, authenticated;
+GRANT SELECT ON public.directory_credentials TO anon, authenticated;
+
+-- ############################################################################
+-- 063 — supabase/migrations/063_legacy_constraints_and_request_deletes.sql
+-- ############################################################################
+-- ABCAC — leftover rules from the original database, and request rows members
+-- could still delete or rewrite.
+--
+-- Background (docs/ship/07-migration-dry-run.md): the live database was first
+-- built from the original static-portal schema, not from 001. That schema
+-- declared CHECK constraints the repo never did, and named its member policies
+-- "member_…" where 001 uses "members_…". 044, 045, 057 and 059 each removed one
+-- such constraint after it refused a value the portal writes; 058 removed the
+-- policies that kept two closed holes open. This migration finishes the job.
+--
+-- Everything here is DROP … IF EXISTS / DROP-then-CREATE, so it is a no-op on a
+-- database that never had the old objects, and safe to re-run.
+--
+-- ───────────────────────────────────────────────────────────
+-- 1. PRE-REPO CHECK CONSTRAINTS
+-- ───────────────────────────────────────────────────────────
+-- Each constraint of the original schema was compared with the values the
+-- current application code writes to that column.
+--
+-- DROPPED — the app writes a value the constraint refuses:
+--
+--   applications_app_type_check
+--       allows initial_certification, renewal, reciprocity, name_change,
+--       verification, cert_sync.
+--       The app files "initial", "board_member", "ceu_workshop" and
+--       "testing_accommodations" (src/lib/form-library.ts → account/forms/actions.ts).
+--   documents_document_type_check
+--       allows eight fixed labels.
+--       The app writes "<workflow title> Paper Packet", "Certification
+--       Synchronization Request", "Uploaded via assistant", and lets the member
+--       retype the label of a pending document (components/account/document-actions.tsx).
+--   documents_status_check
+--       allows pending, under_review, accepted, rejected.
+--       Staff review writes "approved" and "needs_revision"
+--       (admin/documents/review-submission.ts; 048 notifies on both).
+--   certifications_status_check
+--       allows active, expired, suspended, pending, inactive.
+--       Staff can set "revoked" (components/admin/member-cert-manage.tsx →
+--       admin/members/[id]/cert-actions.ts).
+--   name_change_requests_status_check
+--       allows pending, approved, rejected.
+--       An approved request is stored as "completed" (admin/requests/decide-request.ts,
+--       automation registry apply_name_change; 048 notifies on 'completed').
+--   name_change_requests_reason_check
+--       allows Marriage, Divorce, Court Order, Other.
+--       The portal form offers exactly those four, but the member assistant
+--       stores the member's own wording as the reason (lib/assistant/member-tools.ts).
+--   supervision_records_status_check
+--       allows active, completed, terminated.
+--       The staff form also offers "pending" and "cancelled"
+--       (components/admin/member-supervision-manage.tsx).
+--
+-- KEPT — every value the app writes is allowed, so the rule only guards against
+-- bad data (listed so nobody has to redo this comparison):
+--
+--   applications_status_check           app writes draft, submitted, under_review,
+--                                       approved, rejected; all allowed.
+--   ceu_records_category_check          app list (CEU_CATEGORIES) is identical:
+--                                       General, Ethics, Cultural Diversity, HIV/AIDS.
+--   ceu_records_status_check            app writes pending, approved, rejected.
+--   ceu_records_hours_check             hours > 0; the app validates the same.
+--   reciprocity_requests_direction_check  app writes out_of_az, into_az.
+--   reciprocity_requests_status_check   app writes pending, completed, rejected.
+--   invoices_amount_cents_check         amount_cents > 0; the app never creates a
+--                                       zero-amount invoice.
+--
+-- If a kept rule ever does refuse a write, the error names the constraint and
+-- the fix is one more DROP CONSTRAINT IF EXISTS line here.
+
+ALTER TABLE public.applications         DROP CONSTRAINT IF EXISTS applications_app_type_check;
+ALTER TABLE public.documents            DROP CONSTRAINT IF EXISTS documents_document_type_check;
+ALTER TABLE public.documents            DROP CONSTRAINT IF EXISTS documents_status_check;
+ALTER TABLE public.certifications       DROP CONSTRAINT IF EXISTS certifications_status_check;
+ALTER TABLE public.name_change_requests DROP CONSTRAINT IF EXISTS name_change_requests_status_check;
+ALTER TABLE public.name_change_requests DROP CONSTRAINT IF EXISTS name_change_requests_reason_check;
+ALTER TABLE public.supervision_records  DROP CONSTRAINT IF EXISTS supervision_records_status_check;
+
+-- ───────────────────────────────────────────────────────────
+-- 2. REQUESTS — members: read their own rows and file new ones, nothing else
+-- ───────────────────────────────────────────────────────────
+-- verification_requests, name_change_requests and reciprocity_requests still
+-- carried one FOR ALL member policy each (001 name, or the pre-repo name). The
+-- guard triggers (029, 017, 059, 061) pin the decision columns on INSERT and
+-- UPDATE, but nothing guards DELETE, so a member could delete a request ABCAC
+-- had already decided — and with it the record of the decision, the staff note
+-- and the link to the generated letter. UPDATE also let them rewrite the
+-- descriptive fields (recipient, new name, destination) of a decided request.
+--
+-- The app never updates or deletes these rows as the member: the portal forms
+-- (components/portal-forms.tsx) and the member assistant only INSERT, and the
+-- Requests page only reads. Every later change (decision, payment status,
+-- letter) is made by staff or the service role. So members get SELECT and
+-- INSERT only. The reciprocity form does INSERT … RETURNING id, which the
+-- SELECT policy covers. A member who filed a request by mistake asks ABCAC to
+-- decline it.
+--
+-- Admin access is unchanged (admin_all_verifications / admin_all_name_change /
+-- admin_all_reciprocity). The INSERT guards force status = 'pending' (for
+-- reciprocity only after 2b below).
+
+-- verification_requests
+DROP POLICY IF EXISTS "members_own_verifications"          ON public.verification_requests;  -- 001
+DROP POLICY IF EXISTS "member_all_own_verification"        ON public.verification_requests;  -- pre-repo
+DROP POLICY IF EXISTS "members_select_own_verifications"   ON public.verification_requests;
+DROP POLICY IF EXISTS "members_insert_own_verifications"   ON public.verification_requests;
+CREATE POLICY "members_select_own_verifications" ON public.verification_requests
+  FOR SELECT USING (auth.uid() = member_id);
+CREATE POLICY "members_insert_own_verifications" ON public.verification_requests
+  FOR INSERT WITH CHECK (auth.uid() = member_id);
+
+-- name_change_requests
+DROP POLICY IF EXISTS "members_own_name_change"            ON public.name_change_requests;  -- 001
+DROP POLICY IF EXISTS "member_all_own_name_change"         ON public.name_change_requests;  -- pre-repo
+DROP POLICY IF EXISTS "members_select_own_name_change"     ON public.name_change_requests;
+DROP POLICY IF EXISTS "members_insert_own_name_change"     ON public.name_change_requests;
+CREATE POLICY "members_select_own_name_change" ON public.name_change_requests
+  FOR SELECT USING (auth.uid() = member_id);
+CREATE POLICY "members_insert_own_name_change" ON public.name_change_requests
+  FOR INSERT WITH CHECK (auth.uid() = member_id);
+
+-- reciprocity_requests
+DROP POLICY IF EXISTS "members_own_reciprocity"            ON public.reciprocity_requests;  -- 001 / 017
+DROP POLICY IF EXISTS "member_all_own_reciprocity"         ON public.reciprocity_requests;  -- pre-repo
+DROP POLICY IF EXISTS "members_select_own_reciprocity"     ON public.reciprocity_requests;
+DROP POLICY IF EXISTS "members_insert_own_reciprocity"     ON public.reciprocity_requests;
+CREATE POLICY "members_select_own_reciprocity" ON public.reciprocity_requests
+  FOR SELECT USING (auth.uid() = member_id);
+CREATE POLICY "members_insert_own_reciprocity" ON public.reciprocity_requests
+  FOR INSERT WITH CHECK (auth.uid() = member_id);
+
+-- 2b. A member could file a reciprocity request that was already "decided".
+--     guard_reciprocity_write (017) pins the decision columns for members, but
+--     on INSERT it only defaulted the status:
+--       NEW.status := COALESCE(NEW.status, 'pending');
+--     so a member posting status = 'completed' straight to the API got a
+--     request that reads as completed by ABCAC (reproduced in the dry run).
+--     The verification and name-change guards (029) already force 'pending';
+--     this makes reciprocity do the same. The function is otherwise exactly
+--     the 017 body; the trigger (tr_guard_reciprocity_write) is unchanged.
+CREATE OR REPLACE FUNCTION public.guard_reciprocity_write()
+RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+  -- Admins and the service role may write anything (admin decisions, webhook).
+  IF public.is_admin() OR (SELECT auth.role()) = 'service_role' THEN
+    RETURN NEW;
+  END IF;
+
+  -- Member write: pin identity + the decision/payment-authority columns.
+  NEW.member_id := auth.uid();
+
+  IF TG_OP = 'INSERT' THEN
+    -- A new member request is always pending and unreviewed.
+    NEW.status        := 'pending';
+    NEW.reviewed_at   := NULL;
+    NEW.reviewed_by   := NULL;
+    NEW.decided_at    := NULL;
+    NEW.admin_notes   := NULL;
+    -- Members cannot self-mark a fee as paid (only the Stripe webhook /
+    -- service role may set payment_status='paid').
+    IF NEW.payment_status = 'paid' THEN
+      NEW.payment_status := 'unpaid';
+    END IF;
+  ELSE
+    -- On member UPDATE, never let decision columns drift from their old values.
+    NEW.status        := OLD.status;
+    NEW.reviewed_at   := OLD.reviewed_at;
+    NEW.reviewed_by   := OLD.reviewed_by;
+    NEW.decided_at    := OLD.decided_at;
+    NEW.admin_notes   := OLD.admin_notes;
+    -- Members may not transition payment_status to 'paid' themselves.
+    IF NEW.payment_status = 'paid' AND OLD.payment_status <> 'paid' THEN
+      NEW.payment_status := OLD.payment_status;
+    END IF;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+-- ───────────────────────────────────────────────────────────
+-- 3. STORAGE — members cannot delete files from member-documents directly
+-- ───────────────────────────────────────────────────────────
+-- The pre-repo storage migration created "member_delete_own_docs" (DELETE on
+-- the member's own folder of the member-documents bucket). No repo migration
+-- has such a policy, and the app does not rely on it: a member deleting a
+-- pending document goes through the server action
+-- account/documents/actions.ts, which deletes the row as the member (so RLS and
+-- the 053 "pending only" trigger decide) and then removes the file with the
+-- service role. With the old policy a member could call storage.remove()
+-- themselves and delete the file behind a document ABCAC had already reviewed,
+-- leaving a locked record that points at nothing.
+--
+-- Wrapped so that a project where this role may not alter storage policies
+-- gets a notice instead of an error (the VERIFY block of the apply script
+-- reports whether the policy is still there).
+DO $$
+BEGIN
+  IF to_regclass('storage.objects') IS NOT NULL THEN
+    DROP POLICY IF EXISTS "member_delete_own_docs" ON storage.objects;
+  END IF;
+EXCEPTION WHEN insufficient_privilege THEN
+  RAISE NOTICE '063: could not drop storage policy member_delete_own_docs (insufficient privilege); remove it under Storage > Policies';
+END $$;
+
 COMMIT;
 
 -- ============================================================================
@@ -950,7 +1373,7 @@ COMMIT;
 --
 -- The queries below run after COMMIT. The SQL Editor shows the result of the
 -- LAST query, which is the one-table SUMMARY (V12): every row should read OK.
--- V1–V11 are the same checks one at a time, with the expected answer written
+-- V1–V11 and V13 are the same checks one at a time, with the expected answer written
 -- next to each, for when a SUMMARY row says PROBLEM — highlight just that one
 -- query and press Run to see the detail.
 -- ============================================================================
@@ -1087,18 +1510,24 @@ WHERE table_schema = 'public' AND table_name = 'member_tasks' AND column_name = 
 
 -- V10b. Refund columns (057) and member policies (058).
 --   EXPECT 2 rows from the first query (invoices.refunded_cents, payments.refunded_cents).
---   EXPECT exactly these 3 rows from the second query, and NO row named
---   members_own_profile or members_own_applications:
---     applications | members_select_own_applications | SELECT
---     profiles     | members_select_own_profile      | SELECT
---     profiles     | members_update_own_profile      | UPDATE
+--   The second query lists EVERY policy on profiles / applications /
+--   certifications that is not a staff (is_admin) policy, whatever it is
+--   called. EXPECT exactly these 4 rows:
+--     applications   | members_select_own_applications | SELECT
+--     certifications | members_read_certs              | SELECT
+--     profiles       | members_select_own_profile      | SELECT
+--     profiles       | members_update_own_profile      | UPDATE
+--   Any other row — in particular one whose cmd is ALL, INSERT or DELETE, or
+--   UPDATE on applications / certifications — is a member write path that
+--   should not exist: report it.
 SELECT table_name, column_name FROM information_schema.columns
 WHERE table_schema = 'public' AND column_name = 'refunded_cents'
   AND table_name IN ('payments','invoices') ORDER BY 1;
 
 SELECT tablename, policyname, cmd FROM pg_policies
-WHERE schemaname = 'public' AND tablename IN ('profiles','applications')
-  AND policyname LIKE 'members%' ORDER BY 1, 2;
+WHERE schemaname = 'public' AND tablename IN ('profiles','applications','certifications')
+  AND COALESCE(qual, '') || ' ' || COALESCE(with_check, '') !~ 'is_admin|is_superadmin'
+ORDER BY 1, 2;
 
 -- V10c. Verification staff note (059) and deactivation guard (060).
 --   EXPECT 1 row from the first query (verification_requests.admin_notes).
@@ -1107,6 +1536,76 @@ SELECT table_name, column_name FROM information_schema.columns
 WHERE table_schema = 'public' AND table_name = 'verification_requests' AND column_name = 'admin_notes';
 
 SELECT pg_get_functiondef('public.guard_profile_update()'::regprocedure) LIKE '%OLD.account_status = ''deactivated''%' AS sticky_deactivation;
+
+-- V10d. Contact inbox + letter_path guard (061).
+--   EXPECT 2 rows from the first query (contact_messages.handled_at, handled_by).
+--   EXPECT 2 rows from the second query, both using is_admin():
+--     admin_read_contact | SELECT      admin_update_contact | UPDATE
+--   EXPECT letter_path_pinned = true from the third query.
+SELECT table_name, column_name, data_type FROM information_schema.columns
+WHERE table_schema = 'public' AND table_name = 'contact_messages'
+  AND column_name IN ('handled_at','handled_by') ORDER BY 2;
+
+SELECT policyname, cmd, qual FROM pg_policies
+WHERE schemaname = 'public' AND tablename = 'contact_messages' ORDER BY 1;
+
+SELECT pg_get_functiondef('public.guard_verification_write()'::regprocedure) LIKE '%NEW.letter_path%:= OLD.letter_path%' AS letter_path_pinned;
+
+-- V10e. No old rule left that would refuse a value the portal writes
+--   (057 / 059) — EXPECT no rows. A row here is a CHECK constraint on
+--   payments.status, payments.mode, invoices.status,
+--   verification_requests.status or profiles.account_status that the repo
+--   schema does not have; a refund, dispute, offline payment, "not verified"
+--   decision or account deactivation could be refused by it. Report it.
+SELECT conrelid::regclass::text AS on_table, conname, pg_get_constraintdef(oid) AS definition
+FROM pg_constraint
+WHERE contype = 'c'
+  AND ((conrelid IN (to_regclass('public.payments'), to_regclass('public.invoices'), to_regclass('public.verification_requests'))
+        AND pg_get_constraintdef(oid) ~ '\m(status|mode)\M')
+    OR (conrelid = to_regclass('public.profiles') AND pg_get_constraintdef(oid) ~ '\maccount_status\M'))
+ORDER BY 1, 2;
+
+-- V10f. Public directory (062).
+--   EXPECT approved_only = true, anon_can_read = true, anon_can_write = false.
+SELECT pg_get_viewdef('public.directory_credentials'::regclass) LIKE '%account_status = ''approved''%' AS approved_only,
+       has_table_privilege('anon', 'public.directory_credentials', 'SELECT') AS anon_can_read,
+       (has_table_privilege('anon', 'public.directory_credentials', 'INSERT')
+        OR has_table_privilege('anon', 'public.directory_credentials', 'UPDATE')
+        OR has_table_privilege('anon', 'public.directory_credentials', 'DELETE')) AS anon_can_write;
+
+-- V10g. Leftover rules and request policies (063).
+--   First query: EXPECT no rows (the seven old CHECK constraints are gone).
+--   Second query lists every non-staff policy on the three request tables,
+--   whatever it is called. EXPECT exactly these 6 rows — one SELECT and one
+--   INSERT per table, and nothing with cmd ALL, UPDATE or DELETE:
+--     name_change_requests  | members_insert_own_name_change   | INSERT
+--     name_change_requests  | members_select_own_name_change   | SELECT
+--     reciprocity_requests  | members_insert_own_reciprocity   | INSERT
+--     reciprocity_requests  | members_select_own_reciprocity   | SELECT
+--     verification_requests | members_insert_own_verifications | INSERT
+--     verification_requests | members_select_own_verifications | SELECT
+--   Third query: EXPECT no rows (no member DELETE policy on the
+--   member-documents storage bucket).
+--   Fourth query: EXPECT reciprocity_starts_pending = true.
+SELECT conrelid::regclass::text AS on_table, conname
+FROM pg_constraint
+WHERE contype = 'c' AND connamespace = 'public'::regnamespace
+  AND conname IN ('applications_app_type_check','documents_document_type_check','documents_status_check',
+                  'certifications_status_check','name_change_requests_status_check',
+                  'name_change_requests_reason_check','supervision_records_status_check')
+ORDER BY 1, 2;
+
+SELECT tablename, policyname, cmd FROM pg_policies
+WHERE schemaname = 'public' AND tablename IN ('verification_requests','name_change_requests','reciprocity_requests')
+  AND COALESCE(qual, '') || ' ' || COALESCE(with_check, '') !~ 'is_admin|is_superadmin'
+ORDER BY 1, 2;
+
+SELECT policyname, cmd FROM pg_policies
+WHERE schemaname = 'storage' AND tablename = 'objects' AND cmd IN ('DELETE','ALL')
+  AND COALESCE(qual, '') || ' ' || COALESCE(with_check, '') ~ 'member-documents'
+  AND COALESCE(qual, '') || ' ' || COALESCE(with_check, '') !~ 'is_admin|is_superadmin';
+
+SELECT pg_get_functiondef('public.guard_reciprocity_write()'::regprocedure) LIKE '%NEW.status        := ''pending'';%' AS reciprocity_starts_pending;
 
 -- V11. Launch population (information only — there is no "right" answer; note
 --      the numbers): approved accounts with an active credential.
@@ -1118,8 +1617,30 @@ SELECT
   (SELECT count(*) FROM public.legacy_members WHERE status = 'review')                     AS roster_needing_review,
   (SELECT count(*) FROM public.cert_schedules)                                             AS credential_schedules_seeded;
 
+-- V13. (information only) CHECK constraints on public tables that no repo
+--      migration declares or knowingly keeps. EXPECT no rows. The live
+--      database was first built from an older schema; 044, 045, 057, 059 and
+--      063 removed the rules from it that refuse values the portal writes, and
+--      063 lists the seven it reviewed and kept (they are excluded below). A
+--      row here is therefore a rule nobody has looked at yet.
+--      Nothing to fix by hand — send the list on so it can be reviewed.
+SELECT conrelid::regclass::text AS on_table, conname, pg_get_constraintdef(oid) AS definition
+FROM pg_constraint
+WHERE contype = 'c' AND connamespace = 'public'::regnamespace
+  AND conname NOT IN ('profiles_portal_role_check','member_tasks_priority_check','member_tasks_status_check',
+                      'supervision_authorizations_status_check','automation_global_singleton',
+                      'notifications_category_check','application_signer_requests_status_check',
+                      'testing_requests_exam_code_check','testing_requests_payment_status_check',
+                      'testing_requests_status_check','testing_requests_supporting_documents_check',
+                      'testing_requests_testing_mode_check','payment_submissions_status_check',
+                      -- reviewed and kept by 063:
+                      'applications_status_check','ceu_records_category_check','ceu_records_status_check',
+                      'ceu_records_hours_check','reciprocity_requests_direction_check',
+                      'reciprocity_requests_status_check','invoices_amount_cents_check')
+ORDER BY 1, 2;
+
 -- V12. SUMMARY — this is the table you see after pressing Run.
---      EXPECT: 11 rows with result = OK, then 6 rows with result = info.
+--      EXPECT: 26 rows with result = OK, then 7 rows with result = info.
 --      Any row that says PROBLEM: stop and send that row (and the matching
 --      V-query's output above) on. Do not try to fix it by hand.
 WITH checks(n, what, expected, actual) AS (
@@ -1200,23 +1721,127 @@ WITH checks(n, what, expected, actual) AS (
          (SELECT is_nullable::text FROM information_schema.columns
           WHERE table_schema = 'public' AND table_name = 'member_tasks' AND column_name = 'member_id')
   UNION ALL
-  SELECT 12, 'Launch population: approved accounts', NULL,
+  SELECT 12, '057: refund columns present (payments, invoices)', '2',
+         (SELECT count(*)::text FROM information_schema.columns
+          WHERE table_schema = 'public' AND column_name = 'refunded_cents' AND table_name IN ('payments','invoices'))
+  UNION ALL
+  SELECT 13, '057/059: old rules that would refuse a payment / invoice / verification status, payment mode or account status', '0',
+         (SELECT count(*)::text FROM pg_constraint
+          WHERE contype = 'c'
+            AND ((conrelid IN (to_regclass('public.payments'), to_regclass('public.invoices'), to_regclass('public.verification_requests'))
+                  AND pg_get_constraintdef(oid) ~ '\m(status|mode)\M')
+              OR (conrelid = to_regclass('public.profiles') AND pg_get_constraintdef(oid) ~ '\maccount_status\M')))
+  UNION ALL
+  SELECT 14, '058: member policies that allow more than reading applications / credentials or reading + updating the own profile', '0',
+         (SELECT count(*)::text FROM pg_policies
+          WHERE schemaname = 'public'
+            AND COALESCE(qual, '') || ' ' || COALESCE(with_check, '') !~ 'is_admin|is_superadmin'
+            AND ((tablename IN ('applications','certifications') AND cmd <> 'SELECT')
+              OR (tablename = 'profiles' AND cmd NOT IN ('SELECT','UPDATE'))))
+  UNION ALL
+  SELECT 15, '058: member read / update policies present', '4',
+         (SELECT count(*)::text FROM pg_policies
+          WHERE schemaname = 'public'
+            AND (tablename, policyname, cmd) IN (('applications','members_select_own_applications','SELECT'),
+                                                 ('certifications','members_read_certs','SELECT'),
+                                                 ('profiles','members_select_own_profile','SELECT'),
+                                                 ('profiles','members_update_own_profile','UPDATE')))
+  UNION ALL
+  SELECT 16, '059: verification staff note column present and locked for members', 'true',
+         (SELECT (EXISTS (SELECT 1 FROM information_schema.columns
+                          WHERE table_schema = 'public' AND table_name = 'verification_requests' AND column_name = 'admin_notes')
+                  AND COALESCE((SELECT p.prosrc LIKE '%NEW.admin_notes%:= OLD.admin_notes%' FROM pg_proc p
+                                WHERE p.oid = to_regprocedure('public.guard_verification_write()')), false))::text)
+  UNION ALL
+  SELECT 17, '060: a deactivated account stays deactivated', 'true',
+         (SELECT COALESCE((SELECT p.prosrc LIKE '%OLD.account_status = ''deactivated''%' FROM pg_proc p
+                           WHERE p.oid = to_regprocedure('public.guard_profile_update()')), false)::text)
+  UNION ALL
+  SELECT 18, '061: contact inbox handled columns (2) + staff update policy (1)', '3',
+         (SELECT ((SELECT count(*) FROM information_schema.columns
+                   WHERE table_schema = 'public' AND table_name = 'contact_messages' AND column_name IN ('handled_at','handled_by'))
+                + (SELECT count(*) FROM pg_policies
+                   WHERE schemaname = 'public' AND tablename = 'contact_messages'
+                     AND policyname = 'admin_update_contact' AND cmd = 'UPDATE'))::text)
+  UNION ALL
+  SELECT 19, '061: members cannot change the verification letter path', 'true',
+         (SELECT COALESCE((SELECT p.prosrc LIKE '%NEW.letter_path%:= OLD.letter_path%' FROM pg_proc p
+                           WHERE p.oid = to_regprocedure('public.guard_verification_write()')), false)::text)
+  UNION ALL
+  SELECT 20, '062: public directory lists approved accounts only', 'true',
+         (SELECT COALESCE(pg_get_viewdef(to_regclass('public.directory_credentials')) LIKE '%account_status = ''approved''%', false)::text)
+  UNION ALL
+  SELECT 21, '062: public directory is readable but not writable by the public', 'true',
+         (SELECT COALESCE(has_table_privilege('anon', 'public.directory_credentials', 'SELECT')
+                      AND NOT has_table_privilege('anon', 'public.directory_credentials', 'INSERT')
+                      AND NOT has_table_privilege('anon', 'public.directory_credentials', 'UPDATE')
+                      AND NOT has_table_privilege('anon', 'public.directory_credentials', 'DELETE'), false)::text)
+  UNION ALL
+  SELECT 22, '063: old rules that refuse values the portal writes (7 removed)', '0',
+         (SELECT count(*)::text FROM pg_constraint
+          WHERE contype = 'c' AND connamespace = 'public'::regnamespace
+            AND conname IN ('applications_app_type_check','documents_document_type_check','documents_status_check',
+                            'certifications_status_check','name_change_requests_status_check',
+                            'name_change_requests_reason_check','supervision_records_status_check'))
+  UNION ALL
+  SELECT 23, '063: member policies that allow changing or deleting a verification / name-change / reciprocity request', '0',
+         (SELECT count(*)::text FROM pg_policies
+          WHERE schemaname = 'public'
+            AND tablename IN ('verification_requests','name_change_requests','reciprocity_requests')
+            AND COALESCE(qual, '') || ' ' || COALESCE(with_check, '') !~ 'is_admin|is_superadmin'
+            AND cmd NOT IN ('SELECT','INSERT'))
+  UNION ALL
+  SELECT 24, '063: member read + file policies present on the three request tables', '6',
+         (SELECT count(*)::text FROM pg_policies
+          WHERE schemaname = 'public'
+            AND (tablename, policyname, cmd) IN (('verification_requests','members_select_own_verifications','SELECT'),
+                                                 ('verification_requests','members_insert_own_verifications','INSERT'),
+                                                 ('name_change_requests','members_select_own_name_change','SELECT'),
+                                                 ('name_change_requests','members_insert_own_name_change','INSERT'),
+                                                 ('reciprocity_requests','members_select_own_reciprocity','SELECT'),
+                                                 ('reciprocity_requests','members_insert_own_reciprocity','INSERT')))
+  UNION ALL
+  SELECT 25, '063: a member-filed reciprocity request always starts as pending', 'true',
+         (SELECT COALESCE((SELECT p.prosrc LIKE '%NEW.status        := ''pending'';%' FROM pg_proc p
+                           WHERE p.oid = to_regprocedure('public.guard_reciprocity_write()')), false)::text)
+  UNION ALL
+  SELECT 26, '063: member DELETE policies on the member-documents storage bucket', '0',
+         (SELECT count(*)::text FROM pg_policies
+          WHERE schemaname = 'storage' AND tablename = 'objects' AND cmd IN ('DELETE','ALL')
+            AND COALESCE(qual, '') || ' ' || COALESCE(with_check, '') ~ 'member-documents'
+            AND COALESCE(qual, '') || ' ' || COALESCE(with_check, '') !~ 'is_admin|is_superadmin')
+  UNION ALL
+  SELECT 27, 'Launch population: approved accounts', NULL,
          (SELECT count(*)::text FROM public.profiles WHERE account_status = 'approved')
   UNION ALL
-  SELECT 13, 'Launch population: accounts not yet approved', NULL,
+  SELECT 28, 'Launch population: accounts not yet approved', NULL,
          (SELECT count(*)::text FROM public.profiles WHERE account_status <> 'approved')
   UNION ALL
-  SELECT 14, 'Launch population: active credentials', NULL,
+  SELECT 29, 'Launch population: active credentials', NULL,
          (SELECT count(*)::text FROM public.certifications WHERE status = 'active')
   UNION ALL
-  SELECT 15, 'Launch population: accounts created but not yet emailed', NULL,
+  SELECT 30, 'Launch population: accounts created but not yet emailed', NULL,
          (SELECT count(*)::text FROM public.legacy_members WHERE claimed_by IS NOT NULL AND invited_at IS NULL)
   UNION ALL
-  SELECT 16, 'Launch population: roster rows still needing review', NULL,
+  SELECT 31, 'Launch population: roster rows still needing review', NULL,
          (SELECT count(*)::text FROM public.legacy_members WHERE status = 'review')
   UNION ALL
-  SELECT 17, 'Launch population: credential schedules seeded', NULL,
+  SELECT 32, 'Launch population: credential schedules seeded', NULL,
          (SELECT count(*)::text FROM public.cert_schedules)
+  UNION ALL
+  SELECT 33, 'Rules from the original database nobody has reviewed yet (0 is ideal; otherwise send this row on, see V13)', NULL,
+         (SELECT count(*)::text || COALESCE(': ' || string_agg(conname, ', ' ORDER BY conname), '')
+          FROM pg_constraint
+          WHERE contype = 'c' AND connamespace = 'public'::regnamespace
+            AND conname NOT IN ('profiles_portal_role_check','member_tasks_priority_check','member_tasks_status_check',
+                                'supervision_authorizations_status_check','automation_global_singleton',
+                                'notifications_category_check','application_signer_requests_status_check',
+                                'testing_requests_exam_code_check','testing_requests_payment_status_check',
+                                'testing_requests_status_check','testing_requests_supporting_documents_check',
+                                'testing_requests_testing_mode_check','payment_submissions_status_check',
+                                'applications_status_check','ceu_records_category_check','ceu_records_status_check',
+                                'ceu_records_hours_check','reciprocity_requests_direction_check',
+                                'reciprocity_requests_status_check','invoices_amount_cents_check'))
 )
 SELECT n AS "check",
        what,

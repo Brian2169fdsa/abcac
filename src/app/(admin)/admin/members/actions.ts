@@ -3,7 +3,9 @@
 import { revalidatePath } from "next/cache";
 import { createSupabaseServerClient, createSupabaseAdminClient } from "@/lib/supabase/server";
 import { isAdminRole, isSuperadminRole } from "@/lib/auth/roles";
-import { sendEmail } from "@/lib/email";
+import { deliverEmail, type EmailResult } from "@/lib/email";
+import { accountChangesRequestedEmail } from "@/lib/email-templates";
+import { siteUrl } from "@/lib/site-url";
 import { sendApprovalCredentialsEmail } from "@/app/(admin)/admin/approvals/approve-account";
 
 // Member-directory actions for staff: approve / reactivate an account, send a
@@ -79,9 +81,11 @@ const MAX_NOTE = 2000;
 const ALREADY_DECIDED =
   "This account was already reviewed (possibly by another staff member). The page has been refreshed.";
 
-function escapeHtml(s: string) {
-  return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c] as string));
-}
+/** Why the approval email did not go out, in words staff can act on. */
+const APPROVAL_EMAIL_PROBLEMS: Record<string, string> = {
+  email_not_configured: "email sending is not set up on this site",
+  no_email: "the member has no email address on file",
+};
 
 /** Pages that show an account's review state: staff queues + the member's own portal. */
 function revalidateAccount(memberId: string) {
@@ -180,12 +184,21 @@ export async function approveMemberAccount(
     } else {
       details.certifications_activated = Array.isArray(activated) ? activated.length : 0;
     }
+    // The credentials email is best-effort, but staff are told the truth about
+    // it: a skipped or failed send becomes a visible warning, never a silent "ok".
+    let emailProblem: string;
     try {
       const sent = await sendApprovalCredentialsEmail(memberId);
       details.approval_email = sent.ok ? "ok" : sent.error;
+      emailProblem = sent.ok ? "" : sent.error;
     } catch {
       /* best-effort — the approval is already saved */
       details.approval_email = "failed";
+      emailProblem = "failed";
+    }
+    if (emailProblem) {
+      const emailWarning = `The account was approved, but the approval email was NOT sent (${APPROVAL_EMAIL_PROBLEMS[emailProblem] ?? "the email could not be delivered"}). Please let the member know another way.`;
+      warning = warning ? `${warning} ${emailWarning}` : emailWarning;
     }
   }
 
@@ -252,30 +265,39 @@ export async function rejectMemberAccount(memberId: string, note?: string | null
     return { ok: false, error: "already_decided", message: ALREADY_DECIDED };
   }
 
-  // Email the member what to fix (best-effort; no-op without RESEND_API_KEY).
-  let emailed = false;
+  // Email the member what to fix (best-effort). The real outcome is recorded
+  // in the audit row and, when nothing went out, shown to the staff member.
   const to = (target.email as string | null) || null;
-  if (to) {
-    const origin = (process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000").replace(/\/$/, "");
-    emailed = await sendEmail({
-      to,
-      subject: "Your ABCAC account needs changes",
-      html: `<p>Hi ${escapeHtml((target.first_name as string | null) || "there")},</p>
-<p>Your registration needs updates before approval.${trimmedNote ? ` Note: ${escapeHtml(trimmedNote)}` : ""} Please sign in to update and resubmit.</p>
-<p>You can view the details in your <a href="${escapeHtml(origin)}/account">ABCAC Member Portal</a>.</p>
-<p>— Arizona Board for Certification of Addiction Counselors</p>`,
-    });
-  }
+  const delivery: EmailResult = to
+    ? await deliverEmail({
+        to,
+        ...accountChangesRequestedEmail({ firstName: target.first_name as string | null, note: trimmedNote }),
+      })
+    : { ok: false, skipped: true, reason: "no_recipient" };
+  // `deliverEmail` never throws; a mocked/odd result is treated as "not sent".
+  const emailed = Boolean(delivery?.ok);
+  const emailStatus = emailed ? "ok" : delivery && !delivery.ok ? delivery.reason : "failed";
 
   await audit(admin, caller.userId, "account_rejected", memberId, {
     member_id: memberId,
     previous_status: "pending",
     note: trimmedNote || null,
     emailed,
+    email_status: emailStatus,
   });
 
   revalidateAccount(memberId);
-  return { ok: true };
+  if (emailed) return { ok: true };
+  const why =
+    emailStatus === "not_configured"
+      ? "email sending is not set up on this site"
+      : emailStatus === "no_recipient"
+        ? "the member has no usable email address on file"
+        : "the email could not be delivered";
+  return {
+    ok: true,
+    message: `The registration was sent back for changes, but the email to the member was NOT sent (${why}). The member will see your note in the portal when they sign in.`,
+  };
 }
 
 /**
@@ -377,10 +399,10 @@ export async function inviteMember(input: InviteMemberInput): Promise<InviteResu
   const { data: existing } = await admin.from("profiles").select("id").eq("email", email).maybeSingle();
   if (existing) return { ok: false, error: "already_exists" };
 
-  const origin = (process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000").replace(/\/$/, "");
   const { data, error: inviteError } = await admin.auth.admin.inviteUserByEmail(email, {
     data: { first_name: firstName, last_name: lastName, phone: phone || null },
-    redirectTo: `${origin}/auth/callback?next=/reset-password`,
+    // Invite links always land on the set-password page (src/lib/auth/email-link.ts).
+    redirectTo: siteUrl("/auth/callback?next=/reset-password"),
   });
   const memberId = data?.user?.id;
   if (inviteError || !memberId) {

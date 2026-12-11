@@ -5,6 +5,9 @@ import { revalidatePath } from "next/cache";
 import { requireUserId } from "@/lib/auth/current-user";
 import { pushTaskToClickUp } from "@/lib/clickup";
 import { sendEmail } from "@/lib/email";
+import { signerRequestEmail, staffApplicationSubmittedEmail } from "@/lib/email-templates";
+import { siteConfig } from "@/lib/site-config";
+import { siteUrl } from "@/lib/site-url";
 import { getFormDefinition, getFormWorkflow, getWorkflowForms } from "@/lib/form-library";
 import { isDigitalPacketComplete } from "@/lib/digital-form-progress";
 import type { DigitalApplicationDetails, DigitalFormDocument, FormAnnotation, SmartFormField } from "@/lib/digital-form-types";
@@ -26,10 +29,6 @@ export type ActionResult = { ok: true; id: string; message?: string; shareUrl?: 
 
 function clean(value: unknown, max = 500) {
   return String(value ?? "").trim().slice(0, max);
-}
-
-function escapeHtml(value: string) {
-  return value.replace(/[&<>'"]/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" })[character] ?? character);
 }
 
 function sanitizeAnnotations(value: FormAnnotation[]) {
@@ -139,14 +138,16 @@ export async function saveDigitalApplication(input: SaveDigitalApplicationInput)
       title: `Review ${workflow.title}`,
       detail: `${submissionMode === "digital" ? "Digital" : "Uploaded paper"} application packet submitted.`,
       priority: "high",
-      adminUrl: `${process.env.NEXT_PUBLIC_SITE_URL ?? ""}/admin/applications/${data.id}`,
+      adminUrl: siteUrl(`/admin/applications/${data.id}`),
     });
     if (workflow.key === "initial:pra") {
-      const adminUrl = `${process.env.NEXT_PUBLIC_SITE_URL ?? ""}/admin/applications/${data.id}`;
       void sendEmail({
-        to: "abcac@abcac.org",
-        subject: "New Peer Recovery Associate (PR-A) application submitted",
-        html: `<p>A ${submissionMode === "digital" ? "digital" : "uploaded paper"} Peer Recovery Associate (PR-A) application packet has been submitted for review.</p><p><a href="${adminUrl}">Open the application</a></p>`,
+        to: siteConfig.contact.email,
+        ...staffApplicationSubmittedEmail({
+          applicationTitle: "Peer Recovery Associate (PR-A)",
+          submissionMode,
+          adminPath: `/admin/applications/${data.id}`,
+        }),
       });
     }
   }
@@ -155,6 +156,19 @@ export async function saveDigitalApplication(input: SaveDigitalApplicationInput)
   revalidatePath("/account/applications");
   revalidatePath("/admin/applications");
   return { ok: true, id: data.id };
+}
+
+/**
+ * The one signer-request email (first invite and re-send). The link is always
+ * absolute (`siteUrl`) and the same URL is returned for the "copy link" UI.
+ */
+async function emailSignerRequest(input: { token: string; signerName: string; signerEmail: string; signerRole: string }) {
+  const signPath = `/sign/application/${input.token}`;
+  const sent = await sendEmail({
+    to: input.signerEmail,
+    ...signerRequestEmail({ signerName: input.signerName, signerRole: input.signerRole, signPath }),
+  });
+  return { shareUrl: siteUrl(signPath), sent };
 }
 
 export async function inviteApplicationSigner(input: {
@@ -212,13 +226,7 @@ export async function inviteApplicationSigner(input: {
   }).select("id").single();
   if (error || !data?.id) return { ok: false, error: error?.message || "Unable to create the signer request." };
 
-  const origin = (process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000").replace(/\/$/, "");
-  const shareUrl = `${origin}/sign/application/${token}`;
-  const sent = await sendEmail({
-    to: signerEmail,
-    subject: `ABCAC ${signerRole} form request`,
-    html: `<p>Hello ${escapeHtml(signerName)},</p><p>An ABCAC applicant has asked you to complete and sign a portion of an application packet as <strong>${escapeHtml(signerRole)}</strong>.</p><p><a href="${shareUrl}">Open the secure form request</a></p><p>This private link is intended only for you.</p>`,
-  });
+  const { shareUrl, sent } = await emailSignerRequest({ token, signerName, signerEmail, signerRole });
   revalidatePath("/account/forms");
   return { ok: true, id: data.id, shareUrl, message: sent ? "Invitation emailed." : "Invitation created. Copy the secure link to the signer." };
 }
@@ -270,12 +278,11 @@ export async function resendApplicationSigner(requestId: string): Promise<Action
     .eq("id", requestId);
   if (error) return { ok: false, error: error.message };
 
-  const origin = (process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000").replace(/\/$/, "");
-  const shareUrl = `${origin}/sign/application/${token}`;
-  const sent = await sendEmail({
-    to: request.signer_email,
-    subject: `ABCAC ${request.signer_role} form request`,
-    html: `<p>Hello ${escapeHtml(request.signer_name)},</p><p>An ABCAC applicant has asked you to complete and sign a portion of an application packet as <strong>${escapeHtml(request.signer_role)}</strong>.</p><p><a href="${shareUrl}">Open the secure form request</a></p><p>This private link is intended only for you.</p>`,
+  const { shareUrl, sent } = await emailSignerRequest({
+    token,
+    signerName: request.signer_name,
+    signerEmail: request.signer_email,
+    signerRole: request.signer_role,
   });
   revalidatePath("/account/forms");
   return { ok: true, id: requestId, shareUrl, message: sent ? "New invitation emailed." : "New invitation created. Copy the secure link to the signer." };
