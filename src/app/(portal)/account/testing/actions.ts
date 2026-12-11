@@ -3,6 +3,7 @@
 import { requireUserId } from "@/lib/auth/current-user";
 import { isCredentialLevel, isExamCode, isTestingMode } from "@/lib/testing-requests";
 import { createSupabaseAdminClient } from "@/lib/supabase/server";
+import { paymentsEnabled } from "@/lib/feature-flags";
 
 export type TestingRequestInput = {
   purchaserFirstName: string;
@@ -98,6 +99,23 @@ export async function createTestingRequest(input: TestingRequestInput): Promise<
   }).select("id").single();
 
   if (error || !data) return { ok: false, error: error?.message ?? "Could not save your request." };
+
+  // With online payments switched off the Stripe webhook never runs, and it is
+  // the webhook that normally puts a paid request in front of staff. Raise the
+  // staff task here instead so a saved request is not silently left waiting.
+  // Best effort: the request itself is already saved.
+  if (!paymentsEnabled) {
+    const { error: taskError } = await admin.from("member_tasks").insert({
+      member_id: memberId,
+      title: `Exam pre-registration saved (${input.examCode}) — payment pending offline`,
+      detail: `Online payment is switched off. Testing request ${data.id} is saved as awaiting payment. Collect payment by check or money order, then complete SMT pre-registration.`,
+      status: "open",
+      priority: "normal",
+      visible_to_member: false,
+    });
+    if (taskError) console.error("testing request staff task skipped:", taskError.message);
+  }
+
   return { ok: true, id: data.id };
 }
 
