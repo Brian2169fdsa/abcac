@@ -82,8 +82,8 @@ export default async function CheckoutSuccessPage({
           )}
           {isCeu && (
             <li>
-              Submit your workshop materials to <span className="font-semibold text-ink">abcac@abcac.org</span>.
-              Standard review turnaround is 4 weeks.
+              Make sure your workshop materials are attached to your workshop endorsement application in the
+              Member Portal. Standard review turnaround is 4 weeks.
             </li>
           )}
           <li>
@@ -96,7 +96,7 @@ export default async function CheckoutSuccessPage({
         <CtaButton href={portalReturnPath} className="w-full sm:w-auto">
           {destination.label}
         </CtaButton>
-        <CtaButton href="/account" variant="outline" className="w-full sm:w-auto">Go to My Account</CtaButton>
+        <CtaButton href="/account" variant="outline" className="w-full sm:w-auto">Go to Member Portal</CtaButton>
       </div>
     </div>
   );

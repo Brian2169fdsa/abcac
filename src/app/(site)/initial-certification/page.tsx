@@ -149,12 +149,12 @@ const processSteps = [
   {
     icon: Upload,
     title: "Submit your documents",
-    text: "Upload the general and credential-specific forms, education records, experience verification, and supporting documents.",
+    text: "In the Member Portal, upload the general and credential-specific forms, education records, experience verification, and supporting documents.",
   },
   {
     icon: CreditCard,
     title: "Pay the correct fee",
-    text: "Choose in-person testing, remote-proctored testing, or certification-only processing if you already passed the IC&RC exam.",
+    text: "Choose in-person testing, remote-proctored testing, or certification-only processing if you already passed the IC&RC exam. Fees are paid in the Member Portal.",
   },
   {
     icon: BadgeCheck,
@@ -182,7 +182,7 @@ const initialFaqs = [
   },
   {
     q: "How do I submit my application?",
-    a: "Use the secure member portal to complete the application and upload supporting documents. If needed, documents may also be emailed to abcac@abcac.org with your full name and credential in the subject line.",
+    a: "Sign in or create an account in the Member Portal to complete the application, upload supporting documents, and pay the fee. If you have trouble with the portal, contact abcac@abcac.org or 480-980-1770.",
   },
   {
     q: "How long does the certification process take?",
@@ -327,7 +327,7 @@ export default function InitialCertificationPage() {
                       <p className="mt-1 leading-relaxed text-muted">{credential.application}</p>
                     </div>
                     <div className="flex flex-wrap gap-2 pt-1">
-                      <CtaButton href={`/account/forms?workflow=initial%3A${credential.code.toLowerCase()}`} className="w-full justify-center">Start Digital Application <ArrowRight className="h-4 w-4" aria-hidden /></CtaButton>
+                      <CtaButton href={`/account/forms?workflow=initial%3A${credential.code.toLowerCase()}`} className="w-full justify-center">Apply in the Member Portal <ArrowRight className="h-4 w-4" aria-hidden /></CtaButton>
                       {credential.forms.map((form) => (
                         <a
                           key={form.href}
@@ -403,7 +403,7 @@ export default function InitialCertificationPage() {
                   ) : (
                     <div className="flex flex-col gap-2">
                       <CtaButton href="/account/forms?workflow=initial%3Apra" className="w-full justify-center">
-                        Start Digital Application <ArrowRight className="h-4 w-4" aria-hidden />
+                        Apply in the Member Portal <ArrowRight className="h-4 w-4" aria-hidden />
                       </CtaButton>
                       <a href="/forms/library/initial-pra.pdf" target="_blank" rel="noreferrer" className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg border border-brand/20 bg-brand/[0.05] px-3 py-2 text-xs font-semibold text-brand transition-colors hover:bg-brand hover:text-white">
                         <FileCheck2 className="h-3.5 w-3.5" aria-hidden /> Download the PR-A Application Manual
@@ -420,7 +420,7 @@ export default function InitialCertificationPage() {
 
           <div className="mt-8 grid gap-4 rounded-3xl bg-info p-6 text-white sm:p-8 md:grid-cols-3">
             {[
-              { icon: FileCheck2, title: "Application guidance", text: "Complete the general and credential-specific forms, upload required documents, and submit payment." },
+              { icon: FileCheck2, title: "Application guidance", text: "Complete the general and credential-specific forms, upload required documents, and submit payment in the Member Portal." },
               { icon: BookOpen, title: "Study materials", text: "Use recommended textbooks, online courses, and practice exams for your credential and IC&RC exam." },
               { icon: Clock3, title: "Exam information", text: "Schedule through Prometric after pre-registration and watch for an SMT email within 7 days." },
             ].map((item) => {
@@ -443,20 +443,20 @@ export default function InitialCertificationPage() {
             <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-white/10"><Upload className="h-6 w-6" aria-hidden /></span>
             <h2 className="mt-6 text-3xl text-white">Submit your documentation</h2>
             <p className="mt-4 leading-relaxed text-white/70">
-              The fastest process is to submit your completed application and supporting documents through the secure member portal. Make sure every file is clear, complete, and labeled with your full name.
+              Submit your completed application and supporting documents in the Member Portal. Make sure every file is clear, complete, and labeled with your full name.
             </p>
             <p className="mt-4 leading-relaxed text-white/70">
-              You may also email documents to <a href={siteConfig.contact.emailHref} className="font-semibold text-white underline underline-offset-4">{siteConfig.contact.email}</a>. Include your full name and credential in the subject line. Questions? Call <a href={siteConfig.contact.phoneHref} className="font-semibold text-white underline underline-offset-4">{siteConfig.contact.phone}</a>.
+              Complete the application online, or download the paper forms and upload the completed copies after you sign in. Questions? Email <a href={siteConfig.contact.emailHref} className="font-semibold text-white underline underline-offset-4">{siteConfig.contact.email}</a> or call <a href={siteConfig.contact.phoneHref} className="font-semibold text-white underline underline-offset-4">{siteConfig.contact.phone}</a>.
             </p>
-            <CtaButton href="/account/forms" size="lg" className="mt-7 w-full bg-white text-info hover:bg-white/90 sm:w-auto">Choose Digital or Paper Application</CtaButton>
-            <CtaButton href="#payment-options" variant="outline" size="lg" className="mt-3 w-full border-white text-white hover:bg-white hover:text-info sm:w-auto">View Secure Payment Options</CtaButton>
+            <CtaButton href="/account/forms" size="lg" className="mt-7 w-full bg-white text-info hover:bg-white/90 sm:w-auto">Sign In to Apply</CtaButton>
+            <CtaButton href="#payment-options" variant="outline" size="lg" className="mt-3 w-full border-white text-white hover:bg-white hover:text-info sm:w-auto">View Fee Options</CtaButton>
           </div>
 
           <div id="payment-options" className="scroll-mt-28 rounded-3xl border border-line bg-bg p-6 sm:p-8">
             <p className="text-sm font-semibold uppercase tracking-[0.14em] text-brand">Application &amp; Exam Fees</p>
             <h2 className="mt-3 text-3xl">Already submitted your documentation?</h2>
-            <p className="mt-4 text-muted">Choose the payment option that matches your testing plan. Payment confirms your intent to complete the certification process and starts official review and scheduling.</p>
-            <CtaButton href="/certification-payment" size="lg" className="mt-6 w-full justify-center">Open Secure Payment Page <ArrowRight className="h-4 w-4" aria-hidden /></CtaButton>
+            <p className="mt-4 text-muted">Choose the fee option that matches your testing plan, then pay it from your application in the Member Portal. This website does not take payments. Payment confirms your intent to complete the certification process and starts official review and scheduling.</p>
+            <CtaButton href="/certification-payment" size="lg" className="mt-6 w-full justify-center">Compare Fee Options <ArrowRight className="h-4 w-4" aria-hidden /></CtaButton>
             <div className="mt-7 grid gap-4 md:grid-cols-3">
               {full && (
                 <div className="flex flex-col rounded-2xl border border-line bg-surface p-5">

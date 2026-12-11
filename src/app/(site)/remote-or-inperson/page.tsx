@@ -8,7 +8,7 @@ import { getProductBySlug } from "@/lib/catalog";
 
 export const metadata: Metadata = {
   title: "Remote or In-Person",
-  description: "Choose between a remote-proctored IC&RC exam via Prometric's ProProctor platform or in-person testing at an authorized site. Your registration is not complete until payment.",
+  description: "Choose between a remote-proctored IC&RC exam via Prometric's ProProctor platform or in-person testing at an authorized site. Your registration is not complete until payment, which is made in the Member Portal.",
 };
 
 export default function RemoteOrInPersonPage() {
@@ -20,7 +20,7 @@ export default function RemoteOrInPersonPage() {
       <PageHero
         eyebrow="Exam Mode"
         title="Remote or In-Person?"
-        intro="Your registration is not complete until payment. Select the option that best fits your needs and complete checkout to finish."
+        intro="Your registration is not complete until payment. Select the option that best fits your needs, then sign in to the Member Portal to pre-register and pay."
       />
       <Section>
         <div className="grid gap-6 md:grid-cols-2">

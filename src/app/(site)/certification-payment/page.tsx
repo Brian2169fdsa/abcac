@@ -6,9 +6,9 @@ import { PriceTag } from "@/components/price-tag";
 import { getProductBySlug } from "@/lib/catalog";
 
 export const metadata: Metadata = {
-  title: "Initial Certification Payment",
+  title: "Initial Certification Fees",
   description:
-    "Compare ABCAC initial certification payment options for in-person testing, remote-proctored testing, or certification-only processing.",
+    "Compare ABCAC initial certification fee options for in-person testing, remote-proctored testing, or certification-only processing. Fees are paid in the Member Portal.",
 };
 
 const options = [
@@ -51,14 +51,14 @@ export default function CertificationPaymentPage() {
           <div>
             <div className="inline-flex items-center gap-2 rounded-full border border-brand/15 bg-brand/[0.06] px-3.5 py-2 text-xs font-semibold text-brand">
               <LockKeyhole className="h-4 w-4" aria-hidden />
-              Secure Stripe checkout
+              Paid in the Member Portal
             </div>
             <p className="mt-5 text-sm font-semibold uppercase tracking-[0.14em] text-accent-strong">Initial Certification Fees</p>
-            <h1 className="mt-3 max-w-[15ch] text-[clamp(2.5rem,4vw,4.25rem)] tracking-[-0.035em]">Choose the payment that matches your path</h1>
+            <h1 className="mt-3 max-w-[15ch] text-[clamp(2.5rem,4vw,4.25rem)] tracking-[-0.035em]">Choose the fee option that matches your path</h1>
             <p className="mt-5 max-w-xl text-lg leading-relaxed text-muted">
-              Submit your application documents in the member portal first. Then select the package that matches your exam plan; ABCAC keeps the application, payment, receipt, and review status connected.
+              This page lists the fees only. No payment is taken on this website. Sign in or create a Member Portal account, submit your application documents there, then pay for the package that matches your exam plan. ABCAC keeps the application, payment, receipt, and review status connected.
             </p>
-            <CtaButton href="#payment-options" size="lg" className="mt-7 w-full justify-center sm:w-auto">Compare Payment Options <ArrowRight className="h-4 w-4" aria-hidden /></CtaButton>
+            <CtaButton href="#payment-options" size="lg" className="mt-7 w-full justify-center sm:w-auto">Compare Fee Options <ArrowRight className="h-4 w-4" aria-hidden /></CtaButton>
           </div>
           <div className="relative aspect-[16/9] overflow-hidden rounded-3xl border border-line bg-info shadow-[0_30px_70px_-38px_rgba(13,34,63,0.55)]">
             <Image
@@ -77,9 +77,9 @@ export default function CertificationPaymentPage() {
       <section id="payment-options" className="scroll-mt-24 bg-bg">
         <div className="mx-auto w-full max-w-[90rem] px-5 py-14 sm:px-8 sm:py-16 lg:px-12 lg:py-24">
           <div className="mx-auto max-w-3xl text-center">
-            <p className="text-sm font-semibold uppercase tracking-[0.14em] text-brand">Payment Options</p>
+            <p className="text-sm font-semibold uppercase tracking-[0.14em] text-brand">Fee Options</p>
             <h2 className="mt-3 text-3xl sm:text-4xl">Select one certification package</h2>
-            <p className="mt-4 text-lg text-muted">Each package opens a review page and then the sign-in or account-creation gateway. Stripe checkout is available only after the required application packet has been submitted.</p>
+            <p className="mt-4 text-lg text-muted">Each button takes you to the Member Portal, where you sign in or create an account. Payment is made there, after the required application packet has been submitted.</p>
           </div>
           <div className="mt-10 grid gap-5 lg:grid-cols-3">
             {products.map(({ product, eyebrow, title, description, button, featured }) => (
@@ -114,16 +114,16 @@ export default function CertificationPaymentPage() {
             <h2 className="mt-5 text-2xl">Before you pay</h2>
             <ul className="mt-5 space-y-3 text-muted">
               <li>Complete the general and credential-specific application manuals.</li>
-              <li>Upload your education, experience, and supporting documentation.</li>
+              <li>Upload your education, experience, and supporting documentation in the Member Portal.</li>
               <li>Confirm whether your exam will be in person, remote, or already completed.</li>
             </ul>
             <CtaButton href="/initial-certification#credentials" variant="outline" className="mt-6">Review Applications</CtaButton>
           </div>
           <div className="rounded-3xl bg-info p-6 text-white sm:p-8">
             <ShieldCheck className="h-7 w-7 text-white" aria-hidden />
-            <h2 className="mt-5 text-2xl text-white">How secure payment works</h2>
+            <h2 className="mt-5 text-2xl text-white">How payment works</h2>
             <p className="mt-4 leading-relaxed text-white/70">
-              Your package review page sends you through the member gateway. After the submitted application is verified, Stripe securely collects card details and ABCAC links the payment and receipt to that exact application.
+              All payments are made inside the Member Portal, never on this public website. After your submitted application is verified, you pay by card from your member account and ABCAC links the payment and receipt to that exact application.
             </p>
             <p className="mt-4 text-sm text-white/60">Do not email card numbers or include payment details in uploaded documents.</p>
           </div>

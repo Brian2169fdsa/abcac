@@ -36,13 +36,13 @@ export function CertificationSyncStart({ label = "Start Your Sync Request" }: { 
               <Link href="/account/certification-sync?mode=digital" className="group rounded-2xl border border-brand/20 bg-brand/[0.04] p-5 transition hover:-translate-y-0.5 hover:border-brand/40 hover:shadow-lg">
                 <span className="inline-flex h-11 w-11 items-center justify-center rounded-xl bg-brand text-white"><Laptop className="h-5 w-5" aria-hidden /></span>
                 <h3 className="mt-4 text-lg">Fill it out digitally</h3>
-                <p className="mt-2 text-sm leading-relaxed text-muted">Save your progress, return later, sign online, and continue to payment.</p>
+                <p className="mt-2 text-sm leading-relaxed text-muted">Save your progress, return later, sign online, and pay in the Member Portal.</p>
                 <span className="mt-4 inline-flex font-semibold text-brand">Continue online →</span>
               </Link>
               <div className="rounded-2xl border border-line bg-bg p-5">
                 <span className="inline-flex h-11 w-11 items-center justify-center rounded-xl bg-info text-white"><FileText className="h-5 w-5" aria-hidden /></span>
                 <h3 className="mt-4 text-lg">Use the paper form</h3>
-                <p className="mt-2 text-sm leading-relaxed text-muted">Print the official form, complete it, then sign in to upload and pay.</p>
+                <p className="mt-2 text-sm leading-relaxed text-muted">Print the official form, complete it, then sign in to the Member Portal to upload and pay.</p>
                 <div className="mt-4 flex flex-col gap-2">
                   <a href="/forms/certification-synchronization-request.pdf" download className="inline-flex items-center gap-2 font-semibold text-brand hover:underline"><Download className="h-4 w-4" aria-hidden /> Download form</a>
                   <Link href="/account/certification-sync?mode=paper" className="font-semibold text-brand hover:underline">Upload completed form →</Link>

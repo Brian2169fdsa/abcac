@@ -53,7 +53,7 @@ const processSteps = [
   {
     icon: CreditCard,
     title: "Pay the renewal fee",
-    text: "Complete the standard two-year renewal payment through ABCAC’s secure Stripe checkout to begin final processing.",
+    text: "Pay the standard two-year renewal fee from your Member Portal account to begin final processing.",
   },
 ];
 
@@ -107,7 +107,7 @@ const renewalFaqs = [
   },
   {
     q: "What is the renewal fee?",
-    a: "The standard fee is $150 for a new two-year ABCAC credential. Payment is processed through ABCAC’s secure Stripe checkout.",
+    a: "The standard fee is $150 for a new two-year ABCAC credential. Payment is made in the Member Portal after you sign in.",
   },
   {
     q: "What are the requirements for certification renewal?",
@@ -154,7 +154,7 @@ export default function CertificationRenewalPage() {
               <CtaButton href="#renewal-requirements" variant="outline" size="lg" className="w-full justify-center sm:w-auto">Review Requirements</CtaButton>
             </div>
             <ul className="mt-7 flex flex-wrap gap-x-5 gap-y-3 text-sm font-semibold text-ink">
-              {["Renew every two years", "Ethics + Cultural Diversity", "Secure Stripe payment"].map((item) => (
+              {["Renew every two years", "Ethics + Cultural Diversity", "Pay in the Member Portal"].map((item) => (
                 <li key={item} className="flex items-center gap-1.5">
                   <CheckCircle2 className="h-4 w-4 fill-brand/10 text-brand" aria-hidden />
                   {item}
@@ -193,7 +193,7 @@ export default function CertificationRenewalPage() {
               Renewal keeps your certification active and recognized while supporting accountability and continued growth in addiction counseling, peer recovery, prevention, criminal justice, and clinical supervision.
             </p>
             <p className="mt-4 leading-relaxed text-muted">
-              Submit your continuing education, confirm any required supervised hours, update your contact information, and complete payment through one organized process.
+              Submit your continuing education, confirm any required supervised hours, update your contact information, and complete payment in the Member Portal through one organized process.
             </p>
             <p className="mt-5 font-semibold text-ink">Stay certified. Stay connected. Stay ready to serve.</p>
           </div>
@@ -286,7 +286,7 @@ export default function CertificationRenewalPage() {
           <div className="max-w-3xl">
             <p className="text-sm font-semibold uppercase tracking-[0.14em] text-brand">Renewal Tracks</p>
             <h2 className="mt-3 text-3xl sm:text-4xl">Prepare the packet for your credential</h2>
-            <p className="mt-4 text-lg text-muted">Please select the appropriate recertification form for your current credential. Download and complete the form, then continue to the submission section below to upload your documents and submit payment.</p>
+            <p className="mt-4 text-lg text-muted">Please select the appropriate recertification form for your current credential. Sign in or create a Member Portal account to complete the form online, or download the paper form and upload the completed copy in the portal. Documents and payment are both submitted there.</p>
           </div>
           <div className="mt-10 grid gap-5 md:grid-cols-2 xl:grid-cols-3">
             {renewalTracks.map((track) => (
@@ -299,7 +299,7 @@ export default function CertificationRenewalPage() {
                   </div>
                   <h3 className="mt-4 text-xl">{track.title}</h3>
                   <p className="mt-3 flex-1 text-sm leading-relaxed text-muted">{track.description}</p>
-                  <CtaButton href={`/account/forms?workflow=${encodeURIComponent(track.workflowKey)}`} className="mt-5 w-full">Complete Digitally <ArrowRight className="h-4 w-4" aria-hidden /></CtaButton>
+                  <CtaButton href={`/account/forms?workflow=${encodeURIComponent(track.workflowKey)}`} className="mt-5 w-full">Complete in the Member Portal <ArrowRight className="h-4 w-4" aria-hidden /></CtaButton>
                   <CtaButton href={track.formHref} variant="outline" className="mt-3 w-full">Download Paper Form <FileCheck2 className="h-4 w-4" aria-hidden /></CtaButton>
                 </div>
               </article>
@@ -314,26 +314,26 @@ export default function CertificationRenewalPage() {
             <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-white/10"><Upload className="h-6 w-6" aria-hidden /></span>
             <h2 className="mt-6 text-3xl text-white">Submit your renewal documentation</h2>
             <p className="mt-4 leading-relaxed text-white/70">
-              Upload your completed recertification form and Continuing Education Unit certificates through the secure renewal form. Make sure every file is clear, complete, and labeled with your full name to avoid processing delays.
+              Upload your completed recertification form and Continuing Education Unit certificates in the Member Portal. Make sure every file is clear, complete, and labeled with your full name to avoid processing delays.
             </p>
             <ol className="mt-5 space-y-3 text-sm leading-relaxed text-white/75">
               <li><strong className="text-white">1. Name:</strong> Enter your full name exactly as it appears on your certification.</li>
               <li><strong className="text-white">2. File upload:</strong> Upload your completed renewal packet and all required CE certificates.</li>
               <li><strong className="text-white">3. Certification number:</strong> Enter your current certification number so the team can identify your record.</li>
             </ol>
-            <p className="mt-5 leading-relaxed text-white/70">Once every field is complete, submit the form to send your documents to ABCAC. Questions? Email <a href={siteConfig.contact.emailHref} className="font-semibold text-white underline underline-offset-4">{siteConfig.contact.email}</a>.</p>
-            <CtaButton href="/account/forms" size="lg" className="mt-7 w-full bg-white text-info hover:bg-white/90 sm:w-auto">Open Digital Forms Center</CtaButton>
+            <p className="mt-5 leading-relaxed text-white/70">Once every field is complete, submit the form in the portal to send your documents to ABCAC. Questions? Email <a href={siteConfig.contact.emailHref} className="font-semibold text-white underline underline-offset-4">{siteConfig.contact.email}</a>.</p>
+            <CtaButton href="/account/forms" size="lg" className="mt-7 w-full bg-white text-info hover:bg-white/90 sm:w-auto">Sign In to Submit Documents</CtaButton>
           </div>
 
           <div className="rounded-3xl border border-line bg-surface p-6 sm:p-8">
             <div className="flex flex-col justify-between gap-6 sm:flex-row sm:items-start">
               <div>
-                <p className="text-sm font-semibold uppercase tracking-[0.14em] text-brand">Secure Renewal Payment</p>
+                <p className="text-sm font-semibold uppercase tracking-[0.14em] text-brand">Renewal Payment</p>
                 <h2 className="mt-3 text-3xl">Already submitted your documentation?</h2>
               </div>
-              <span className="inline-flex items-center gap-2 rounded-full bg-success/10 px-3 py-1.5 text-xs font-semibold text-success"><ShieldCheck className="h-4 w-4" aria-hidden /> Stripe checkout</span>
+              <span className="inline-flex items-center gap-2 rounded-full bg-success/10 px-3 py-1.5 text-xs font-semibold text-success"><ShieldCheck className="h-4 w-4" aria-hidden /> Paid in the Member Portal</span>
             </div>
-            <p className="mt-4 text-muted">Complete payment after submitting your renewal materials. Payment confirms your intent to renew and allows ABCAC to begin final processing.</p>
+            <p className="mt-4 text-muted">Complete payment in the Member Portal after submitting your renewal materials. This website does not take payments. Payment confirms your intent to renew and allows ABCAC to begin final processing.</p>
             {renewal && (
               <div className="mt-7 rounded-2xl border border-brand/20 bg-bg p-6">
                 <div className="flex flex-col justify-between gap-5 sm:flex-row sm:items-center">
@@ -342,7 +342,7 @@ export default function CertificationRenewalPage() {
                     <PriceTag product={renewal} className="mt-2 text-3xl font-semibold text-brand" />
                     <p className="mt-2 max-w-xl text-sm text-muted">Includes renewal application processing, CE-document review, and issuance of a new two-year credential when approved.</p>
                   </div>
-                  <CtaButton href="/account/certification" size="lg" className="w-full shrink-0 sm:w-auto">Continue Renewal in Portal</CtaButton>
+                  <CtaButton href="/account/certification" size="lg" className="w-full shrink-0 sm:w-auto">Sign In to Pay Renewal Fee</CtaButton>
                 </div>
               </div>
             )}
@@ -401,7 +401,7 @@ export default function CertificationRenewalPage() {
         <div className="relative mx-auto flex w-full max-w-[80rem] flex-col items-start justify-between gap-6 px-5 py-12 sm:px-8 md:flex-row md:items-center lg:px-10 lg:py-16">
           <div>
             <h2 className="text-3xl text-white">Ready to keep your credential active?</h2>
-            <p className="mt-2 text-white/70">Prepare your renewal packet, upload your CE certificates, and complete secure payment.</p>
+            <p className="mt-2 text-white/70">Prepare your renewal packet, upload your CE certificates, and complete payment in the Member Portal.</p>
           </div>
           <div className="flex w-full flex-col gap-3 sm:w-auto sm:flex-row">
             <CtaButton href="/account/certification" size="lg" className="w-full sm:w-auto">Start Your Renewal</CtaButton>

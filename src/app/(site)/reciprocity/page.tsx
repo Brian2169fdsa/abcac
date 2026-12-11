@@ -247,7 +247,7 @@ export default function ReciprocityPage() {
                 <ol className="mt-6 space-y-3 text-sm text-muted">
                   <li className="flex gap-3"><span className="font-semibold text-brand">01</span> Confirm the destination board accepts your credential and review its local requirements.</li>
                   <li className="flex gap-3"><span className="font-semibold text-brand">02</span> Submit the destination board and contact details through your ABCAC account.</li>
-                  <li className="flex gap-3"><span className="font-semibold text-brand">03</span> Complete the secure transfer payment after submitting the request.</li>
+                  <li className="flex gap-3"><span className="font-semibold text-brand">03</span> Pay the transfer fee in the Member Portal after submitting the request.</li>
                 </ol>
                 {transferProduct && (
                   <div className="mt-6 rounded-2xl border border-brand/20 bg-brand/[0.05] p-4">

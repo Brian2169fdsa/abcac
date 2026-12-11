@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Image from "next/image";
+import Link from "next/link";
 import {
   Award,
   BadgeCheck,
@@ -304,7 +305,8 @@ export default function HomePage() {
             If you would like a printed copy of your certificate, one can be requested for a $25 processing and mailing
             fee. If you have questions, contact our office at{" "}
             <a href={siteConfig.contact.emailHref} className="font-semibold text-brand">{siteConfig.contact.email}</a>{" "}
-            or submit your request through the ABCAC portal.
+            or request and pay for it in the{" "}
+            <Link href="/account/payments?product=printed-certificate-copy" className="font-semibold text-brand">Member Portal</Link>.
             </p>
             <p className="mt-3 text-muted">
             This change allows ABCAC to deliver certificates faster, reduce administrative processing time, and support

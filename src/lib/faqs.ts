@@ -23,7 +23,7 @@ export const FAQS: Faq[] = [
   },
   {
     q: "How do I start the certification process?",
-    a: "Start by choosing your credential type (e.g., CAC, AADC, CPRS) and reviewing the requirements. Then submit your application and supporting documents through our secure portal. ABCAC will review your materials and guide you through the next steps toward certification. We're here to help every step of the way.",
+    a: "Start by choosing your credential type (e.g., CAC, AADC, CPRS) and reviewing the requirements. Then sign in or create an account and submit your application, supporting documents, and payment in the Member Portal. ABCAC will review your materials and guide you through the next steps toward certification. We're here to help every step of the way.",
   },
   {
     q: "Can I talk to someone if I need help?",
@@ -37,7 +37,7 @@ export const EXTRA_FAQS: Faq[] = [
   { q: "What does the IC&RC exam look like?", a: "IC&RC exams are computer-based and use multiple-choice questions, but the length varies by designation. ADC, AADC, CS, and PS are 150 questions in 3 hours; CCJP is 60 questions in 1.5 hours; and PR is 75 questions in 2 hours. A 90-day waiting period applies before a retake." },
   { q: "Can I take the exam remotely?", a: "Yes. ABCAC offers in-person testing and a remote-proctored option through Prometric's ProProctor platform. Remote candidates must pass the system-readiness check and meet strict room, equipment, identification, and security requirements." },
   { q: "How do I move my credential to or from Arizona?", a: "First contact the destination IC&RC member board to confirm its requirements. Then request the official reciprocity application from the board where you are currently credentialed. The IC&RC fee is $150 per credential, and the destination board may charge additional fees." },
-  { q: "How long does CEU workshop endorsement take?", a: "Standard review turnaround is 4 weeks. Submit your workshop materials to abcac@abcac.org and pay the fee tier matching your total contact hours." },
+  { q: "How long does CEU workshop endorsement take?", a: "Standard review turnaround is 4 weeks. Submit your workshop materials and pay the fee tier matching your total contact hours in the Member Portal." },
   { q: "Will I receive a paper certificate?", a: "ABCAC issues official digital certificates upon approval or renewal. A printed copy can be requested for a $25 processing and mailing fee." },
 ];
 

@@ -64,7 +64,7 @@ const steps = [
   {
     icon: CircleDollarSign,
     title: "Complete one-time payment",
-    text: "Pay the calculated fee — $15 for each month moved forward — securely online to send your request to ABCAC for review.",
+    text: "Pay the calculated fee — $15 for each month moved forward — in the Member Portal to send your request to ABCAC for review.",
   },
 ];
 
@@ -83,7 +83,7 @@ export default function CertificationSyncPage() {
             <p className="mt-5 text-sm font-semibold uppercase tracking-[0.14em] text-accent-strong">Certification management</p>
             <h1 className="mt-3 max-w-[15ch] text-[clamp(2.65rem,5vw,4.7rem)] tracking-[-0.04em]">Sync Your ABCAC Certifications</h1>
             <p className="mt-5 max-w-2xl text-lg leading-relaxed text-muted">
-              Align staggered ABCAC credential expiration dates into one easier renewal cycle. You pay a one-time $15 fee for each month an earlier credential is moved forward.
+              Align staggered ABCAC credential expiration dates into one easier renewal cycle. You pay a one-time $15 fee for each month an earlier credential is moved forward. Requests and payment are completed in the Member Portal.
             </p>
             <div className="mt-7 flex flex-col gap-3 sm:flex-row">
               <CtaButton href="#calculator" size="lg" className="w-full justify-center sm:w-auto">Calculate Your Fee</CtaButton>
@@ -186,7 +186,7 @@ export default function CertificationSyncPage() {
       <FaqSection
         eyebrow="Certification Sync FAQ"
         title="Questions before you sync"
-        intro="Confirm the quantity before checkout and contact ABCAC whenever two credential dates do not align cleanly by month."
+        intro="Confirm the number of months in the Member Portal before you pay, and contact ABCAC whenever two credential dates do not align cleanly by month."
         items={syncFaqs}
         actions={<CtaButton href={siteConfig.contact.emailHref} size="lg" className="bg-white text-info hover:bg-white/90">Contact ABCAC</CtaButton>}
       />

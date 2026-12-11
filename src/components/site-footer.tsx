@@ -6,6 +6,9 @@ import { BrandLogo } from "@/components/brand-logo";
 import { CtaButton } from "@/components/cta-button";
 
 const quickLinks = [
+  { label: "Member Portal Sign In", href: "/account" },
+  { label: "Create an Account", href: "/signup" },
+  { label: "Fees", href: "/store" },
   { label: "Sync Your Certs", href: "/certification-sync" },
   { label: "Verify a Certification", href: "/verify" },
   { label: "Counselor Directory", href: "/directory" },
@@ -25,7 +28,7 @@ export function SiteFooter() {
           <div>
             <p className="text-xs font-bold uppercase tracking-[0.18em] text-white/50">Move your career forward</p>
             <h2 className="mt-3 max-w-2xl text-3xl text-white sm:text-4xl">Ready for your next ABCAC credential step?</h2>
-            <p className="mt-4 max-w-2xl text-white/60">Start an application, renew your certification, or sign in to manage work already in progress.</p>
+            <p className="mt-4 max-w-2xl text-white/60">Applications, renewals, exam registration, documents, and payments are all handled in the Member Portal. Sign in or create an account to get started.</p>
           </div>
           <div className="flex flex-col gap-3 sm:flex-row lg:flex-col xl:flex-row">
             <CtaButton href="/account" size="lg" className="bg-white text-brand hover:bg-white/90">

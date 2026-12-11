@@ -54,7 +54,7 @@ export const MENU: MegaGroup[] = [
     ],
   },
   {
-    label: "CEU & Store",
+    label: "CEU & Fees",
     featured: {
       title: "Sync your certifications",
       text: "Move multiple ABCAC credentials to one unified renewal date with one clear request.",
@@ -64,7 +64,7 @@ export const MENU: MegaGroup[] = [
     links: [
       { label: "CEU Endorsement", href: "/ceu", desc: "Provider fees and workshop endorsement tiers.", image: "/brand/menu/services-atlas.png", imagePosition: "50% 50%" },
       { label: "Sync Your Certs", href: "/certification-sync", desc: "Align your renewal dates.", image: "/brand/menu/services-atlas.png", imagePosition: "100% 50%" },
-      { label: "Store", href: "/store", desc: "All certification & exam payments.", image: "/brand/menu/services-atlas.png", imagePosition: "0% 100%" },
+      { label: "Fees", href: "/store", desc: "Fee list. Pay in the Member Portal.", image: "/brand/menu/services-atlas.png", imagePosition: "0% 100%" },
       { label: "Counselor Directory", href: "/directory", desc: "Browse certified counselors in good standing.", image: "/brand/menu/services-atlas.png", imagePosition: "50% 100%" },
       { label: "FAQ", href: "/faq", desc: "Answers to common questions.", image: "/brand/menu/services-atlas.png", imagePosition: "100% 100%" },
     ],

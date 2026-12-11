@@ -83,7 +83,7 @@ const testingSteps = [
   {
     icon: FileCheck2,
     title: "Register and pay",
-    text: "Complete the ABCAC checkout for your selected exam mode. Payment starts the official pre-registration process.",
+    text: "Sign in to the Member Portal, pre-register for your selected exam mode, and pay there. Payment starts the official pre-registration process.",
   },
   {
     icon: CalendarCheck2,
@@ -111,7 +111,7 @@ const remoteRequirements = [
 const testingFaqs = [
   {
     q: "How do I register for an IC&RC exam through ABCAC?",
-    a: "First confirm you are eligible to test. AZBBHE licensure applicants must wait for authorization from the Board. Then choose the correct exam and testing mode, complete payment through ABCAC, and watch for the scheduling email sent after pre-registration.",
+    a: "First confirm you are eligible to test. AZBBHE licensure applicants must wait for authorization from the Board. Then choose the correct exam and testing mode, pre-register and pay in the ABCAC Member Portal, and watch for the scheduling email sent after pre-registration.",
   },
   {
     q: "Where can I take the exam?",
@@ -166,7 +166,7 @@ export default function TestingPage() {
               <CtaButton href="#license-map" variant="outline" size="lg" className="w-full justify-center sm:w-auto">Match Your License</CtaButton>
             </div>
             <ul className="mt-7 flex flex-wrap gap-x-5 gap-y-3 text-sm font-semibold text-ink">
-              {["AZBBHE licensure support", "In-person or remote", "Secure Stripe checkout"].map((item) => (
+              {["AZBBHE licensure support", "In-person or remote", "Register and pay in the Member Portal"].map((item) => (
                 <li key={item} className="flex items-center gap-1.5">
                   <CheckCircle2 className="h-4 w-4 fill-brand/10 text-brand" aria-hidden />
                   {item}
@@ -344,7 +344,7 @@ export default function TestingPage() {
               </article>
             )}
           </div>
-          <p className="mx-auto mt-6 max-w-3xl text-center text-sm text-muted">Create or sign in to your ABCAC account to save the request. After payment, ABCAC completes SMT pre-registration and notifies you in the portal and by email. Want an ABCAC professional credential with your exam? Add it for only $150.00 more during pre-registration.</p>
+          <p className="mx-auto mt-6 max-w-3xl text-center text-sm text-muted">Exam registration and payment are completed in the Member Portal, not on this website. Create or sign in to your ABCAC account to save the request. After payment, ABCAC completes SMT pre-registration and notifies you in the portal and by email. Want an ABCAC professional credential with your exam? Add it for only $150.00 more during pre-registration.</p>
         </div>
       </section>
 
@@ -443,7 +443,7 @@ export default function TestingPage() {
               <li className="flex gap-2"><CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-success" aria-hidden /> Wait for approval before scheduling your examination.</li>
             </ul>
             <div className="mt-7 flex flex-col gap-3 sm:flex-row sm:flex-wrap">
-              <CtaButton href="/account/forms?workflow=testing%3Aaccommodations" size="lg" className="w-full sm:w-auto">Complete Digital Form</CtaButton>
+              <CtaButton href="/account/forms?workflow=testing%3Aaccommodations" size="lg" className="w-full sm:w-auto">Complete Form in the Member Portal</CtaButton>
               <CtaButton href="/forms/library/testing-special-accommodations.pdf" variant="outline" size="lg" className="w-full sm:w-auto">Download Paper Form</CtaButton>
             </div>
           </article>
@@ -532,7 +532,7 @@ export default function TestingPage() {
           <MonitorCheck className="h-10 w-10 text-brand" aria-hidden />
           <div>
             <h2 className="text-3xl sm:text-4xl">Ready to register for your exam?</h2>
-            <p className="mx-auto mt-3 max-w-2xl text-lg text-muted">Confirm authorization, choose your testing mode, and complete secure payment to begin pre-registration.</p>
+            <p className="mx-auto mt-3 max-w-2xl text-lg text-muted">Confirm authorization, choose your testing mode, and pay in the Member Portal to begin pre-registration.</p>
           </div>
           <CtaButton href="#exam-options" size="lg" className="w-full sm:w-auto">Choose Your Testing Option <ArrowRight className="h-4 w-4" aria-hidden /></CtaButton>
         </div>

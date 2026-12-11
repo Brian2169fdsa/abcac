@@ -12,7 +12,7 @@ export function generateStaticParams() {
 
 export function generateMetadata({ params }: { params: { slug: string } }): Metadata {
   const product = getProductBySlug(params.slug);
-  if (!product) return { title: "Product not found" };
+  if (!product) return { title: "Fee not found" };
   return { title: product.name, description: product.short };
 }
 
@@ -27,7 +27,7 @@ export default function ProductPage({
   return (
     <div className="mx-auto w-full max-w-content px-5 py-12 md:px-8 md:py-16">
       <Link href="/store" className="mb-6 inline-flex items-center gap-1 text-sm font-semibold text-brand hover:text-brand-600">
-        <ArrowLeft className="h-4 w-4" aria-hidden /> Back to store
+        <ArrowLeft className="h-4 w-4" aria-hidden /> Back to all fees
       </Link>
 
       <div className="grid gap-8 lg:grid-cols-[1.4fr_1fr] lg:gap-10">

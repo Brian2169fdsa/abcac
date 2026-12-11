@@ -59,12 +59,12 @@ const endorsementSteps = [
   {
     icon: Upload,
     title: "Submit the materials",
-    text: "Email the completed application and supporting materials to ABCAC before completing payment.",
+    text: "Sign in to the Member Portal and submit the completed application and supporting materials before completing payment.",
   },
   {
     icon: CreditCard,
-    title: "Pay through Stripe",
-    text: "Use the secure checkout for the correct fee tier. Standard review turnaround is up to four weeks.",
+    title: "Pay in the Member Portal",
+    text: "Pay the correct fee tier from your member account. Standard review turnaround is up to four weeks.",
   },
 ];
 
@@ -195,7 +195,7 @@ export default function CeuPage() {
           <div className="rounded-3xl border border-brand/20 bg-bg p-7 shadow-[0_24px_65px_-48px_rgba(13,34,63,0.5)] sm:p-9">
             <div className="flex items-center justify-between gap-5">
               <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-brand/10 text-brand"><CalendarCheck2 className="h-6 w-6" aria-hidden /></span>
-              <span className="inline-flex items-center gap-2 rounded-full bg-success/10 px-3 py-1.5 text-xs font-semibold text-success"><ShieldCheck className="h-4 w-4" aria-hidden /> Stripe checkout</span>
+              <span className="inline-flex items-center gap-2 rounded-full bg-success/10 px-3 py-1.5 text-xs font-semibold text-success"><ShieldCheck className="h-4 w-4" aria-hidden /> Paid in the Member Portal</span>
             </div>
             <h3 className="mt-6 text-2xl">Annual CEU Provider Fee</h3>
             {annual && <PriceTag product={annual} className="mt-3 text-4xl font-semibold text-brand" />}
@@ -204,7 +204,7 @@ export default function CeuPage() {
               <li className="flex gap-2"><CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-success" aria-hidden /> Required to maintain active approved-provider status.</li>
               <li className="flex gap-2"><CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-success" aria-hidden /> Nonpayment may result in removal from the active provider list.</li>
             </ul>
-            {annual && <CtaButton href={`/account/payments?product=${annual.slug}`} size="lg" className="mt-7 w-full">Submit Annual Provider Fee</CtaButton>}
+            {annual && <CtaButton href={`/account/payments?product=${annual.slug}`} size="lg" className="mt-7 w-full">Pay Annual Provider Fee in the Member Portal</CtaButton>}
             <p className="mt-4 text-center text-xs text-muted">Questions? Call {siteConfig.contact.phone} or email {siteConfig.contact.email}.</p>
           </div>
         </div>
@@ -276,9 +276,9 @@ export default function CeuPage() {
           <div className="rounded-3xl bg-gradient-to-br from-info to-[#17365c] p-7 text-white sm:p-9">
             <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-white/10"><FileCheck2 className="h-6 w-6" aria-hidden /></span>
             <h2 className="mt-6 text-3xl text-white">Submit your application materials</h2>
-            <p className="mt-4 leading-relaxed text-white/70">Send the completed workshop endorsement application and supporting materials to ABCAC before paying the selected review tier. Include the provider contact, workshop title, total contact hours, and all required review documents.</p>
-            <p className="mt-4 leading-relaxed text-white/70">Email submissions to <a href={siteConfig.contact.emailHref} className="font-semibold text-white underline underline-offset-4">{siteConfig.contact.email}</a>. Online provider submissions can move into the member portal as that workflow becomes available.</p>
-            <CtaButton href="/account/forms?workflow=ceu%3Aworkshop" size="lg" className="mt-7 w-full bg-white text-info hover:bg-white/90 sm:w-auto">Complete Workshop Form Digitally</CtaButton>
+            <p className="mt-4 leading-relaxed text-white/70">Submit the completed workshop endorsement application and supporting materials in the Member Portal before paying the selected review tier. Include the provider contact, workshop title, total contact hours, and all required review documents.</p>
+            <p className="mt-4 leading-relaxed text-white/70">Sign in or create an account to complete the form online, or download the paper form and upload the completed copy in the Member Portal. The review fee is paid there too. Questions? Email <a href={siteConfig.contact.emailHref} className="font-semibold text-white underline underline-offset-4">{siteConfig.contact.email}</a>.</p>
+            <CtaButton href="/account/forms?workflow=ceu%3Aworkshop" size="lg" className="mt-7 w-full bg-white text-info hover:bg-white/90 sm:w-auto">Complete Workshop Form in the Member Portal</CtaButton>
             <CtaButton href="/forms/library/ceu-workshop.pdf" variant="outline" size="lg" className="mt-3 w-full border-white text-white hover:bg-white hover:text-info sm:w-auto">Download Paper Form</CtaButton>
           </div>
 
@@ -291,7 +291,7 @@ export default function CeuPage() {
                 "Provider name and reliable contact information",
                 "Workshop title and total contact hours",
                 "Supporting workshop materials for review",
-                "Correct Stripe endorsement tier payment",
+                "Correct endorsement tier payment, made in the Member Portal",
                 "Time for the standard four-week review period",
               ].map((item) => (
                 <div key={item} className="flex gap-3 rounded-2xl border border-line bg-surface p-4 text-sm text-muted">
@@ -316,7 +316,7 @@ export default function CeuPage() {
         <div className="relative mx-auto flex w-full max-w-[80rem] flex-col items-start justify-between gap-6 px-5 py-12 sm:px-8 md:flex-row md:items-center lg:px-10 lg:py-16">
           <div>
             <h2 className="text-3xl text-white">Ready to submit a CEU workshop?</h2>
-            <p className="mt-2 text-white/70">Prepare the application, confirm the contact hours, and select the correct Stripe review tier.</p>
+            <p className="mt-2 text-white/70">Prepare the application, confirm the contact hours, and select the correct review tier in the Member Portal.</p>
           </div>
           <div className="flex w-full flex-col gap-3 sm:w-auto sm:flex-row">
             <CtaButton href="#workshop-endorsement" size="lg" className="w-full sm:w-auto">Choose a Fee Tier</CtaButton>

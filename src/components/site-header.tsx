@@ -51,7 +51,7 @@ export function SiteHeader() {
             <CtaButton href={HEADER_CTA.href} variant="ghost" size="sm" className="hidden 2xl:inline-flex">
               {HEADER_CTA.label}
             </CtaButton>
-            <CtaButton href="/account" size="sm" className="hidden px-5 md:inline-flex">
+            <CtaButton href="/account" size="sm" className="whitespace-nowrap px-3 sm:px-5">
               Member Portal
             </CtaButton>
             <button
