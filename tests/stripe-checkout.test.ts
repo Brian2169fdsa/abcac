@@ -43,7 +43,10 @@ function req(body: unknown): Request {
 
 const PAYMENT_FORM = { firstName: "Jamie", lastName: "Counselor", email: "jamie@example.com", phone: "480-555-1212" };
 
-function fakeAdminClient() {
+// `paid` configures the "is this application's fee already settled?" lookups
+// (`.select("id")…eq("status","paid").limit(1)`), per table; `paidError` makes
+// that lookup fail.
+function fakeAdminClient(opts: { paid?: { payment_submissions?: unknown[]; payments?: unknown[] }; paidError?: boolean } = {}) {
   const calls: { table: string; op: string; payload: unknown }[] = [];
   return {
     calls,
@@ -53,6 +56,10 @@ function fakeAdminClient() {
       builder.update = (payload: unknown) => { calls.push({ table, op: "update", payload }); return builder; };
       builder.select = () => builder;
       builder.eq = () => builder;
+      builder.limit = async () =>
+        opts.paidError
+          ? { data: null, error: { message: "boom" } }
+          : { data: (opts.paid as Record<string, unknown[] | undefined> | undefined)?.[table] ?? [], error: null };
       builder.single = async () => ({ data: { id: "ps-1" }, error: null });
       return builder;
     },
@@ -399,6 +406,127 @@ describe("POST /api/stripe/checkout", () => {
     expect(arg.metadata.payment_type).toBe("reciprocity");
     expect(arg.cancel_url).toBe("http://localhost:3000/account/requests");
     expect(arg.metadata.portal_return_path).toBe("/account/requests");
+  });
+
+  it("refuses to charge again for a reciprocity request that is already paid", async () => {
+    serverClient = fakeProfileClient({
+      user: { id: "user-1", email: "m@example.com" },
+      profile: { stripe_customer_id: null, first_name: "Morgan", last_name: "Lee", email: "m@example.com", phone: "4805551212" } as any,
+      reciprocityRequest: { id: "rr-9", member_id: "user-1", direction: "out_of_az", credential: "CADAC", destination: "Nevada", status: "in_progress", payment_status: "paid" },
+    });
+    const res = await POST(req({ slug: "icrc-reciprocity-transfer", reciprocityRequestId: "rr-9" }));
+    expect(res.status).toBe(409);
+    const body = await res.json();
+    expect(body.error).toBe("already_paid");
+    expect(body.message).toMatch(/already been paid/i);
+    expect(sessionsCreate).not.toHaveBeenCalled();
+    expect(adminClient.calls).toHaveLength(0);
+  });
+
+  it.each(["none", "unpaid"])("still lets a reciprocity request with payment_status=%s be paid", async (paymentStatus) => {
+    serverClient = fakeProfileClient({
+      user: { id: "user-1", email: "m@example.com" },
+      profile: { stripe_customer_id: null, first_name: "Morgan", last_name: "Lee", email: "m@example.com", phone: "4805551212" } as any,
+      reciprocityRequest: { id: "rr-9", member_id: "user-1", direction: "out_of_az", credential: "CADAC", destination: "Nevada", status: "pending", payment_status: paymentStatus },
+    });
+    const res = await POST(req({ slug: "icrc-reciprocity-transfer", reciprocityRequestId: "rr-9" }));
+    expect(res.status).toBe(200);
+    expect(sessionsCreate).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { status: "paid", payment_status: "paid" },
+    { status: "processing", payment_status: "paid" },
+    { status: "pre_registered", payment_status: "paid" },
+    // Defensive: payment recorded but the status was moved back by hand.
+    { status: "awaiting_payment", payment_status: "paid" },
+  ])("refuses to charge again for a testing request that is already paid ($status / $payment_status)", async (state) => {
+    serverClient = fakeProfileClient({
+      user: { id: "user-test", email: "tester@example.com" },
+      profile: { stripe_customer_id: null },
+      testingRequest: { id: "tr-1", member_id: "user-test", exam_code: "ADC", testing_mode: "remote", seeks_abcac_credential: false, credential_level: "CAC", ...state, purchaser_first_name: "Jamie", purchaser_last_name: "Counselor", purchaser_email: "jamie@example.com", purchaser_phone: "4805551212", tester_first_name: "Taylor", tester_last_name: "Tester", tester_email: "tester@example.com" },
+    });
+    const res = await POST(req({ testingRequestId: "tr-1" }));
+    expect(res.status).toBe(409);
+    const body = await res.json();
+    expect(body.error).toBe("already_paid");
+    expect(body.message).toMatch(/already been paid/i);
+    expect(sessionsCreate).not.toHaveBeenCalled();
+    expect(adminClient.calls).toHaveLength(0);
+  });
+
+  it("refuses a cancelled testing request as not payable (not as already paid)", async () => {
+    serverClient = fakeProfileClient({
+      user: { id: "user-test", email: "tester@example.com" },
+      profile: { stripe_customer_id: null },
+      testingRequest: { id: "tr-1", member_id: "user-test", exam_code: "ADC", testing_mode: "remote", status: "cancelled", payment_status: "unpaid" },
+    });
+    const res = await POST(req({ testingRequestId: "tr-1" }));
+    expect(res.status).toBe(409);
+    expect((await res.json()).error).toBe("testing_request_not_payable");
+    expect(sessionsCreate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["a paid payment submission", { payment_submissions: [{ id: "ps-old" }] }],
+    ["a paid payment row (offline payment)", { payments: [{ id: "pay-old" }] }],
+  ])("refuses to charge an application fee again when the application already has %s", async (_label, paid) => {
+    getProductBySlug.mockReturnValue({ ...PRODUCT, slug: "initial-certification-full-application-exam-fee" });
+    serverClient = fakeProfileClient({
+      user: { id: "member-1", email: "jamie@example.com" },
+      syncApplication: { id: "app-9", app_type: "initial", cert_type: "CAC", status: "under_review" },
+    });
+    adminClient = fakeAdminClient({ paid });
+    const res = await POST(req({ slug: "initial-certification-full-application-exam-fee", applicationId: "app-9" }));
+    expect(res.status).toBe(409);
+    const body = await res.json();
+    expect(body.error).toBe("already_paid");
+    expect(body.message).toMatch(/already been paid/i);
+    expect(sessionsCreate).not.toHaveBeenCalled();
+    expect(adminClient.calls).toHaveLength(0);
+  });
+
+  it("fails closed when the application's fee status cannot be read", async () => {
+    getProductBySlug.mockReturnValue({ ...PRODUCT, slug: "initial-certification-full-application-exam-fee" });
+    serverClient = fakeProfileClient({
+      user: { id: "member-1", email: "jamie@example.com" },
+      syncApplication: { id: "app-9", app_type: "initial", cert_type: "CAC", status: "submitted" },
+    });
+    adminClient = fakeAdminClient({ paidError: true });
+    const res = await POST(req({ slug: "initial-certification-full-application-exam-fee", applicationId: "app-9" }));
+    expect(res.status).toBe(503);
+    expect((await res.json()).error).toBe("payment_status_unavailable");
+    expect(sessionsCreate).not.toHaveBeenCalled();
+  });
+
+  it("refuses to charge again for a certification sync request that is already paid", async () => {
+    getProductBySlug.mockReturnValue({ ...PRODUCT, slug: "certification-sync", name: "Certification Sync" });
+    serverClient = fakeProfileClient({
+      user: { id: "member-1", email: "jamie@example.com" },
+      profile: { stripe_customer_id: null, first_name: "Jamie", last_name: "Counselor", email: "jamie@example.com", phone: "4805551212" } as any,
+      syncApplication: { id: "sync-1", member_id: "member-1", app_type: "cert_sync", cert_type: "CAC", status: "under_review", member_notes: "{}" },
+    });
+    adminClient = fakeAdminClient({ paid: { payment_submissions: [{ id: "ps-old" }] } });
+    const res = await POST(req({ slug: "certification-sync", syncApplicationId: "sync-1", quantity: 3 }));
+    expect(res.status).toBe(409);
+    expect((await res.json()).error).toBe("already_paid");
+    expect(sessionsCreate).not.toHaveBeenCalled();
+  });
+
+  it("tells CEU endorsement buyers their materials are attached in the Member Portal, not emailed", async () => {
+    getProductBySlug.mockReturnValue({ ...PRODUCT, slug: "ceu-thing", category: "CEU Endorsement" });
+    const res = await POST(req({ slug: "ceu-thing" }));
+    expect(res.status).toBe(200);
+    const note = sessionsCreate.mock.calls[0][0].metadata.ceu_note as string;
+    expect(note).toMatch(/attached to your workshop application in the Member Portal/);
+    expect(note).not.toMatch(/@/);
+    expect(note).not.toMatch(/email/i);
+  });
+
+  it("sets no ceu_note for non-CEU products", async () => {
+    const res = await POST(req({ slug: "initial-cert" }));
+    expect(res.status).toBe(200);
+    expect(sessionsCreate.mock.calls[0][0].metadata.ceu_note).toBe("");
   });
 
   it("builds an authenticated testing workflow checkout with certification add-on", async () => {

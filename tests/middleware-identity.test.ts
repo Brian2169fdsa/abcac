@@ -1,0 +1,144 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { createHmac } from "node:crypto";
+import { NextRequest } from "next/server";
+
+// The middleware is the only writer of the trusted identity headers. These
+// tests pin: (1) a client-supplied x-user-id / x-user-id-sig never survives,
+// on any route; (2) the id the middleware forwards is the validated session
+// user and is HMAC-signed; (3) the matcher has no gap a real route can sit in.
+
+let sessionUser: { id: string } | null = null;
+let profile: Record<string, unknown> | null = null;
+
+vi.mock("@supabase/ssr", () => ({
+  createServerClient: () => ({
+    auth: { getUser: async () => ({ data: { user: sessionUser } }) },
+    from: () => {
+      const b: Record<string, unknown> = {};
+      b.select = () => b;
+      b.eq = () => b;
+      b.maybeSingle = async () => ({ data: profile });
+      return b;
+    },
+  }),
+}));
+
+import { middleware, config } from "@/middleware";
+import { identityMessage } from "@/lib/auth/identity-header";
+
+const SECRET = "test-service-role-key";
+
+function request(path: string, headers: Record<string, string> = {}) {
+  return new NextRequest(`http://localhost${path}`, { headers });
+}
+
+/** The request headers Next will hand to the route, as rewritten by the middleware. */
+function forwarded(res: Response) {
+  const names = (res.headers.get("x-middleware-override-headers") ?? "").split(",").filter(Boolean);
+  const out: Record<string, string> = {};
+  for (const name of names) out[name] = res.headers.get(`x-middleware-request-${name}`) ?? "";
+  return out;
+}
+
+beforeEach(() => {
+  sessionUser = null;
+  profile = null;
+  process.env.NEXT_PUBLIC_SUPABASE_URL = "http://supabase.test";
+  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "anon";
+  process.env.SUPABASE_SERVICE_ROLE_KEY = SECRET;
+  delete process.env.IDENTITY_HEADER_SECRET;
+  delete process.env.PORTAL_ACCOUNT_APPROVAL_REQUIRED;
+});
+
+const SPOOF = { "x-user-id": "victim-id", "x-user-id-sig": "00ff", "x-other": "kept" };
+
+describe("middleware: client-supplied identity headers", () => {
+  it.each([
+    "/",
+    "/blog/some-post",
+    "/blog/x.png",
+    "/api/stripe/checkout",
+    "/api/admin/export/members",
+    "/api/cron/reminders",
+    "/sign/application/tok.js",
+    "/login",
+  ])("strips them on the ungated route %s", async (path) => {
+    const res = await middleware(request(path, SPOOF));
+    const h = forwarded(res);
+    expect(h["x-user-id"]).toBeUndefined();
+    expect(h["x-user-id-sig"]).toBeUndefined();
+    expect(h["x-other"]).toBe("kept");
+  });
+
+  it("redirects a signed-out /account request instead of forwarding the spoofed id", async () => {
+    const res = await middleware(request("/account/forms", SPOOF));
+    expect(res.status).toBe(307);
+    expect(new URL(res.headers.get("location")!).pathname).toBe("/portal");
+  });
+
+  it("redirects a signed-out /admin request to /login", async () => {
+    const res = await middleware(request("/admin/members/abc.js", SPOOF));
+    expect(res.status).toBe(307);
+    expect(new URL(res.headers.get("location")!).pathname).toBe("/login");
+  });
+
+  it("replaces a spoofed id with the validated session user, signed", async () => {
+    sessionUser = { id: "real-user" };
+    profile = { account_status: "approved", portal_role: "member" };
+    const res = await middleware(request("/account/forms", SPOOF));
+    const h = forwarded(res);
+    expect(h["x-user-id"]).toBe("real-user");
+    expect(h["x-user-id-sig"]).toBe(createHmac("sha256", SECRET).update(identityMessage("real-user")).digest("hex"));
+  });
+
+  it("forwards no identity at all when no signing secret is configured", async () => {
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    sessionUser = { id: "real-user" };
+    profile = { account_status: "approved", portal_role: "member" };
+    const h = forwarded(await middleware(request("/account/forms", SPOOF)));
+    expect(h["x-user-id"]).toBeUndefined();
+    expect(h["x-user-id-sig"]).toBeUndefined();
+  });
+
+  it("still strips when Supabase env is missing on a gated route", async () => {
+    delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const h = forwarded(await middleware(request("/account/forms", SPOOF)));
+    expect(h["x-user-id"]).toBeUndefined();
+    expect(h["x-user-id-sig"]).toBeUndefined();
+  });
+
+  it("keeps a member out of /admin", async () => {
+    sessionUser = { id: "real-user" };
+    profile = { account_status: "approved", portal_role: "member" };
+    const res = await middleware(request("/admin/members", SPOOF));
+    expect(res.status).toBe(307);
+    expect(new URL(res.headers.get("location")!).pathname).toBe("/account");
+  });
+});
+
+describe("middleware matcher", () => {
+  const matchers = config.matcher.map((m) => new RegExp(`^${m}$`));
+  const runs = (path: string) => matchers.some((re) => re.test(path));
+
+  it.each([
+    "/",
+    "/account",
+    "/account/forms",
+    "/admin/members/1b2c.js",
+    "/admin/applications/x.pdf",
+    "/account/documents.png",
+    "/blog/post.png",
+    "/store/thing.css",
+    "/sign/application/token.txt",
+    "/api/account/export",
+    "/api/admin/export/members",
+    "/favicon.ico",
+    "/brand/logo.svg",
+  ])("runs on %s (no file-extension carve-out)", (path) => {
+    expect(runs(path)).toBe(true);
+  });
+
+  it.each(["/_next/static/chunks/main.js", "/_next/image"])("skips Next build output %s", (path) => {
+    expect(runs(path)).toBe(false);
+  });
+});

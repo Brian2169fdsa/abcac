@@ -39,6 +39,36 @@ const RESERVED_METADATA_KEYS = new Set([
   "portal_return_path",
 ]);
 
+type AdminClient = ReturnType<typeof createSupabaseAdminClient>;
+
+/** 409 for a record whose fee is already settled — never open a second charge. */
+function alreadyPaid(message: string) {
+  return NextResponse.json({ error: "already_paid", message }, { status: 409 });
+}
+
+/**
+ * Has the fee for this application already been settled? An application has no
+ * payment column of its own: "fee paid" is a `payment_submissions` row linked to
+ * it with status `paid` (what Application Status and the admin pages read), or a
+ * paid `payments` row carrying its `application_id` (what an offline payment and
+ * the certificate automation use). Same rule as lib/offline-payments.ts.
+ * Returns null when the lookup itself failed, so the caller can fail closed.
+ */
+async function applicationFeePaid(admin: AdminClient, applicationId: string): Promise<boolean | null> {
+  try {
+    const { data: submissions, error: submissionsError } = await admin.from("payment_submissions")
+      .select("id").eq("linked_record_type", "applications").eq("linked_record_id", applicationId).eq("status", "paid").limit(1);
+    if (submissionsError) return null;
+    if (((submissions as unknown[] | null) ?? []).length > 0) return true;
+    const { data: payments, error: paymentsError } = await admin.from("payments")
+      .select("id").eq("application_id", applicationId).eq("status", "paid").limit(1);
+    if (paymentsError) return null;
+    return ((payments as unknown[] | null) ?? []).length > 0;
+  } catch {
+    return null;
+  }
+}
+
 export async function POST(req: Request) {
   if (!paymentsEnabled) return NextResponse.json({ error: "payments_paused" }, { status: 503 });
   if (!isStripeConfigured) return NextResponse.json({ error: "payments_not_configured" }, { status: 503 });
@@ -98,10 +128,20 @@ export async function POST(req: Request) {
   if (parsed.testingRequestId) {
     if (!memberId) return NextResponse.json({ error: "authentication_required" }, { status: 401 });
     const { data } = await supabase.from("testing_requests")
-      .select("id,member_id,exam_code,testing_mode,seeks_abcac_credential,credential_level,status,purchaser_first_name,purchaser_last_name,purchaser_email,purchaser_phone,tester_first_name,tester_last_name,tester_email")
+      .select("id,member_id,exam_code,testing_mode,seeks_abcac_credential,credential_level,status,payment_status,purchaser_first_name,purchaser_last_name,purchaser_email,purchaser_phone,tester_first_name,tester_last_name,tester_email")
       .eq("id", parsed.testingRequestId).eq("member_id", memberId).maybeSingle();
     if (!data) return NextResponse.json({ error: "testing_request_not_found" }, { status: 404 });
-    if (data.status !== "awaiting_payment") return NextResponse.json({ error: "testing_request_not_payable" }, { status: 409 });
+    // Already settled (the webhook moves a paid request on to status "paid" and
+    // staff then to processing / pre_registered): never open a second charge.
+    if (data.payment_status === "paid" || ["paid", "processing", "pre_registered", "on_hold"].includes(String(data.status ?? ""))) {
+      return alreadyPaid("This exam registration has already been paid. You do not need to pay again.");
+    }
+    if (data.status !== "awaiting_payment") {
+      return NextResponse.json(
+        { error: "testing_request_not_payable", message: "This exam registration is not open for payment." },
+        { status: 409 },
+      );
+    }
     if (!isTestingMode(data.testing_mode)) return NextResponse.json({ error: "invalid_testing_mode" }, { status: 400 });
     testingRequest = data;
     slug = TESTING_PRODUCT_BY_MODE[data.testing_mode];
@@ -116,6 +156,11 @@ export async function POST(req: Request) {
     if (!memberId) return NextResponse.json({ error: "authentication_required" }, { status: 401 });
     const { data } = await supabase.from("reciprocity_requests").select("id,member_id,direction,credential,destination,status,payment_status").eq("id", parsed.reciprocityRequestId).eq("member_id", memberId).maybeSingle();
     if (!data) return NextResponse.json({ error: "reciprocity_request_not_found" }, { status: 404 });
+    // The webhook flips payment_status to "paid" once the transfer fee settles.
+    // A paid request must never be charged again.
+    if (data.payment_status === "paid") {
+      return alreadyPaid("The fee for this reciprocity request has already been paid. You do not need to pay again.");
+    }
     slug = "icrc-reciprocity-transfer";
     formType = "reciprocity_request";
     linkedRecordType = "reciprocity_requests";
@@ -136,6 +181,9 @@ export async function POST(req: Request) {
       if (!memberId) return NextResponse.json({ error: "authentication_required" }, { status: 401 });
       const { data } = await supabase.from("applications").select("id,member_id,app_type,cert_type,status,member_notes").eq("id", syncApplicationId).eq("member_id", memberId).eq("app_type", "cert_sync").maybeSingle();
       if (!data) return NextResponse.json({ error: "sync_request_not_found" }, { status: 404 });
+      const syncPaid = await applicationFeePaid(admin, data.id);
+      if (syncPaid === null) return NextResponse.json({ error: "payment_status_unavailable", message: "We could not confirm whether this request has already been paid. Please try again." }, { status: 503 });
+      if (syncPaid) return alreadyPaid("This Certification Sync request has already been paid. You do not need to pay again.");
       formType = "certification_sync";
       linkedRecordType = "applications";
       linkedRecordId = data.id;
@@ -164,6 +212,9 @@ export async function POST(req: Request) {
       const { data } = await supabase.from("applications").select("id,app_type,cert_type,status")
         .eq("id", parsed.applicationId).eq("member_id", memberId).maybeSingle();
       if (!data) return NextResponse.json({ error: "application_not_found" }, { status: 404 });
+      const feePaid = await applicationFeePaid(admin, data.id);
+      if (feePaid === null) return NextResponse.json({ error: "payment_status_unavailable", message: "We could not confirm whether this application fee has already been paid. Please try again." }, { status: 503 });
+      if (feePaid) return alreadyPaid("The fee for this application has already been paid. You do not need to pay again.");
       formType = "application_fee";
       linkedRecordType = "applications";
       linkedRecordId = data.id;
@@ -285,7 +336,7 @@ export async function POST(req: Request) {
     exam_mode: examMode ?? "",
     sync_months: slug === "certification-sync" ? String(checkoutQuantity) : "",
     member_id: memberId ?? "",
-    ceu_note: product.category === "CEU Endorsement" ? "Submit materials to abcac@abcac.org (4-week review)" : "",
+    ceu_note: product.category === "CEU Endorsement" ? "Workshop materials are attached to your workshop application in the Member Portal (4-week review)" : "",
   };
 
   const siteUrl = requestOrigin(req);

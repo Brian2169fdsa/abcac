@@ -2,6 +2,7 @@ import { type NextRequest, NextResponse } from "next/server";
 import { createServerClient } from "@supabase/ssr";
 import { isAdminRole } from "@/lib/auth/roles";
 import { safeInternalPath } from "@/lib/portal-routing";
+import { IDENTITY_HEADERS, USER_ID_HEADER, USER_ID_SIG_HEADER, signUserId } from "@/lib/auth/identity-header";
 
 // Single source of auth truth for the portal/admin areas.
 //
@@ -24,10 +25,11 @@ export async function middleware(request: NextRequest) {
   const isPublicPortalFeature = path === "/account/certification-sync" || path === "/account/forms";
 
   const requestHeaders = new Headers(request.headers);
-  // Strip any client-supplied spoof of our trusted header — on EVERY route, so a
-  // future requireUserId() consumer outside /account|/admin can never be fed a
-  // forged id.
-  requestHeaders.delete("x-user-id");
+  // Strip any client-supplied spoof of our trusted identity headers — on EVERY
+  // route, so a requireUserId() consumer can never be fed a forged id. (Readers
+  // additionally require the HMAC signature set below, so a request that never
+  // reached this middleware cannot impersonate anyone either.)
+  for (const name of IDENTITY_HEADERS) requestHeaders.delete(name);
   let response = NextResponse.next({ request: { headers: requestHeaders } });
 
   const isGatedArea = path.startsWith("/account") || path.startsWith("/admin");
@@ -105,8 +107,14 @@ export async function middleware(request: NextRequest) {
   // getUser() (and don't each risk a token-rotating refresh they can't persist).
   // Rebuild the pass-through response so it carries BOTH the header and any
   // cookies refreshed above.
+  // The id is only forwarded together with its signature; without a server
+  // secret nothing is forwarded and readers fall back to a validated getUser().
   if (user) {
-    requestHeaders.set("x-user-id", user.id);
+    const signature = await signUserId(user.id);
+    if (signature) {
+      requestHeaders.set(USER_ID_HEADER, user.id);
+      requestHeaders.set(USER_ID_SIG_HEADER, signature);
+    }
     const refreshed = response.cookies.getAll();
     response = NextResponse.next({ request: { headers: requestHeaders } });
     refreshed.forEach((cookie) => response.cookies.set(cookie));
@@ -116,7 +124,11 @@ export async function middleware(request: NextRequest) {
 }
 
 export const config = {
-  // Run on every page/API request (not static assets) so the x-user-id strip
-  // above is universal; only /account and /admin go on to session validation.
-  matcher: ["/((?!_next/static|_next/image|favicon.ico|.*\\.(?:png|jpg|jpeg|gif|svg|ico|webp|css|js|map|pdf|txt|xml|woff2?)$).*)"],
+  // Run on EVERY request except Next's own build output, so the identity-header
+  // strip above is universal; only /account and /admin go on to session
+  // validation. Do NOT exclude paths by file extension here: a dynamic segment
+  // matches anything (e.g. /admin/members/x.js, or a Server Action POSTed to
+  // /blog/x.png), so an extension carve-out lets a request reach a real route —
+  // with a client-supplied x-user-id intact — without this middleware running.
+  matcher: ["/((?!_next/static|_next/image).*)"],
 };
