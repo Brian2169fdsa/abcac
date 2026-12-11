@@ -22,7 +22,7 @@ transcript-export route (removed).
 
 | # | Step | Where | Why |
 |---|---|---|---|
-| 1 | **Owner** Run `docs/ship/apply-046-048.sql` | Supabase → SQL Editor | Closes the CEU/document self-approval gap, retires the duplicate reminder schedule, turns on decision notifications. Run the VERIFY block at the bottom and confirm 10 triggers, 0 cron jobs. |
+| 1 | **Owner** Run `docs/ship/apply-046-058.sql` (paste the whole file, run once; it supersedes `apply-046-048.sql`) | Supabase → SQL Editor | Closes the CEU/document self-approval gap, retires the duplicate reminder schedule, turns on decision notifications, and applies migrations 049–056 the portal code now expects. Safe to run more than once. The result table shown at the end is the VERIFY summary: confirm every row reads OK (14 triggers, 0 cron jobs). |
 | 2 | **Owner** Resend: create account, add domain `abcac.org`, add the DNS records it shows, wait for Verified, create an API key | resend.com | Every portal email (password campaign, receipts, decisions, reminders). |
 | 3 | **Owner** Vercel env: `RESEND_API_KEY`, `RESEND_FROM_EMAIL=noreply@abcac.org`, `CRON_SECRET` (long random string), `NEXT_PUBLIC_PAYMENTS_ENABLED=false`, `PORTAL_ACCOUNT_APPROVAL_REQUIRED=true` | Vercel → Project → Settings → Environment Variables (Production) | Payments paused, approval gate on, reminders armed. |
 | 4 | **Owner** Supabase Auth → SMTP Settings: enable custom SMTP using Resend (`smtp.resend.com`, port 465, user `resend`, password = the API key, sender `noreply@abcac.org`) | Supabase → Authentication → SMTP | Supabase's built-in mailer allows only a few emails per hour. Without this, the password-reset campaign stalls on the first batch. |
@@ -38,7 +38,7 @@ transcript-export route (removed).
 
 1. **Owner** Stripe live keys; run `STRIPE_SECRET_KEY=sk_live_… npm run seed:stripe`; commit the generated `src/data/stripe-price-map.live.json`.
 2. **Owner** Vercel env: `STRIPE_SECRET_KEY=sk_live_…`, `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY=pk_live_…`.
-3. **Owner** Stripe → Developers → Webhooks → Add endpoint `https://<portal-host>/api/stripe/webhook`; events: `checkout.session.completed`, `checkout.session.expired`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `invoice.paid`; copy the signing secret to `STRIPE_WEBHOOK_SECRET`.
+3. **Owner** Stripe → Developers → Webhooks → Add endpoint `https://<portal-host>/api/stripe/webhook`; events: `checkout.session.completed`, `checkout.session.expired`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `invoice.paid`, `invoice.payment_failed`, `charge.refunded`, `charge.dispute.created`, `charge.dispute.closed`, `customer.subscription.deleted`; copy the signing secret to `STRIPE_WEBHOOK_SECRET`. Run `supabase/migrations/057_payment_refunds_disputes.sql` in the Supabase SQL Editor first: refund and dispute events are retried by Stripe until it has been applied.
 4. Set `NEXT_PUBLIC_PAYMENTS_ENABLED=true` (or remove it), redeploy.
 5. Make one real low-value purchase (the $25 printed certificate) and confirm it appears in Admin → Finance and the member's Invoices & Receipts with a receipt email.
 6. Unhide Certification Sync only after deciding whether it is reworded as a manual request or built properly.
