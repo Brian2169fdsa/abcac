@@ -17,7 +17,7 @@ export function StatusChip({ status }: { status: string | null | undefined }) {
   const tone = TONES[key] ?? "bg-line text-muted";
   return (
     <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold capitalize ${tone}`}>
-      {status ?? "pending"}
+      {(status ?? "pending").replace(/_/g, " ")}
     </span>
   );
 }

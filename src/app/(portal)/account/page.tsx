@@ -20,6 +20,7 @@ import { computeCompliance, requirementsFromSchedule, CeuLike } from "@/lib/ceu-
 import { type CertSchedule, findScheduleFor, computeDueFromExpiration } from "@/lib/schedules";
 import { isAdminRole } from "@/lib/auth/roles";
 import { agentWorkspaceEnabled, paymentsEnabled } from "@/lib/feature-flags";
+import { buildDecisionActionItems, type DecisionDocument } from "./staff-decisions";
 
 export const metadata = { title: "My Account" };
 export const dynamic = "force-dynamic";
@@ -55,6 +56,7 @@ interface CeuRecord extends CeuLike {
   id: string;
   course_name?: string | null;
   submitted_at?: string | null;
+  reviewed_at?: string | null;
 }
 interface Application {
   id: string;
@@ -62,6 +64,7 @@ interface Application {
   cert_type: string | null;
   status: string | null;
   submitted_at: string | null;
+  reviewed_at: string | null;
 }
 
 function completeness(p: Profile | null): number {
@@ -97,6 +100,7 @@ export default async function AccountPage() {
   let applications: Application[] = [];
   let schedules: CertSchedule[] = [];
   let memberTasks: MemberTask[] = [];
+  let reviewedDocuments: DecisionDocument[] = [];
   let unreadMessages = 0;
   let openDocRequests = 0;
   let backendReady = true;
@@ -118,11 +122,11 @@ export default async function AccountPage() {
         supabase.from("payments").select("*").eq("member_id", userId).order("created_at", { ascending: false }),
         supabase
           .from("ceu_records")
-          .select("id, hours, category, status, course_name, submitted_at")
+          .select("id, hours, category, status, course_name, submitted_at, reviewed_at")
           .eq("member_id", userId),
         supabase
           .from("applications")
-          .select("id, app_type, cert_type, status, submitted_at")
+          .select("id, app_type, cert_type, status, submitted_at, reviewed_at")
           .eq("member_id", userId)
           .order("submitted_at", { ascending: false }),
         supabase.from("messages").select("*", { count: "exact", head: true }).eq("member_id", userId).eq("is_read", false).neq("sender_role", "member"),
@@ -157,6 +161,17 @@ export default async function AccountPage() {
         memberTasks = (tasks as MemberTask[]) ?? [];
       } catch {
         memberTasks = [];
+      }
+      // Documents, for the "ABCAC did not accept this" action item only.
+      // Best-effort, like the other secondary reads above.
+      try {
+        const { data: docs } = await supabase
+          .from("documents")
+          .select("id, status, document_type, uploaded_at, reviewed_at")
+          .eq("member_id", userId);
+        reviewedDocuments = (docs as DecisionDocument[]) ?? [];
+      } catch {
+        reviewedDocuments = [];
       }
       unreadMessages = msgCount ?? 0;
       openDocRequests = docCount ?? 0;
@@ -201,8 +216,15 @@ export default async function AccountPage() {
   // renew — otherwise a brand-new member with no certs sees "40 hours needed."
   const hasActiveCert = certifications.some((c) => c.status === "active");
   const showCeuActionItem = hasActiveCert && !ceuCompliance.compliant;
+  // Things staff decided against that the member can act on (a CEU entry or
+  // document that was not accepted, an application that was not approved).
+  const decisionItems = buildDecisionActionItems({
+    ceus: ceuRecords,
+    documents: reviewedDocuments,
+    applications,
+  });
   const hasActionItems =
-    unreadMessages > 0 || openDocRequests > 0 || showCeuActionItem || expiringCerts.length > 0;
+    unreadMessages > 0 || openDocRequests > 0 || showCeuActionItem || expiringCerts.length > 0 || decisionItems.length > 0;
 
   // ── Home dashboard (KPI cards + quick actions + activity) ──────────────────
   const firstName = profile?.first_name?.trim() || displayName.split(" ")[0] || "Member";
@@ -319,7 +341,9 @@ export default async function AccountPage() {
       applications: applications as unknown as Record<string, unknown>[],
       certifications: certifications as unknown as Record<string, unknown>[],
       payments: payments as unknown as Record<string, unknown>[],
-      ceuRecords: ceuRecords as unknown as Record<string, unknown>[],
+      // reviewed_at is fetched only for the action items above; leave it out
+      // here so this compact feed keeps showing exactly what it did before.
+      ceuRecords: ceuRecords.map((r) => ({ ...r, reviewed_at: undefined })) as unknown as Record<string, unknown>[],
     },
     { limit: 5 },
   );
@@ -373,9 +397,13 @@ export default async function AccountPage() {
           />
           <KpiCard
             label="CEUs Completed"
-            value={`${ceuCompliance.totalApproved} / ${ceuCompliance.requiredTotal}`}
-            sub={`${ceuCompliance.remaining} hour${ceuCompliance.remaining !== 1 ? "s" : ""} remaining`}
-            progress={ceuCompliance.percent}
+            value={hasActiveCert ? `${ceuCompliance.totalApproved} / ${ceuCompliance.requiredTotal}` : String(ceuCompliance.totalApproved)}
+            sub={
+              hasActiveCert
+                ? `${ceuCompliance.remaining} hour${ceuCompliance.remaining !== 1 ? "s" : ""} remaining`
+                : "Approved hours — no renewal target yet"
+            }
+            progress={hasActiveCert ? ceuCompliance.percent : undefined}
           />
           <KpiCard
             label="Next Renewal"
@@ -463,6 +491,19 @@ export default async function AccountPage() {
                 <span className="font-semibold text-amber-700 dark:text-amber-400">Upload →</span>
               </Link>
             )}
+            {decisionItems.map((item) => (
+              <Link
+                key={item.id}
+                href={item.href}
+                className="flex items-center justify-between rounded-xl border border-amber-400/60 bg-amber-50/60 p-5 transition-colors hover:border-amber-500 dark:bg-amber-900/10"
+              >
+                <div>
+                  <h3 className="text-base font-semibold text-amber-800 dark:text-amber-300">{item.title}</h3>
+                  <p className="mt-0.5 text-sm text-amber-700 dark:text-amber-400">{item.detail}</p>
+                </div>
+                <span className="font-semibold text-amber-700 dark:text-amber-400">{item.cta}</span>
+              </Link>
+            ))}
             {showCeuActionItem && (
               <Link
                 href="/account/ceus"

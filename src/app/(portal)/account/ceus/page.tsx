@@ -1,5 +1,6 @@
 import { requireUserId } from "@/lib/auth/current-user";
 import type { ReactNode } from "react";
+import Link from "next/link";
 import { Section } from "@/components/section";
 import { PageHero } from "@/components/page-hero";
 import { CeuSubmitForm } from "@/components/ceu-submit-form";
@@ -7,6 +8,7 @@ import { EditCeuForm, DeleteCeuButton } from "@/components/account/ceu-record-ac
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { computeCompliance, requirementsFromSchedule } from "@/lib/ceu-compliance";
 import { type CertSchedule, findScheduleFor } from "@/lib/schedules";
+import { ceuDecision } from "../staff-decisions";
 
 export const metadata = { title: "CEU Tracker" };
 export const dynamic = "force-dynamic";
@@ -14,9 +16,38 @@ export const dynamic = "force-dynamic";
 interface Ceu {
   id: string; course_name: string | null; provider: string | null; hours: number | null;
   category: string | null; completion_date: string | null; status: string | null;
+  admin_notes: string | null;
 }
 function fmt(d: string | null) {
   return d ? new Date(d).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" }) : "—";
+}
+
+/** Reviewer note (or the absence of a reason) under a decided CEU record. Plain text only. */
+function DecisionNote({ record }: { record: Ceu }) {
+  const { note, reasonMissing } = ceuDecision(record);
+  if (note) {
+    return (
+      <p className="mt-2 whitespace-pre-line rounded border border-line bg-bg px-3 py-2 text-sm text-muted">
+        <span className="font-semibold text-ink">Note from ABCAC: </span>
+        {note}
+      </p>
+    );
+  }
+  if (reasonMissing) {
+    return (
+      <p className="mt-2 text-sm text-muted">
+        ABCAC did not record a reason for this decision.{" "}
+        <Link href="/account/messages" className="font-semibold text-brand hover:text-brand-600">Message ABCAC</Link> if you have questions.
+      </p>
+    );
+  }
+  return null;
+}
+
+function statusClass(status: string | null) {
+  if (status === "approved") return "text-success";
+  if (status === "rejected") return "text-red-600";
+  return "text-muted";
 }
 
 /** Label/value pair used by the stacked mobile card layout. */
@@ -32,7 +63,7 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
 export default async function CeusPage() {
   const supabase = createSupabaseServerClient();
   const __authUserId = await requireUserId();
-  const [{ data }, { data: certData }, { data: scheduleData }] = await Promise.all([
+  const [{ data }, { data: certData, error: certError }, { data: scheduleData }] = await Promise.all([
     supabase.from("ceu_records").select("*").eq("member_id", __authUserId).order("completion_date", { ascending: false }),
     supabase.from("certifications").select("cert_type, expiration_date, status").eq("member_id", __authUserId).eq("status", "active"),
     supabase
@@ -61,11 +92,43 @@ export default async function CeusPage() {
   const ethicsPct = requirements.ethics > 0 ? Math.min(100, Math.round((ethics / requirements.ethics) * 100)) : 100;
   const culturalPct = requirements.cultural > 0 ? Math.min(100, Math.round((cultural / requirements.cultural) * 100)) : 100;
   const compliance = computeCompliance(records, requirements);
+  // A member with no active credential (a new applicant, or a lapsed holder)
+  // has nothing to renew, so there is no hour target to measure against. Only
+  // drop the target when the credential lookup actually succeeded and came back
+  // empty — a failed lookup keeps the standard tracker rather than guessing.
+  const noActiveCredential = !certError && activeCerts.length === 0;
 
   return (
     <>
-      <PageHero eyebrow="Member Portal" title="Continuing Education Unit Tracker" intro={`Log your CEU hours and track progress toward your ${REQUIRED}-hour renewal requirement.`} />
+      <PageHero eyebrow="Member Portal" title="Continuing Education Unit Tracker" intro={noActiveCredential ? "Log your continuing education hours and see what ABCAC has reviewed." : `Log your CEU hours and track progress toward your ${REQUIRED}-hour renewal requirement.`} />
       <Section compact>
+        {noActiveCredential ? (
+          <>
+            <div className="mb-6 flex items-start gap-4 rounded-xl border border-info/20 bg-info/5 px-5 py-4">
+              <span className="shrink-0 rounded bg-info px-3 py-1 text-xs font-semibold text-white">Note</span>
+              <p className="text-sm text-ink">
+                You don&apos;t have an active ABCAC credential on file, so there is no renewal requirement to track yet.
+                You can still log hours here. Once a credential is active on your account, this page shows the hours
+                required for its renewal and your progress toward them.
+              </p>
+            </div>
+            <div className="grid gap-5 sm:grid-cols-3">
+              <div className="rounded-xl border border-line bg-surface p-6">
+                <div className="text-xs font-semibold uppercase tracking-wide text-muted">Approved Hours</div>
+                <div className="mt-1 font-display text-3xl font-bold text-brand">{total}</div>
+              </div>
+              <div className="rounded-xl border border-line bg-surface p-6">
+                <div className="text-xs font-semibold uppercase tracking-wide text-muted">Ethics</div>
+                <div className="mt-1 font-display text-3xl font-bold text-brand">{ethics}</div>
+              </div>
+              <div className="rounded-xl border border-line bg-surface p-6">
+                <div className="text-xs font-semibold uppercase tracking-wide text-muted">Cultural Diversity</div>
+                <div className="mt-1 font-display text-3xl font-bold text-brand">{cultural}</div>
+              </div>
+            </div>
+          </>
+        ) : (
+          <>
         <div className="mb-6 flex items-start gap-4 rounded-xl border border-info/20 bg-info/5 px-5 py-4">
           <span className="shrink-0 rounded bg-info px-3 py-1 text-xs font-semibold text-white">Note</span>
           <p className="text-sm text-ink">
@@ -128,6 +191,8 @@ export default async function CeusPage() {
             </div>
           </div>
         </div>
+          </>
+        )}
         <div className="mt-6"><CeuSubmitForm /></div>
       </Section>
 
@@ -147,12 +212,15 @@ export default async function CeusPage() {
               <tbody>
                 {records.map((r) => (
                   <tr key={r.id} className="border-b border-line last:border-0 align-top">
-                    <td className="px-4 py-3 text-ink">{r.course_name ?? "—"}</td>
+                    <td className="px-4 py-3 text-ink">
+                      {r.course_name ?? "—"}
+                      <DecisionNote record={r} />
+                    </td>
                     <td className="px-4 py-3 text-muted">{r.provider ?? "—"}</td>
                     <td className="px-4 py-3 text-muted">{r.hours ?? "—"}</td>
                     <td className="px-4 py-3 text-muted">{r.category ?? "—"}</td>
                     <td className="px-4 py-3 text-muted">{fmt(r.completion_date)}</td>
-                    <td className="px-4 py-3 capitalize text-muted">{r.status ?? "—"}</td>
+                    <td className={`px-4 py-3 capitalize ${statusClass(r.status)}`}>{r.status ?? "—"}</td>
                     <td className="px-4 py-3">
                       {r.status === "pending" && (
                         <div className="flex flex-wrap gap-1">
@@ -175,8 +243,9 @@ export default async function CeusPage() {
                   <Field label="Hours">{r.hours ?? "—"}</Field>
                   <Field label="Category">{r.category ?? "—"}</Field>
                   <Field label="Completed">{fmt(r.completion_date)}</Field>
-                  <Field label="Status"><span className="capitalize">{r.status ?? "—"}</span></Field>
+                  <Field label="Status"><span className={`capitalize ${statusClass(r.status)}`}>{r.status ?? "—"}</span></Field>
                 </dl>
+                <DecisionNote record={r} />
                 {r.status === "pending" && (
                   <div className="mt-3 flex flex-wrap gap-1 border-t border-line pt-3">
                     <EditCeuForm record={r} />

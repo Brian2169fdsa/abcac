@@ -5,6 +5,7 @@ import { NameChangeForm, VerificationForm, ReciprocityForm, type VerifyCertOptio
 import { ViewFileButton } from "@/components/view-file-button";
 import { RequestsHistoryList, type RequestHistoryRow } from "@/components/account/requests-history-list";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { staffNote, verificationOutcomeLabel } from "../staff-decisions";
 
 export const metadata = { title: "Requests" };
 export const dynamic = "force-dynamic";
@@ -46,6 +47,8 @@ export default async function RequestsPage() {
     trailing: r.doc_path ? (
       <ViewFileButton bucket="name-change-docs" path={r.doc_path} label="View ID" />
     ) : undefined,
+    // Reviewer note / denial reason (name_change_requests.admin_notes).
+    note: staffNote(r.admin_notes),
   }));
 
   const verificationRows: RequestHistoryRow[] = (ver ?? []).map((r) => ({
@@ -56,6 +59,10 @@ export default async function RequestsPage() {
     trailing: r.letter_path ? (
       <ViewFileButton bucket="member-documents" path={r.letter_path} label="View Letter" />
     ) : undefined,
+    // verification_requests has no staff-note column; the decision staff record
+    // is the outcome (verification_result), which is what the letter states.
+    note: verificationOutcomeLabel(r.verification_result),
+    noteLabel: "Outcome",
   }));
 
   const reciprocityRows: RequestHistoryRow[] = (rec ?? []).map((r) => {
@@ -70,6 +77,8 @@ export default async function RequestsPage() {
       label: `${dir}: ${r.credential ?? "Credential"} → ${r.destination ?? ""}${pay}`,
       status: r.status,
       submittedAt: r.submitted_at,
+      // Reviewer note / denial reason (reciprocity_requests.admin_notes).
+      note: staffNote(r.admin_notes),
     };
   });
 

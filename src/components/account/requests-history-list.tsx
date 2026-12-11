@@ -3,7 +3,8 @@ import type { ReactNode } from "react";
 /**
  * Compact, brand-matched history list for previously submitted member requests
  * (name change, verification, reciprocity). Each row shows a label, a status
- * pill, the submitted date, and an optional trailing action (e.g. View ID).
+ * pill, the submitted date, an optional trailing action (e.g. View ID), and —
+ * when staff left one — the reviewer note or outcome on its own line.
  */
 const TONES: Record<string, string> = {
   approved: "bg-green-100 text-green-800",
@@ -24,6 +25,10 @@ export interface RequestHistoryRow {
   status: string | null;
   submittedAt: string | null;
   trailing?: ReactNode;
+  /** Staff note / denial reason / outcome. Plain text; rendered under the row. */
+  note?: string | null;
+  /** Heading for `note` (defaults to "Note from ABCAC"). */
+  noteLabel?: string;
 }
 
 function fmt(d: string | null) {
@@ -69,6 +74,12 @@ export function RequestsHistoryList({
                 <span className="whitespace-nowrap text-xs">{fmt(r.submittedAt)}</span>
                 {r.trailing}
               </span>
+              {r.note && (
+                <p className="w-full whitespace-pre-line rounded border border-line bg-bg px-3 py-2 text-sm text-muted">
+                  <span className="font-semibold text-ink">{r.noteLabel ?? "Note from ABCAC"}: </span>
+                  {r.note}
+                </p>
+              )}
             </li>
           ))}
         </ul>
