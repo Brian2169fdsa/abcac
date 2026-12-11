@@ -144,13 +144,29 @@ describe("certSyncRule", () => {
 
 // ── enable_cert_sync executor ─────────────────────────────────────────────────
 describe("enable_cert_sync executor", () => {
-  function execClient(opts: { app?: Record<string, unknown> | null; certs?: Record<string, unknown>[] }): FakeClient {
+  function execClient(opts: {
+    app?: Record<string, unknown> | null;
+    certs?: Record<string, unknown>[];
+    /** Payments recorded against the application (default: the plan's $90 fee, paid). */
+    payments?: Record<string, unknown>[];
+  }): FakeClient {
     return client((t, op) => {
       if (t === "applications" && op === "select") return { data: opts.app ?? null };
       if (t === "certifications" && op === "select") return { data: opts.certs ?? [] };
+      if (t === "payments" && op === "select") return { data: opts.payments ?? [{ id: "pay-1", status: "paid", amount_cents: 9000 }] };
       return { data: null };
     });
   }
+
+  it("refuses to apply a plan that was not paid for in full, with no writes", async () => {
+    // Paid for a 2-month sync ($30); the stored plan is 6 months ($90).
+    const c = execClient({ app: APP, certs: ACTIVE_CERTS, payments: [{ id: "pay-1", status: "paid", amount_cents: 3000 }] });
+    const res = await REGISTRY.enable_cert_sync(c.client, { applicationId: "app-1", expectStatus: "submitted" });
+    expect(res.ok).toBe(false);
+    expect(res.error).toMatch(/^underpaid: /);
+    expect(c.callsFor("certifications", "update")).toHaveLength(0);
+    expect(c.callsFor("applications", "update")).toHaveLength(0);
+  });
 
   it("rejects missing id, unknown application, and non-cert_sync applications", async () => {
     expect((await REGISTRY.enable_cert_sync(execClient({}).client, {})).error).toBe("bad_args");

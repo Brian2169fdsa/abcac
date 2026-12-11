@@ -17,7 +17,7 @@ vi.mock("@/lib/supabase/server", () => ({
   createSupabaseAdminClient: () => adminRef.current!.client,
 }));
 vi.mock("next/cache", () => ({ revalidatePath: (p: string) => revalidatePath(p) }));
-vi.mock("@/app/(admin)/admin/approvals/approve-account", () => ({
+vi.mock("@/lib/approval-email", () => ({
   sendApprovalCredentialsEmail: (id: string) => sendApprovalCredentialsEmail(id),
 }));
 vi.mock("@/lib/email", () => ({

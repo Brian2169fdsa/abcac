@@ -20,6 +20,9 @@ function makeQuery(table: string) {
     eqCalls.push({ table, column, value });
     return builder;
   });
+  // The export pages list sections (.order + .range); one page is enough here.
+  builder.order = vi.fn(() => builder);
+  builder.range = vi.fn(() => builder);
   builder.maybeSingle = vi.fn(() => {
     const r = result();
     return Promise.resolve({ ...r, data: Array.isArray(r.data) ? r.data[0] ?? null : r.data });

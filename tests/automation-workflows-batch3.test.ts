@@ -10,7 +10,11 @@ vi.mock("@/lib/automation/dispatch", () => ({
   dispatch: (...a: unknown[]) => dispatchMock(...(a as [])),
 }));
 
-import { paymentReconciliationRule } from "@/lib/automation/workflows/payment-reconciliation";
+import {
+  paymentAlreadyTied,
+  paymentReconciliationRule,
+  unsettledLinkedRecord,
+} from "@/lib/automation/workflows/payment-reconciliation";
 import {
   certificateIssuanceRule,
   renewalTargetExpiration,
@@ -147,6 +151,84 @@ describe("paymentReconciliationRule", () => {
     const r = await paymentReconciliationRule(c.client, INPUT);
     expect(r?.tier).toBe("auto");
     expect(r?.action?.args).toMatchObject({ invoiceId: "inv-1" });
+  });
+
+  // "Linked" is not "settled": the webhook records the payment, then marks the
+  // linked record paid — and that second write can fail or match nothing.
+  describe("a payment whose linked record is still unpaid", () => {
+    const LINKED = { ...PAYMENT, mode: "payment", stripe_event_id: "evt_1", payment_submission_id: "sub-1" };
+    const world = (type: string, record: unknown) =>
+      client((t) => {
+        if (t === "payments") return { data: LINKED };
+        if (t === "payment_submissions") return { data: { linked_record_type: type, linked_record_id: "rec-1" } };
+        if (t === type) return { data: record };
+        return { data: null };
+      });
+
+    it("heals its own unpaid invoice (same amount) with mark_invoice_paid", async () => {
+      const c = world("invoices", { id: "rec-1", member_id: "m1", status: "unpaid", invoice_number: "INV-7", amount_cents: 15000 });
+      const r = await paymentReconciliationRule(c.client, INPUT);
+      expect(r?.tier).toBe("auto");
+      expect(r?.action).toEqual({ handler: "mark_invoice_paid", args: { invoiceId: "rec-1", memberId: "m1", stripeSessionId: "cs_123" } });
+      expect(String(r?.summary)).toContain("INV-7");
+      // The linked invoice was read within the paying member's rows only.
+      const read = c.callsFor("invoices", "select")[0];
+      expect(read.filters).toEqual([{ col: "id", val: "rec-1" }, { col: "member_id", val: "m1" }]);
+    });
+
+    it("escalates when its linked invoice is unpaid for a different amount", async () => {
+      const c = world("invoices", { id: "rec-1", member_id: "m1", status: "unpaid", invoice_number: "INV-7", amount_cents: 20000 });
+      const r = await paymentReconciliationRule(c.client, INPUT);
+      expect(r?.tier).toBe("escalate");
+      expect(r?.action).toBeUndefined();
+      expect(r?.anomalies).toEqual(["linked_record_unpaid"]);
+    });
+
+    it.each([
+      ["an exam request still awaiting payment", "testing_requests", { id: "rec-1", member_id: "m1", status: "awaiting_payment", payment_status: "unpaid" }, "awaiting_payment"],
+      ["an exam request cancelled before the payment landed", "testing_requests", { id: "rec-1", member_id: "m1", status: "cancelled", payment_status: "unpaid" }, "cancelled"],
+      ["a reciprocity request", "reciprocity_requests", { id: "rec-1", member_id: "m1", status: "pending", payment_status: "unpaid" }, "reciprocity request"],
+    ])("escalates %s with no action", async (_label, type, record, expected) => {
+      const r = await paymentReconciliationRule(world(type, record).client, INPUT);
+      expect(r?.decisive).toBe(true);
+      expect(r?.tier).toBe("escalate");
+      expect(r?.action).toBeUndefined();
+      expect(r?.anomalies).toEqual(["linked_record_unpaid"]);
+      expect(String(r?.summary)).toContain(expected);
+      expect(String(r?.summary)).toContain("rec-1");
+    });
+
+    it.each([
+      ["a paid invoice", "invoices", { id: "rec-1", member_id: "m1", status: "paid", amount_cents: 15000 }],
+      ["a refunded invoice", "invoices", { id: "rec-1", member_id: "m1", status: "refunded", amount_cents: 15000 }],
+      ["a paid exam request", "testing_requests", { id: "rec-1", member_id: "m1", status: "paid", payment_status: "paid" }],
+      ["an exam request staff already moved on", "testing_requests", { id: "rec-1", member_id: "m1", status: "processing", payment_status: "unpaid" }],
+      ["a reciprocity request with no fee owed", "reciprocity_requests", { id: "rec-1", member_id: "m1", status: "pending", payment_status: "none" }],
+      ["another member's record", "invoices", { id: "rec-1", member_id: "m2", status: "unpaid", amount_cents: 15000 }],
+      ["a record that no longer exists", "testing_requests", null],
+      ["an application (no paid flag of its own)", "applications", { id: "rec-1", member_id: "m1", status: "submitted" }],
+    ])("leaves %s alone", async (_label, type, record) => {
+      expect(await paymentReconciliationRule(world(type, record).client, INPUT)).toBeNull();
+    });
+
+    it("leaves the payment alone when the linked record cannot be read", async () => {
+      const c = client((t) => {
+        if (t === "payments") return { data: LINKED };
+        if (t === "payment_submissions") return { data: { linked_record_type: "testing_requests", linked_record_id: "rec-1" } };
+        if (t === "testing_requests") return { error: { message: "boom" } };
+        return { data: null };
+      });
+      expect(await paymentReconciliationRule(c.client, INPUT)).toBeNull();
+    });
+
+    it("paymentAlreadyTied lets the sweep dispatch it; unsettledLinkedRecord names the record", async () => {
+      const unpaid = world("invoices", { id: "rec-1", member_id: "m1", status: "unpaid", invoice_number: "INV-7", amount_cents: 15000 });
+      expect(await paymentAlreadyTied(unpaid.client, LINKED)).toBe(false);
+      expect(await unsettledLinkedRecord(unpaid.client, LINKED)).toMatchObject({ type: "invoices", id: "rec-1", label: "INV-7" });
+      const paid = world("invoices", { id: "rec-1", member_id: "m1", status: "paid", amount_cents: 15000 });
+      expect(await paymentAlreadyTied(paid.client, LINKED)).toBe(true);
+      expect(await unsettledLinkedRecord(paid.client, LINKED)).toBeNull();
+    });
   });
 });
 

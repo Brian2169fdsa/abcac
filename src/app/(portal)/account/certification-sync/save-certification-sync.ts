@@ -80,6 +80,38 @@ export async function saveCertificationSync(input: CertificationSyncInput): Prom
     if (!existing) return { ok: false, error: "Certification Sync request not found." };
     previousStatus = existing.status ?? null;
     if (!["draft", "submitted"].includes(previousStatus ?? "")) return { ok: false, error: "This request is already being reviewed." };
+
+    // Once Checkout has been opened for this request the price is fixed: the
+    // Stripe session charges for the plan as it stood then. Letting the member
+    // change the plan afterwards would let them pay for a short sync and have a
+    // long one applied. checkout/route.ts records the session on
+    // payment_submissions (status checkout_created, then paid; an expired or
+    // failed session is moved to cancelled by the webhook, which lifts this).
+    const { data: checkouts, error: checkoutError } = await admin
+      .from("payment_submissions")
+      .select("id")
+      .eq("linked_record_type", "applications")
+      .eq("linked_record_id", input.id)
+      .in("status", ["checkout_created", "paid"])
+      .limit(1);
+    if (checkoutError) {
+      return { ok: false, error: "We could not confirm whether payment has started for this request. Please try again." };
+    }
+    const { data: payments, error: paymentsError } = await admin
+      .from("payments")
+      .select("id")
+      .eq("application_id", input.id)
+      .limit(1);
+    if (paymentsError) {
+      return { ok: false, error: "We could not confirm whether payment has started for this request. Please try again." };
+    }
+    if ((Array.isArray(checkouts) && checkouts.length > 0) || (Array.isArray(payments) && payments.length > 0)) {
+      return {
+        ok: false,
+        error:
+          "Payment has already been started for this request, so it can no longer be changed. Finish the payment, or contact ABCAC if the request needs to change.",
+      };
+    }
   }
 
   const credentialLabel = plan?.items.map((item) => item.certType).filter(Boolean).join(", ") || "Multiple credentials";

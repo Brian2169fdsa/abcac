@@ -12,10 +12,12 @@
 // is what the $15/month fee they paid was calculated from) — recomputing at
 // approval time could silently apply a different date than what was quoted
 // and charged. What IS re-checked here is that every certification in the
-// plan still belongs to this member and is still active; anything else fails
-// closed rather than guessing.
+// plan still belongs to this member and is still active, and that the money
+// actually collected for this application (net of refunds) covers the stored
+// plan's fee; anything else fails closed rather than guessing.
 
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { sumPaymentAmounts, type MoneyRow } from "@/lib/payment-amounts";
 
 export interface StoredCertSyncPlan {
   targetExpiration: string;
@@ -33,8 +35,18 @@ export interface ApplicationForSync {
 }
 
 export type ApplyCertSyncResult =
-  | { ok: true; appliedCertIds: string[]; targetExpiration: string }
+  | {
+      ok: true;
+      appliedCertIds: string[];
+      targetExpiration: string;
+      /** True when the application was already approved: nothing was written, so callers must not audit it as an apply. */
+      alreadyApplied?: boolean;
+    }
   | { ok: false; error: string };
+
+function dollars(cents: number): string {
+  return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(cents / 100);
+}
 
 export function parseStoredCertSyncPlan(memberNotes: string | null): StoredCertSyncPlan | null {
   if (!memberNotes) return null;
@@ -64,7 +76,7 @@ export async function applyCertSyncPlan(
   if (!application.member_id) return { ok: false, error: "bad_state" };
   if (application.status === "approved") {
     // Sync was already applied when this was first approved — nothing to redo.
-    return { ok: true, appliedCertIds: [], targetExpiration: "" };
+    return { ok: true, appliedCertIds: [], targetExpiration: "", alreadyApplied: true };
   }
   if (!["submitted", "under_review"].includes(application.status ?? "")) {
     return { ok: false, error: "state_moved" };
@@ -75,6 +87,37 @@ export async function applyCertSyncPlan(
     // A paper submission, or a digital one saved before this plan format
     // existed, has no structured plan to apply automatically.
     return { ok: false, error: "no_plan" };
+  }
+
+  // What was paid must cover what is about to be applied. The plan can differ
+  // from the one a Checkout session was priced from (the request was edited
+  // after checkout opened, a payment was refunded, or nothing was paid at all),
+  // so compare the money on the payments ledger — the webhook stamps
+  // application_id on the row — with the stored plan's own fee.
+  const feeCents = plan.totalFeeCents;
+  if (typeof feeCents !== "number" || !Number.isFinite(feeCents) || feeCents < 0) {
+    return { ok: false, error: "no_plan" };
+  }
+  if (feeCents > 0) {
+    // select("*"): refunded_cents arrives with migration 057; naming it would
+    // fail the whole read on a database that has not run it yet.
+    const { data: paymentData, error: paymentErr } = await admin
+      .from("payments")
+      .select("*")
+      .eq("application_id", application.id)
+      .eq("member_id", application.member_id);
+    if (paymentErr) {
+      return { ok: false, error: `payment_check_failed: could not read the payments for this application (${paymentErr.message ?? "unknown error"}). Nothing was changed.` };
+    }
+    const paidCents = sumPaymentAmounts(Array.isArray(paymentData) ? (paymentData as MoneyRow[]) : []).collectedCents;
+    if (paidCents < feeCents) {
+      return {
+        ok: false,
+        error:
+          `underpaid: this sync plan costs ${dollars(feeCents)} (${plan.totalMonths} month(s)) but ${dollars(paidCents)} has been collected for this application, net of refunds. ` +
+          `Nothing was changed. Collect the ${dollars(feeCents - paidCents)} balance, or reject the request and have the member submit a new one for the plan they paid for.`,
+      };
+    }
   }
 
   const planIds = plan.items.map((item) => item.id);

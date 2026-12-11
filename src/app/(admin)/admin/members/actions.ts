@@ -6,7 +6,7 @@ import { isAdminRole, isSuperadminRole } from "@/lib/auth/roles";
 import { deliverEmail, type EmailResult } from "@/lib/email";
 import { accountChangesRequestedEmail } from "@/lib/email-templates";
 import { siteUrl } from "@/lib/site-url";
-import { sendApprovalCredentialsEmail } from "@/app/(admin)/admin/approvals/approve-account";
+import { sendApprovalCredentialsEmail } from "@/lib/approval-email";
 
 // Member-directory actions for staff: approve / reactivate an account, send a
 // pending one back for changes, deactivate one, and invite (pre-provision) a new member.

@@ -285,13 +285,64 @@ export interface MemberExport {
   exported_at: string;
   /** Sections that could not be read just now; they appear empty below. */
   unavailable_sections: string[];
+  /**
+   * Sections that hold more rows than one export will carry
+   * (EXPORT_MAX_ROWS_PER_SECTION): the rows below are real but not all of them.
+   * Empty for a complete file.
+   */
+  truncated_sections: string[];
+  /** True when any section is listed in `truncated_sections`. */
+  truncated: boolean;
   [section: string]: unknown;
+}
+
+/**
+ * Rows asked for per request. PostgREST (Supabase) silently caps a response at
+ * its `max-rows` setting — 1000 by default — so a single un-ranged read of a
+ * busy table returns the first 1000 rows and no error. Each list section is
+ * therefore read in `.range()` windows until it is exhausted.
+ */
+export const EXPORT_PAGE_SIZE = 1000;
+
+/** Hard ceiling per section, so a runaway table cannot make the export unbounded. */
+export const EXPORT_MAX_ROWS_PER_SECTION = 50_000;
+
+type SectionRead =
+  | { ok: true; data: unknown; truncated: boolean }
+  | { ok: false };
+
+/** Read every row of one list section, a window at a time. */
+async function readAllRows(supabase: ExportClient, spec: ExportTable, memberId: string): Promise<SectionRead> {
+  const rows: unknown[] = [];
+  for (;;) {
+    const from = rows.length;
+    const to = Math.min(from + EXPORT_PAGE_SIZE, EXPORT_MAX_ROWS_PER_SECTION) - 1;
+    // count: "exact" tells us when we are done even if the server's cap is
+    // lower than the window we asked for. A stable order keeps the windows from
+    // overlapping or skipping rows (every list table has an `id`).
+    let query = supabase.from(spec.table).select("*", { count: "exact" }).eq(spec.ownerColumn, memberId);
+    for (const [column, value] of Object.entries(spec.filters ?? {})) query = query.eq(column, value);
+    const { data, error, count } = await query.order("id", { ascending: true }).range(from, to);
+    if (error) return { ok: false };
+    const page = Array.isArray(data) ? data : [];
+    rows.push(...page);
+    const total = typeof count === "number" && Number.isFinite(count) ? count : null;
+
+    const exhausted =
+      page.length === 0 ||
+      (total !== null ? rows.length >= total : page.length < to - from + 1);
+    if (exhausted) return { ok: true, data: rows, truncated: false };
+    if (rows.length >= EXPORT_MAX_ROWS_PER_SECTION) {
+      return { ok: true, data: rows.slice(0, EXPORT_MAX_ROWS_PER_SECTION), truncated: true };
+    }
+  }
 }
 
 /**
  * Read every section for one member and return the export document.
  * A section that fails to load is exported empty and named in
- * `unavailable_sections`, so a partial file is never mistaken for a complete one.
+ * `unavailable_sections`, and one cut off at the per-section ceiling is named
+ * in `truncated_sections`, so a partial file is never mistaken for a complete one.
  */
 export async function buildMemberExport(
   supabase: ExportClient,
@@ -301,20 +352,31 @@ export async function buildMemberExport(
   const results = await Promise.all(
     EXPORT_TABLES.map(async (spec) => {
       try {
+        if (!spec.single) {
+          const read = await readAllRows(supabase, spec, memberId);
+          if (!read.ok) return { spec, ok: false as const, data: null, truncated: false };
+          return { spec, ok: true as const, data: read.data, truncated: read.truncated };
+        }
         let query = supabase.from(spec.table).select("*").eq(spec.ownerColumn, memberId);
         for (const [column, value] of Object.entries(spec.filters ?? {})) query = query.eq(column, value);
-        const { data, error } = await (spec.single ? query.maybeSingle() : query);
-        if (error) return { spec, ok: false as const, data: null };
-        return { spec, ok: true as const, data: data as unknown };
+        const { data, error } = await query.maybeSingle();
+        if (error) return { spec, ok: false as const, data: null, truncated: false };
+        return { spec, ok: true as const, data: data as unknown, truncated: false };
       } catch {
-        return { spec, ok: false as const, data: null };
+        return { spec, ok: false as const, data: null, truncated: false };
       }
     }),
   );
 
-  const payload: MemberExport = { exported_at: now.toISOString(), unavailable_sections: [] };
-  for (const { spec, ok, data } of results) {
+  const payload: MemberExport = {
+    exported_at: now.toISOString(),
+    unavailable_sections: [],
+    truncated_sections: [],
+    truncated: false,
+  };
+  for (const { spec, ok, data, truncated } of results) {
     if (!ok) payload.unavailable_sections.push(spec.key);
+    if (truncated) payload.truncated_sections.push(spec.key);
     if (spec.single) {
       // A single-row section may come back as a one-element list from a fake/driver.
       const row = Array.isArray(data) ? data[0] : data;
@@ -324,5 +386,6 @@ export async function buildMemberExport(
       payload[spec.key] = rows.map((row) => pickExportRow(spec, row)).filter((row): row is Row => row !== null);
     }
   }
+  payload.truncated = payload.truncated_sections.length > 0;
   return payload;
 }

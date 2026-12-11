@@ -19,6 +19,8 @@ const getPriceId = vi.fn();
 vi.mock("@/lib/catalog", () => ({
   getProductBySlug: (s: string) => getProductBySlug(s),
   getPriceId: (s: string) => getPriceId(s),
+  // portal-routing builds payment-option labels with it; the labels are unused here.
+  formatPrice: () => "$0.00",
 }));
 
 // Supabase server client — by default, a signed-in member (checkout requires auth).
@@ -324,6 +326,63 @@ describe("POST /api/stripe/checkout", () => {
     expect(res.status).toBe(409);
     expect(await res.json()).toEqual({ error: "application_not_payable" });
     expect(sessionsCreate).not.toHaveBeenCalled();
+  });
+
+  // An application link gives the charge authority over the application (the
+  // webhook marks its fee paid and advances it), so only a real fee for that
+  // application may carry one.
+  it("refuses an applicationId on a product that is not an application fee", async () => {
+    getProductBySlug.mockReturnValue({ ...PRODUCT, slug: "printed-certificate-copy", name: "Printed certificate copy" });
+    serverClient = fakeProfileClient({
+      user: { id: "member-1", email: "jamie@example.com" },
+      syncApplication: { id: "app-9", app_type: "initial", cert_type: "CAC", status: "submitted" },
+    });
+    const res = await POST(req({ slug: "printed-certificate-copy", applicationId: "app-9" }));
+    expect(res.status).toBe(409);
+    const body = await res.json();
+    expect(body.error).toBe("application_not_applicable");
+    expect(body.message).toMatch(/not an application fee/i);
+    expect(sessionsCreate).not.toHaveBeenCalled();
+    // Nothing was linked or even saved.
+    expect(adminClient.calls).toHaveLength(0);
+  });
+
+  it("still sells that product on its own, with no application link", async () => {
+    getProductBySlug.mockReturnValue({ ...PRODUCT, slug: "printed-certificate-copy", name: "Printed certificate copy" });
+    const res = await POST(req({ slug: "printed-certificate-copy" }));
+    expect(res.status).toBe(200);
+    const insert = adminClient.calls.find((call) => call.table === "payment_submissions" && call.op === "insert");
+    expect(insert?.payload).toMatchObject({ form_type: "general_payment", linked_record_type: null, linked_record_id: null });
+    const arg = sessionsCreate.mock.calls[0][0];
+    expect(arg.metadata.payment_type).toBe("general");
+    expect(arg.metadata.application_id).toBeUndefined();
+  });
+
+  it.each([
+    ["a PR-A application paid with another credential's fee", "PRA", "certification-certification-only-fee-already-passed-icrc-exam"],
+    ["a non-PR-A application paid with the PR-A fee", "CAC", "peer-recovery-associate-application-fee"],
+  ])("refuses %s", async (_label, certType, slug) => {
+    getProductBySlug.mockReturnValue({ ...PRODUCT, slug });
+    serverClient = fakeProfileClient({
+      user: { id: "member-1", email: "jamie@example.com" },
+      syncApplication: { id: "app-9", app_type: "initial", cert_type: certType, status: "submitted" },
+    });
+    const res = await POST(req({ slug, applicationId: "app-9" }));
+    expect(res.status).toBe(409);
+    expect((await res.json()).error).toBe("application_product_mismatch");
+    expect(sessionsCreate).not.toHaveBeenCalled();
+    expect(adminClient.calls).toHaveLength(0);
+  });
+
+  it("accepts the PR-A fee for a PR-A application", async () => {
+    getProductBySlug.mockReturnValue({ ...PRODUCT, slug: "peer-recovery-associate-application-fee" });
+    serverClient = fakeProfileClient({
+      user: { id: "member-1", email: "jamie@example.com" },
+      syncApplication: { id: "app-9", app_type: "initial", cert_type: "PRA", status: "under_review" },
+    });
+    const res = await POST(req({ slug: "peer-recovery-associate-application-fee", applicationId: "app-9" }));
+    expect(res.status).toBe(200);
+    expect(sessionsCreate.mock.calls[0][0].metadata).toMatchObject({ form_type: "application_fee", application_id: "app-9" });
   });
 
   it("does not accept quantity overrides for other products", async () => {

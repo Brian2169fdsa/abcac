@@ -19,7 +19,7 @@ export type RecordedQuery = {
   range?: [number, number];
 };
 
-export type QueryResolver = (q: RecordedQuery) => { data?: unknown; error?: unknown };
+export type QueryResolver = (q: RecordedQuery) => { data?: unknown; error?: unknown; /** Exact row count, when the test wants select(..., { count }) answered. */ count?: number };
 
 const FILTERS = ["eq", "neq", "lt", "lte", "gt", "gte", "in", "is", "not", "ilike", "or", "order", "limit"];
 
@@ -40,7 +40,7 @@ export function makeQueryFake(resolve: QueryResolver) {
     };
     const settle = () => {
       const r = resolve(q);
-      return Promise.resolve({ data: r.data ?? null, error: r.error ?? null });
+      return Promise.resolve({ data: r.data ?? null, error: r.error ?? null, ...(r.count === undefined ? {} : { count: r.count }) });
     };
     const builder: Record<string, unknown> = {
       select: (...a: unknown[]) => {

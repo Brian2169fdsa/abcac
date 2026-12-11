@@ -82,7 +82,9 @@ describe("decideRequest", () => {
     const adminResult = requestRow(
       "name_change_requests",
       { status: "pending", member_id: "m1", new_name: "Jane Q Doe" },
-      { other: (table, op) => (table === "profiles" && op === "select" ? { data: { email: null } } : { data: null }) },
+      // The member already has a middle name on file, so the second word of a
+      // three-word new name is read as the middle name.
+      { other: (table, op) => (table === "profiles" && op === "select" ? { data: { email: null, middle_name: "Ann" } } : { data: null }) },
     );
     setup({ user: { id: "admin1" }, callerRole: "admin", adminResult });
 
@@ -99,7 +101,7 @@ describe("decideRequest", () => {
     expect(upd.payload).not.toHaveProperty("decided_at");
     expect(upd.filters).toContainEqual({ col: "id", val: "r1" });
 
-    // Canonical profile name written: "Jane Q Doe" -> first "Jane", last "Q Doe".
+    // Canonical profile name written: "Jane Q Doe" -> first "Jane", middle "Q", last "Doe".
     const profUpd = adminRef.current!.callsFor("profiles", "update")[0];
     expect(profUpd.payload).toEqual({ first_name: "Jane", middle_name: "Q", last_name: "Doe" });
     expect(profUpd.filters).toContainEqual({ col: "id", val: "m1" });
@@ -215,6 +217,67 @@ describe("decideRequest", () => {
     // "approved" while their record still shows the old name.
     expect(adminRef.current!.callsFor("name_change_requests", "update")).toHaveLength(0);
     expect(adminRef.current!.callsFor("admin_audit_log", "insert")).toHaveLength(0);
+  });
+
+  // name_change_requests has one free-text new_name, so the split is inferred
+  // from the name already on file.
+  describe("approve name_change: splitting the new name", () => {
+    const approve = async (newName: string, profile: QueryResult) => {
+      const adminResult = requestRow(
+        "name_change_requests",
+        { status: "pending", member_id: "m1", new_name: newName },
+        { other: (table, op) => (table === "profiles" && op === "select" ? profile : { data: null }) },
+      );
+      setup({ user: { id: "admin1" }, callerRole: "admin", adminResult });
+      expect(await decideRequest("name_change_requests", "r1", "approve")).toEqual({ ok: true });
+      return adminRef.current!.callsFor("profiles", "update")[0].payload;
+    };
+
+    it("keeps a multi-word surname whole when the member has no middle name on file", async () => {
+      expect(await approve("Juan Del Rio", { data: { middle_name: null } })).toEqual({
+        first_name: "Juan", middle_name: null, last_name: "Del Rio",
+      });
+      expect(await approve("Maria de la Cruz", { data: { middle_name: "  " } })).toEqual({
+        first_name: "Maria", middle_name: null, last_name: "de la Cruz",
+      });
+      // The middle name on file was looked up for THIS member.
+      const lookup = adminRef.current!.callsFor("profiles", "select")[0];
+      expect(lookup.payload).toBe("middle_name");
+      expect(lookup.filters).toContainEqual({ col: "id", val: "m1" });
+    });
+
+    it("reads the second word as the middle name when the member already has one", async () => {
+      expect(await approve("Juan Carlos Rio", { data: { middle_name: "Pablo" } })).toEqual({
+        first_name: "Juan", middle_name: "Carlos", last_name: "Rio",
+      });
+      expect(await approve("Ana Maria Del Rio", { data: { middle_name: "M" } })).toEqual({
+        first_name: "Ana", middle_name: "Maria", last_name: "Del Rio",
+      });
+    });
+
+    it("falls back to the middle-name split when the name on file cannot be read", async () => {
+      expect(await approve("Juan Del Rio", { error: { message: "timeout" } })).toEqual({
+        first_name: "Juan", middle_name: "Del", last_name: "Rio",
+      });
+      expect(await approve("Juan Del Rio", { data: null })).toEqual({
+        first_name: "Juan", middle_name: "Del", last_name: "Rio",
+      });
+    });
+
+    it("a two-word name is first / last with the middle name cleared, without a lookup", async () => {
+      const adminResult = requestRow("name_change_requests", { status: "pending", member_id: "m1", new_name: "Jane Roe" });
+      setup({ user: { id: "admin1" }, callerRole: "admin", adminResult });
+      expect(await decideRequest("name_change_requests", "r1", "approve")).toEqual({ ok: true });
+      expect(adminRef.current!.callsFor("profiles", "update")[0].payload).toEqual({ first_name: "Jane", middle_name: null, last_name: "Roe" });
+      expect(adminRef.current!.callsFor("profiles", "select").filter((c) => c.payload === "middle_name")).toHaveLength(0);
+    });
+
+    it("a single word is a first name only", async () => {
+      const adminResult = requestRow("name_change_requests", { status: "pending", member_id: "m1", new_name: "Cher" });
+      setup({ user: { id: "admin1" }, callerRole: "admin", adminResult });
+      expect(await decideRequest("name_change_requests", "r1", "approve")).toEqual({ ok: true });
+      expect(adminRef.current!.callsFor("profiles", "update")[0].payload).toEqual({ first_name: "Cher", middle_name: null, last_name: "" });
+    });
   });
 
   it("approve name_change with no new name on the request is rejected", async () => {

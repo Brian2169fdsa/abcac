@@ -154,7 +154,25 @@ describe("updateInvoice", () => {
   it("rejects a blank description / negative amount", async () => {
     setup({ user: { id: "admin1" }, callerRole: "admin" });
     expect(await updateInvoice("m1", "i1", { description: "  " })).toEqual({ ok: false, error: "bad_request" });
-    expect(await updateInvoice("m1", "i1", { amount: -5 })).toEqual({ ok: false, error: "bad_request" });
+    expect(await updateInvoice("m1", "i1", { amount: -5 })).toMatchObject({ ok: false, error: "bad_request" });
+  });
+
+  it("rejects a zero amount (and one that rounds to zero cents) with a plain message, before any read or write", async () => {
+    for (const amount of [0, 0.004, -0.001, Number.NaN]) {
+      setup({ user: { id: "admin1" }, callerRole: "admin" });
+      expect(await updateInvoice("m1", "i1", { amount, description: "Renewal" })).toEqual({
+        ok: false,
+        error: "bad_request",
+        message: "Enter an amount greater than $0.",
+      });
+      expect(adminRef.current!.calls).toHaveLength(0);
+    }
+  });
+
+  it("still accepts the smallest real amount (one cent)", async () => {
+    setup({ user: { id: "admin1" }, callerRole: "admin" });
+    expect(await updateInvoice("m1", "i1", { amount: 0.01 })).toMatchObject({ ok: true });
+    expect(adminRef.current!.callsFor("invoices", "update")[0].payload).toMatchObject({ amount_cents: 1 });
   });
 
   it("forbids a plain member caller", async () => {

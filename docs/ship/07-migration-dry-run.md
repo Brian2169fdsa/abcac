@@ -1,4 +1,4 @@
-# Migration dry run — 001 → 063 and `apply-046-064.sql` on a local PostgreSQL
+# Migration dry run — 001 → 065 and `apply-046-065.sql` on a local PostgreSQL
 
 Date: 2026-12-11. Nothing in this document touched the live Supabase project or
 any remote service. Everything ran against a throw-away PostgreSQL 16.15 server
@@ -10,14 +10,16 @@ between 15, 16 and 17).
 
 All 61 migration files (001–018, 021–063; there is no 019/020) apply in order
 with `ON_ERROR_STOP` and zero errors. The owner bundle
-`docs/ship/apply-046-064.sql` applies on top of 001–045, every VERIFY
+`docs/ship/apply-046-065.sql` applies on top of 001–045, every VERIFY
 expectation is met, a second run changes nothing (schema dump byte-identical),
 and the resulting schema is byte-identical to applying 046–063 one file at a
 time. 108 behaviour tests pass on both database shapes described below. The dry
 run found **three real defects**, all fixed in the migrations the bundle
 carries: two that only show on a database that started life from the original
 static-portal schema (which the evidence says the live database did), and one
-in the reciprocity guard that shows everywhere.
+in the reciprocity guard that shows everywhere. Migration 065 (a fourth
+reciprocity-guard fix, found in code review) was added afterwards and run
+separately: see "Follow-up run: 065" below.
 
 ## Database shape: why two starting points were tested
 
@@ -158,10 +160,14 @@ Server: `initdb` + `pg_ctl start` as the `postgres` OS user, data directory
 `/var/lib/postgresql/abcac-dryrun`, port 54329, Unix socket only
 (`listen_addresses=''`). Stopped with `pg_ctl stop` and removed afterwards.
 
+Steps A–H were run against the bundle as it stood before 065 was added (then
+named `apply-046-064.sql`, 26 OK rows in its summary). The 065 follow-up has
+its own table further down.
+
 | Step | Command (per database) | Result |
 |---|---|---|
 | A | skeleton, then each of 001 → 063 with `psql -v ON_ERROR_STOP=1 -f` | 61 / 61 files pass, 0 errors |
-| B1 | skeleton, 001 → 045, then `psql -v ON_ERROR_STOP=1 -f docs/ship/apply-046-064.sql` | exit 0; SUMMARY 26 OK, 7 info, 0 PROBLEM |
+| B1 | skeleton, 001 → 045, then `psql -v ON_ERROR_STOP=1 -f` the bundle | exit 0; SUMMARY 26 OK, 7 info, 0 PROBLEM |
 | B2 | the bundle again on the same database | exit 0; same output; `pg_dump -s` identical to B1 |
 | B3 | 062 and 063 standalone, twice each, on the same database | exit 0; `pg_dump -s` unchanged |
 | B = A | `pg_dump -s` of A vs B | byte-identical |
@@ -176,7 +182,7 @@ as it stood (repo shape, twice): exit 0, 11 / 11 summary rows OK, every V1–V11
 expectation met. On the pre-repo shape that same script also reported all OK
 while 9 of the then 59 behaviour tests failed (defects 1 and 2 above).
 
-### VERIFY output vs expectation (run B1, repo shape)
+### VERIFY output vs expectation (run B1, repo shape, bundle before 065)
 
 | Query | Expectation in the script | Observed |
 |---|---|---|
@@ -239,6 +245,54 @@ while 9 of the then 59 behaviour tests failed (defects 1 and 2 above).
     33 | Rules from the original database nobody has reviewed yet (0 is ideal; otherwise send this row on, see V13)         | (any)    | 0      | info
 (33 rows)
 ```
+
+### Follow-up run: 065 (reciprocity payment pin)
+
+Code review found that `guard_reciprocity_write` (063) only rewrote
+`payment_status` on a member INSERT when it was `paid`, so a member posting
+`direction = 'out_of_az', payment_status = 'none', fee_cents = 0` straight to
+the API got an outbound transfer that looks fee-free to staff. Migration 065
+makes the database set the payment columns on a member INSERT (out-of-Arizona:
+`unpaid` / 15000; anything else: `none` / 0; `stripe_session_id` NULL). The
+bundle was renamed `apply-046-065.sql`, carries 065 after 064, and gained
+V10i and summary row 27 (the info rows moved to 28–34).
+
+Same method as above (fresh `initdb`, port 54329, socket only, stub
+extensions; data directory under the session scratch directory; stopped and
+removed afterwards). Repo-shaped database only.
+
+| Step | Command | Result |
+|---|---|---|
+| 1 | skeleton, then each of 001 → 045 with `psql -v ON_ERROR_STOP=1 -f` | 43 / 43 files pass, 0 errors |
+| 2 | `psql -v ON_ERROR_STOP=1 -f docs/ship/apply-046-065.sql` | exit 0; SUMMARY 27 OK, 7 info, 0 PROBLEM; V10i `payment_pinned = t` |
+| 3 | the bundle again on the same database | exit 0; 27 OK, 7 info, 0 PROBLEM; `pg_dump -s` identical to step 2 apart from pg_dump's random `\restrict` token |
+| 4 | the bundle a third time as ONE query message (`psql -c "$(cat …)"`) | exit 0; 27 OK, 0 PROBLEM |
+| 5 | the 108 behaviour tests below, on that database | 108 / 108 pass |
+| 6 | 11 new tests of the 065 guard | 11 / 11 pass |
+
+All 20 migration files 046–065 were also checked to appear in the bundle
+byte-for-byte and in order.
+
+Not repeated for 065: the pre-repo-shaped database (E), the 001 → 056 then
+bundle run (F), the negative preflight run (G), and the dump comparison
+against applying 046–065 one file at a time. 065 only replaces one function
+body and touches no constraint or policy, so the shape of the database does
+not change what it does; the three preflight columns it adds
+(`payment_status`, `fee_cents`, `stripe_session_id`) all come from 017.
+
+| # | Result | Test (065 guard) |
+|---|---|---|
+| G1 | PASS | member out_of_az with payment_status none, fee 0 and a session id is stored as unpaid / 15000 / NULL, status pending |
+| G2 | PASS | member out_of_az with payment_status paid, fee 1, status completed is stored as unpaid / 15000 / pending |
+| G3 | PASS | the portal's own out_of_az insert (unpaid, 15000, board email, RETURNING id) is stored unchanged |
+| G4 | PASS | member out_of_az with the payment columns omitted is stored as unpaid / 15000 |
+| G5 | PASS | member into_az with payment_status paid or unpaid and fee 999 is stored as none / 0 |
+| G6 | PASS | the portal's own into_az insert (none, 0, origin board) is stored unchanged |
+| G7 | PASS | a row posted with another member's id is still filed under the caller (identity pin unchanged), and is unpaid |
+| G8 | PASS | member UPDATE of payment_status to paid changes 0 rows |
+| G9 | PASS | service_role INSERT keeps what it sends (out_of_az, paid, 12345, session id, completed) |
+| G10 | PASS | service_role UPDATE (the Stripe webhook path) marks the member-filed request paid |
+| G11 | PASS | staff (is_admin) INSERT keeps what it sends (out_of_az, none, 0) |
 
 ### Behaviour tests (108, all pass on both shapes)
 

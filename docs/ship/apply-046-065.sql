@@ -1,6 +1,6 @@
 -- ============================================================================
--- ABCAC — APPLY MIGRATIONS 046 THROUGH 064 TO THE LIVE DATABASE
--- (replaces the earlier apply-046-048 / -060 / -061 scripts, which are removed)
+-- ABCAC — APPLY MIGRATIONS 046 THROUGH 065 TO THE LIVE DATABASE
+-- (replaces the earlier apply-046-048 / -060 / -061 / -064 scripts, which are removed)
 --
 -- WHAT THIS DOES, IN PLAIN ENGLISH
 --   Brings the live database up to date with the portal code. It adds safety
@@ -64,18 +64,22 @@
 --   064  One automation run per workflow and record, so the scheduled sweep
 --        and "Run sweep now" cannot both act on the same item. If duplicate
 --        runs already exist the index is skipped with a notice (not an error).
+--   065  A reciprocity request a member files always starts with the right
+--        payment state: an out-of-Arizona transfer starts as "unpaid" with the
+--        $150 fee, anything else as "no fee". A member can no longer file an
+--        outbound transfer that looks fee-free to staff.
 --
 -- HOW TO RUN
 --   Supabase → SQL Editor → New query → paste this ENTIRE file → Run. Once.
 --   It should finish in a few seconds (well under a minute).
 --   The result table shown at the end is the VERIFY summary: every row should
 --   say OK (rows marked "info" are just counts for your records; if the last
---   row, 33, is not 0, copy that row and send it on — nothing is broken).
+--   row, 34, is not 0, copy that row and send it on — nothing is broken).
 --
 -- SAFE TO RUN MORE THAN ONCE
 --   Every statement checks before it changes anything ("if not exists",
 --   "drop if exists then create", "create or replace"). It does not matter
---   which of 046–063 were already applied; running it again changes nothing.
+--   which of 046–065 were already applied; running it again changes nothing.
 --
 -- IF ANYTHING ERRORS
 --   STOP. Everything between BEGIN and COMMIT is one all-or-nothing unit, so an
@@ -86,7 +90,7 @@
 --   busy. Nothing was changed. Wait a minute and run the whole file again.
 --
 -- TECHNICAL NOTES (for whoever maintains this)
---   * Body = supabase/migrations/046 … 063 concatenated verbatim, in order.
+--   * Body = supabase/migrations/046 … 065 concatenated verbatim, in order.
 --     Added by this bundle only: BEGIN/COMMIT, SET LOCAL lock_timeout, the
 --     read-only PREFLIGHT block, banners, and the read-only VERIFY block.
 --   * One transaction is correct here: every statement is transaction-safe
@@ -99,7 +103,9 @@
 --     046 creates (053 must come after 046); 051 needs testing_requests (038);
 --     052 needs application_signer_requests (037); 048/052 need
 --     create_notification() (034); 061 redefines guard_verification_write that
---     059 redefines (061 must come after 059). PREFLIGHT checks all pre-046
+--     059 redefines (061 must come after 059); 065 redefines
+--     guard_reciprocity_write that 063 redefines (065 must come after 063).
+--     PREFLIGHT checks all pre-046
 --     prerequisites and stops with a readable list if any is missing.
 --   * Proven on a local PostgreSQL 16 before being handed over: first run,
 --     second run (idempotent), and on a database shaped like the original
@@ -123,7 +129,7 @@ BEGIN;
 SET LOCAL lock_timeout = '15s';
 
 -- ############################################################################
--- PREFLIGHT (read-only) — everything 046–063 relies on from migrations 001–045
+-- PREFLIGHT (read-only) — everything 046–065 relies on from migrations 001–045
 -- must already exist. If anything is missing this raises one clear error and
 -- the whole script is rolled back with nothing changed.
 -- ############################################################################
@@ -198,7 +204,9 @@ BEGIN
       ('public.reciprocity_requests',         'direction',            '063 (added in 017)'),
       ('public.reciprocity_requests',         'reviewed_by',          '063 (added in 017)'),
       ('public.reciprocity_requests',         'decided_at',           '063 (added in 017)'),
-      ('public.reciprocity_requests',         'payment_status',       '063 (added in 017)')
+      ('public.reciprocity_requests',         'payment_status',       '063/065 (added in 017)'),
+      ('public.reciprocity_requests',         'fee_cents',            '065 (added in 017)'),
+      ('public.reciprocity_requests',         'stripe_session_id',    '065 (added in 017)')
     ) AS t(tbl, col, needed_by)
   LOOP
     IF to_regclass(r.tbl) IS NULL THEN
@@ -1453,6 +1461,89 @@ BEGIN
 END
 $$;
 
+-- ############################################################################
+-- 065 — supabase/migrations/065_reciprocity_insert_payment_pin.sql
+-- ############################################################################
+-- ABCAC — a member-filed reciprocity request cannot arrive looking fee-free.
+--
+-- WHY
+--   guard_reciprocity_write (017, last redefined in 063) pins the decision
+--   columns of a member INSERT, but for the payment columns it only did:
+--       IF NEW.payment_status = 'paid' THEN NEW.payment_status := 'unpaid'; END IF;
+--   So a member posting straight to the API with
+--       direction = 'out_of_az', payment_status = 'none', fee_cents = 0
+--   got an outbound transfer request that reads as "no fee due" to staff
+--   (the admin requests queue and the reciprocity automation both read
+--   payment_status / fee_cents from the row). The same member could also
+--   pre-fill stripe_session_id.
+--
+-- WHAT
+--   On a member INSERT the payment columns are now set by the database to
+--   exactly what the portal's own insert sends (src/components/portal-forms.tsx
+--   ReciprocityForm, src/lib/assistant/member-tools.ts):
+--       out_of_az        -> payment_status 'unpaid', fee_cents 15000
+--       anything else    -> payment_status 'none',   fee_cents 0
+--       stripe_session_id -> NULL (only the Stripe webhook, as the service
+--                            role, records a session id)
+--   15000 is the IC&RC reciprocity transfer fee ($150, catalog slug
+--   icrc-reciprocity-transfer) — the same figure the admin queue falls back
+--   to. The amount actually charged is always read from the catalog by the
+--   checkout / offline-payment code, never from this column; if the fee ever
+--   changes, change this number in a new migration.
+--
+--   Everything else is the 063 body unchanged: same SECURITY DEFINER,
+--   search_path, admin / service_role bypass and UPDATE branch. The trigger
+--   (tr_guard_reciprocity_write, 017) is unchanged. The legitimate portal
+--   insert already sends these exact values, so it behaves as before.
+--
+-- Idempotent: CREATE OR REPLACE only; safe to run any number of times.
+
+CREATE OR REPLACE FUNCTION public.guard_reciprocity_write()
+RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+  -- Admins and the service role may write anything (admin decisions, webhook).
+  IF public.is_admin() OR (SELECT auth.role()) = 'service_role' THEN
+    RETURN NEW;
+  END IF;
+
+  -- Member write: pin identity + the decision/payment-authority columns.
+  NEW.member_id := auth.uid();
+
+  IF TG_OP = 'INSERT' THEN
+    -- A new member request is always pending and unreviewed.
+    NEW.status        := 'pending';
+    NEW.reviewed_at   := NULL;
+    NEW.reviewed_by   := NULL;
+    NEW.decided_at    := NULL;
+    NEW.admin_notes   := NULL;
+    -- The payment columns are decided here, not by the caller: an outbound
+    -- transfer always starts with its fee owed, anything else carries no fee.
+    -- (Only the Stripe webhook / staff may later set payment_status='paid'.)
+    IF NEW.direction = 'out_of_az' THEN
+      NEW.payment_status := 'unpaid';
+      NEW.fee_cents      := 15000;
+    ELSE
+      NEW.payment_status := 'none';
+      NEW.fee_cents      := 0;
+    END IF;
+    NEW.stripe_session_id := NULL;
+  ELSE
+    -- On member UPDATE, never let decision columns drift from their old values.
+    NEW.status        := OLD.status;
+    NEW.reviewed_at   := OLD.reviewed_at;
+    NEW.reviewed_by   := OLD.reviewed_by;
+    NEW.decided_at    := OLD.decided_at;
+    NEW.admin_notes   := OLD.admin_notes;
+    -- Members may not transition payment_status to 'paid' themselves.
+    IF NEW.payment_status = 'paid' AND OLD.payment_status <> 'paid' THEN
+      NEW.payment_status := OLD.payment_status;
+    END IF;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
 COMMIT;
 
 -- ============================================================================
@@ -1700,6 +1791,14 @@ SELECT pg_get_functiondef('public.guard_reciprocity_write()'::regprocedure) LIKE
 SELECT indexname FROM pg_indexes
 WHERE schemaname = 'public' AND tablename = 'automation_runs' AND indexdef ILIKE '%UNIQUE%' AND indexdef ILIKE '%workflow%';
 
+-- V10i. Reciprocity payment pin (065).
+--   EXPECT payment_pinned = true (a member-filed out-of-Arizona request is
+--   forced to 'unpaid' with the fee, anything else to 'none' / 0, and the
+--   old "only when it says paid" test on INSERT is gone).
+SELECT (def LIKE '%IF NEW.direction = ''out_of_az'' THEN%NEW.payment_status := ''unpaid'';%NEW.fee_cents      := 15000;%ELSE%NEW.payment_status := ''none'';%NEW.fee_cents      := 0;%NEW.stripe_session_id := NULL;%'
+        AND def NOT LIKE '%IF NEW.payment_status = ''paid'' THEN%') AS payment_pinned
+FROM (SELECT pg_get_functiondef('public.guard_reciprocity_write()'::regprocedure) AS def) f;
+
 -- V11. Launch population (information only — there is no "right" answer; note
 --      the numbers): approved accounts with an active credential.
 SELECT
@@ -1733,7 +1832,7 @@ WHERE contype = 'c' AND connamespace = 'public'::regnamespace
 ORDER BY 1, 2;
 
 -- V12. SUMMARY — this is the table you see after pressing Run.
---      EXPECT: 26 rows with result = OK, then 7 rows with result = info.
+--      EXPECT: 27 rows with result = OK, then 7 rows with result = info.
 --      Any row that says PROBLEM: stop and send that row (and the matching
 --      V-query's output above) on. Do not try to fix it by hand.
 WITH checks(n, what, expected, actual) AS (
@@ -1904,25 +2003,31 @@ WITH checks(n, what, expected, actual) AS (
             AND COALESCE(qual, '') || ' ' || COALESCE(with_check, '') ~ 'member-documents'
             AND COALESCE(qual, '') || ' ' || COALESCE(with_check, '') !~ 'is_admin|is_superadmin')
   UNION ALL
-  SELECT 27, 'Launch population: approved accounts', NULL,
+  SELECT 27, '065: a member-filed reciprocity request gets its payment state from the database', 'true',
+         (SELECT COALESCE((SELECT p.prosrc LIKE '%IF NEW.direction = ''out_of_az'' THEN%NEW.payment_status := ''unpaid'';%NEW.fee_cents      := 15000;%ELSE%NEW.payment_status := ''none'';%NEW.fee_cents      := 0;%NEW.stripe_session_id := NULL;%'
+                              AND p.prosrc NOT LIKE '%IF NEW.payment_status = ''paid'' THEN%'
+                           FROM pg_proc p
+                           WHERE p.oid = to_regprocedure('public.guard_reciprocity_write()')), false)::text)
+  UNION ALL
+  SELECT 28, 'Launch population: approved accounts', NULL,
          (SELECT count(*)::text FROM public.profiles WHERE account_status = 'approved')
   UNION ALL
-  SELECT 28, 'Launch population: accounts not yet approved', NULL,
+  SELECT 29, 'Launch population: accounts not yet approved', NULL,
          (SELECT count(*)::text FROM public.profiles WHERE account_status <> 'approved')
   UNION ALL
-  SELECT 29, 'Launch population: active credentials', NULL,
+  SELECT 30, 'Launch population: active credentials', NULL,
          (SELECT count(*)::text FROM public.certifications WHERE status = 'active')
   UNION ALL
-  SELECT 30, 'Launch population: accounts created but not yet emailed', NULL,
+  SELECT 31, 'Launch population: accounts created but not yet emailed', NULL,
          (SELECT count(*)::text FROM public.legacy_members WHERE claimed_by IS NOT NULL AND invited_at IS NULL)
   UNION ALL
-  SELECT 31, 'Launch population: roster rows still needing review', NULL,
+  SELECT 32, 'Launch population: roster rows still needing review', NULL,
          (SELECT count(*)::text FROM public.legacy_members WHERE status = 'review')
   UNION ALL
-  SELECT 32, 'Launch population: credential schedules seeded', NULL,
+  SELECT 33, 'Launch population: credential schedules seeded', NULL,
          (SELECT count(*)::text FROM public.cert_schedules)
   UNION ALL
-  SELECT 33, 'Rules from the original database nobody has reviewed yet (0 is ideal; otherwise send this row on, see V13)', NULL,
+  SELECT 34, 'Rules from the original database nobody has reviewed yet (0 is ideal; otherwise send this row on, see V13)', NULL,
          (SELECT count(*)::text || COALESCE(': ' || string_agg(conname, ', ' ORDER BY conname), '')
           FROM pg_constraint
           WHERE contype = 'c' AND connamespace = 'public'::regnamespace

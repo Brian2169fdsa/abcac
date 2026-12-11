@@ -5,18 +5,24 @@ import path from "node:path";
 let mockUser: { id: string } | null;
 let tableData: Record<string, unknown>;
 let tableErrors: Record<string, boolean>;
-let queries: Array<{ table: string; select: string; filters: Array<[string, unknown]> }>;
+let queries: Array<{ table: string; select: string; filters: Array<[string, unknown]>; range?: [number, number]; order?: string }>;
 
 function makeQuery(table: string) {
-  const record = { table, select: "", filters: [] as Array<[string, unknown]> };
+  const record: (typeof queries)[number] = { table, select: "", filters: [] };
   queries.push(record);
-  const result = () =>
-    tableErrors[table] ? { data: null, error: { message: "boom" } } : { data: tableData[table] ?? null, error: null };
+  // List reads are served through their .range() window, the way PostgREST would.
+  const result = () => {
+    if (tableErrors[table]) return { data: null, error: { message: "boom" } };
+    const data = tableData[table] ?? null;
+    return { data: Array.isArray(data) && record.range ? data.slice(record.range[0], record.range[1] + 1) : data, error: null };
+  };
   const builder: Record<string, unknown> = {
     then: (resolve: (v: unknown) => unknown) => Promise.resolve(result()).then(resolve),
   };
   builder.select = vi.fn((columns: string) => { record.select = columns; return builder; });
   builder.eq = vi.fn((column: string, value: unknown) => { record.filters.push([column, value]); return builder; });
+  builder.order = vi.fn((column: string) => { record.order = column; return builder; });
+  builder.range = vi.fn((from: number, to: number) => { record.range = [from, to]; return builder; });
   builder.maybeSingle = vi.fn(() => {
     const r = result();
     return Promise.resolve({ ...r, data: Array.isArray(r.data) ? r.data[0] ?? null : r.data });
@@ -32,7 +38,14 @@ const sb = {
 vi.mock("@/lib/supabase/server", () => ({ createSupabaseServerClient: () => sb }));
 
 import { GET } from "@/app/(portal)/account/export/route";
-import { EXPORT_TABLES, buildMemberExport, pickExportRow } from "@/app/(portal)/account/export/member-export";
+import {
+  EXPORT_MAX_ROWS_PER_SECTION,
+  EXPORT_PAGE_SIZE,
+  EXPORT_TABLES,
+  buildMemberExport,
+  pickExportRow,
+} from "@/app/(portal)/account/export/member-export";
+import { makeQueryFake, page } from "./helpers/query-fake";
 
 const UID = "user-42";
 
@@ -96,6 +109,8 @@ describe("GET /account/export — contents", () => {
     }
     expect(body.exported_at).toBeTypeOf("string");
     expect(body.unavailable_sections).toEqual([]);
+    expect(body.truncated).toBe(false);
+    expect(body.truncated_sections).toEqual([]);
   });
 
   it("exports single-row sections as an object or null and lists as arrays", async () => {
@@ -206,6 +221,94 @@ describe("GET /account/export — contents", () => {
     expect(body.exported_at).toBe("2026-06-10T00:00:00.000Z");
     expect(body.unavailable_sections).toEqual(["payments"]);
     expect(body.payments).toEqual([]);
+  });
+});
+
+// PostgREST caps an un-ranged read at its max-rows setting (1000 by default)
+// and reports no error, so a busy section used to be cut off silently.
+describe("buildMemberExport — paging", () => {
+  const rows = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `n${String(i).padStart(6, "0")}`, member_id: UID, title: `Notice ${i}` }));
+
+  it("reads a section past the 1000-row cap, a window at a time, in a stable order", async () => {
+    const all = rows(2 * EXPORT_PAGE_SIZE + 345);
+    const fake = makeQueryFake((q) => (q.table === "notifications" ? { data: page(all, q) } : { data: null }));
+    const body = await buildMemberExport(fake.client, UID);
+
+    expect((body.notifications as unknown[]).length).toBe(all.length);
+    expect((body.notifications as { id: string }[])[all.length - 1].id).toBe(all[all.length - 1].id);
+    expect(new Set((body.notifications as { id: string }[]).map((r) => r.id)).size).toBe(all.length);
+    expect(fake.on("notifications").map((q) => q.range)).toEqual([
+      [0, EXPORT_PAGE_SIZE - 1],
+      [EXPORT_PAGE_SIZE, 2 * EXPORT_PAGE_SIZE - 1],
+      [2 * EXPORT_PAGE_SIZE, 3 * EXPORT_PAGE_SIZE - 1],
+    ]);
+    // Every window is owner-scoped and ordered, so windows cannot overlap or skip.
+    for (const q of fake.on("notifications")) {
+      expect(q.calls).toContainEqual(["eq", "member_id", UID]);
+      expect(q.calls.find((c) => c[0] === "order")?.[1]).toBe("id");
+    }
+    expect(body.truncated).toBe(false);
+    expect(body.truncated_sections).toEqual([]);
+    expect(body.unavailable_sections).toEqual([]);
+  });
+
+  it("asks once more when a section is exactly one full window", async () => {
+    const all = rows(EXPORT_PAGE_SIZE);
+    const fake = makeQueryFake((q) => (q.table === "messages" ? { data: page(all, q) } : { data: null }));
+    const body = await buildMemberExport(fake.client, UID);
+    expect((body.messages as unknown[]).length).toBe(EXPORT_PAGE_SIZE);
+    expect(fake.on("messages")).toHaveLength(2);
+    expect(body.truncated).toBe(false);
+  });
+
+  it("keeps going when the server's cap is lower than the window asked for (uses the exact count)", async () => {
+    const all = rows(250);
+    const CAP = 100; // a project with max-rows = 100
+    const fake = makeQueryFake((q) =>
+      q.table === "notifications" ? { data: page(all, q).slice(0, CAP), count: all.length } : { data: null },
+    );
+    const body = await buildMemberExport(fake.client, UID);
+    expect((body.notifications as unknown[]).length).toBe(250);
+    expect(fake.on("notifications").map((q) => q.range?.[0])).toEqual([0, 100, 200]);
+  });
+
+  it("stops at the per-section ceiling and says the section is truncated", async () => {
+    const all = rows(EXPORT_MAX_ROWS_PER_SECTION + 10);
+    const fake = makeQueryFake((q) => (q.table === "notifications" ? { data: page(all, q) } : { data: null }));
+    const body = await buildMemberExport(fake.client, UID);
+    expect((body.notifications as unknown[]).length).toBe(EXPORT_MAX_ROWS_PER_SECTION);
+    expect(body.truncated).toBe(true);
+    expect(body.truncated_sections).toEqual(["notifications"]);
+    // It never asks for a row past the ceiling.
+    const last = fake.on("notifications").at(-1)!;
+    expect(last.range![1]).toBe(EXPORT_MAX_ROWS_PER_SECTION - 1);
+    expect(fake.on("notifications")).toHaveLength(EXPORT_MAX_ROWS_PER_SECTION / EXPORT_PAGE_SIZE);
+  });
+
+  it("a section of exactly the ceiling is complete, not truncated", async () => {
+    const all = rows(EXPORT_MAX_ROWS_PER_SECTION);
+    const fake = makeQueryFake((q) => (q.table === "notifications" ? { data: page(all, q), count: all.length } : { data: null }));
+    const body = await buildMemberExport(fake.client, UID);
+    expect((body.notifications as unknown[]).length).toBe(EXPORT_MAX_ROWS_PER_SECTION);
+    expect(body.truncated).toBe(false);
+  });
+
+  it("a window that fails part-way makes the whole section unavailable, never a silent partial", async () => {
+    const all = rows(EXPORT_PAGE_SIZE + 5);
+    const fake = makeQueryFake((q) => {
+      if (q.table !== "notifications") return { data: null };
+      return q.range && q.range[0] > 0 ? { error: { message: "timeout" } } : { data: page(all, q) };
+    });
+    const body = await buildMemberExport(fake.client, UID);
+    expect(body.unavailable_sections).toEqual(["notifications"]);
+    expect(body.notifications).toEqual([]);
+  });
+
+  it("single-row sections are not paged", async () => {
+    const fake = makeQueryFake((q) => (q.table === "profiles" ? { data: { id: UID, email: "me@example.com" } } : { data: null }));
+    const body = await buildMemberExport(fake.client, UID);
+    expect(body.profile).toEqual({ id: UID, email: "me@example.com" });
+    expect(fake.on("profiles")[0].range).toBeUndefined();
   });
 });
 

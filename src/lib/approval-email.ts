@@ -1,5 +1,8 @@
-"use server";
-
+// Plain server-side module — deliberately NOT a "use server" file. Every export
+// of a "use server" file becomes a server action that any signed-in browser can
+// invoke directly by id; this helper is only ever meant to be called from
+// approveMemberAccount (src/app/(admin)/admin/members/actions.ts) as part of an
+// approval, never on its own. It keeps its own admin gate as defence in depth.
 import { createSupabaseServerClient, createSupabaseAdminClient } from "@/lib/supabase/server";
 import { deliverEmail } from "@/lib/email";
 import { accountApprovedEmail } from "@/lib/email-templates";

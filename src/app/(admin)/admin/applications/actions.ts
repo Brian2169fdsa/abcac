@@ -75,6 +75,18 @@ export async function setApplicationStatus(applicationId: string, status: string
       message: "This application is still a draft. The member has not submitted it.",
     };
   }
+  // Approving a Certification Sync here would only flip the status: no
+  // expiration date moves and sync is not enabled. The apply action
+  // (applyCertSync → applyCertSyncPlan) checks the payment, writes the dates
+  // and approves in one step, so that is the only way to approve one.
+  if (app.app_type === "cert_sync" && status === "approved" && previous !== "approved") {
+    return {
+      ok: false,
+      error: "use_apply_sync",
+      message:
+        "A Certification Sync request is approved with Apply sync (the \"Apply synchronized dates\" button on the Applications list), which moves the expiration dates and approves the request together. Setting it to approved here would move no dates.",
+    };
+  }
   const savedNote = (app.admin_notes ?? "").trim();
   const noteChanges = noteGiven && cleanNote !== savedNote;
   if (status === "rejected" && previous !== "rejected" && !(noteGiven ? cleanNote : savedNote)) {

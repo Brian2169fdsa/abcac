@@ -5,14 +5,32 @@ const exchangeCodeForSession = vi.fn();
 const createSupabaseServerClient = vi.fn(() => ({ auth: { verifyOtp, exchangeCodeForSession } }));
 vi.mock("@/lib/supabase/server", () => ({ createSupabaseServerClient: () => createSupabaseServerClient() }));
 
-import { GET as confirm } from "@/app/auth/confirm/route";
+import { GET as confirm, POST as confirmPost } from "@/app/auth/confirm/route";
 import { GET as callback } from "@/app/auth/callback/route";
 import { emailLinkDestination } from "@/lib/auth/email-link";
 
 const ORIGIN = "https://portal.example.org";
 const run = async (handler: (req: Request) => Promise<Response>, path: string) => {
   const res = await handler(new Request(`${ORIGIN}${path}`));
+  return { status: res.status, location: res.headers.get("location"), res };
+};
+/** Submit the Continue form the way a browser does (urlencoded POST to /auth/confirm). */
+const post = async (fields: Record<string, string>, init?: { body?: BodyInit; headers?: Record<string, string> }) => {
+  const res = await confirmPost(
+    new Request(`${ORIGIN}/auth/confirm`, {
+      method: "POST",
+      headers: init?.headers ?? { "Content-Type": "application/x-www-form-urlencoded" },
+      body: init?.body ?? new URLSearchParams(fields).toString(),
+    }),
+  );
   return { status: res.status, location: res.headers.get("location") };
+};
+/** The hidden fields of the Continue page, as a browser would submit them. */
+const formFields = (html: string) => {
+  const unescape = (v: string) => v.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+  const fields: Record<string, string> = {};
+  for (const m of html.matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)">/g)) fields[m[1]] = unescape(m[2]);
+  return fields;
 };
 
 beforeEach(() => {
@@ -26,25 +44,89 @@ beforeEach(() => {
 describe.each([
   ["/auth/confirm", confirm],
   ["/auth/callback", callback],
-])("%s — token_hash links (work in any browser)", (base, handler) => {
+])("%s — GET of a token_hash link never spends the token (mail scanners)", (base, handler) => {
+  it.each(["recovery", "invite", "signup", "email_change", "magiclink", "email"])(
+    "%s: renders the Continue page and does not call Supabase",
+    async (type) => {
+      const { status, location, res } = await run(handler, `${base}?token_hash=abc123&type=${type}&next=/account/settings`);
+      expect(status).toBe(200);
+      expect(location).toBeNull();
+      expect(res.headers.get("content-type")).toContain("text/html");
+      expect(res.headers.get("cache-control")).toBe("no-store");
+      expect(res.headers.get("referrer-policy")).toBe("no-referrer");
+      const html = await res.text();
+      expect(html).toContain('<form method="post" action="/auth/confirm">');
+      expect(html).toContain('<button type="submit">Continue</button>');
+      expect(formFields(html)).toEqual({ token_hash: "abc123", type, next: "/account/settings" });
+      expect(createSupabaseServerClient).not.toHaveBeenCalled();
+      expect(verifyOtp).not.toHaveBeenCalled();
+      expect(exchangeCodeForSession).not.toHaveBeenCalled();
+    },
+  );
+
+  it("the page has no script and no auto-submit, so rendering it cannot spend the token", async () => {
+    const html = await (await run(handler, `${base}?token_hash=abc123&type=recovery`)).res.text();
+    expect(html).not.toMatch(/<script/i);
+    expect(html).not.toMatch(/\.submit\(|http-equiv="refresh"|onload=/i);
+  });
+
+  it("fetching the link repeatedly (scanner, then the person) leaves it usable", async () => {
+    for (let i = 0; i < 3; i++) await run(handler, `${base}?token_hash=abc123&type=invite&next=/reset-password`);
+    expect(verifyOtp).not.toHaveBeenCalled();
+    const { res } = await run(handler, `${base}?token_hash=abc123&type=invite&next=/reset-password`);
+    const done = await post(formFields(await res.text()));
+    expect(verifyOtp).toHaveBeenCalledTimes(1);
+    expect(done).toEqual({ status: 303, location: `${ORIGIN}/reset-password` });
+  });
+
+  it("escapes the values it echoes into the form", async () => {
+    const hostile = `"><script>alert(1)</script>`;
+    const { res } = await run(handler, `${base}?token_hash=${encodeURIComponent(hostile)}&type=signup&next=${encodeURIComponent(`/account?x=${hostile}&y='`)}`);
+    const html = await res.text();
+    expect(html).not.toContain("<script>");
+    expect(formFields(html)).toEqual({ token_hash: hostile, type: "signup", next: `/account?x=${hostile}&y='` });
+  });
+
+  it("omits next when the link has none", async () => {
+    const { res } = await run(handler, `${base}?token_hash=abc123&type=signup`);
+    expect(formFields(await res.text())).toEqual({ token_hash: "abc123", type: "signup" });
+  });
+
+  it("rejects an unknown or missing type without calling Supabase", async () => {
+    for (const query of ["token_hash=abc123&type=phone_change", "token_hash=abc123"]) {
+      const res = await run(handler, `${base}?${query}`);
+      expect(res.status).toBe(307);
+      expect(res.location).toBe(`${ORIGIN}/login?error=link_invalid`);
+    }
+    expect(createSupabaseServerClient).not.toHaveBeenCalled();
+  });
+
+  it("prefers token_hash over a stray code parameter (nothing is exchanged on GET)", async () => {
+    const res = await run(handler, `${base}?token_hash=abc123&type=recovery&code=zzz`);
+    expect(res.status).toBe(200);
+    expect(verifyOtp).not.toHaveBeenCalled();
+    expect(exchangeCodeForSession).not.toHaveBeenCalled();
+  });
+});
+
+describe("POST /auth/confirm — the Continue button verifies the token", () => {
   it.each(["recovery", "invite"])("%s: verifies the token and lands on the set-password page", async (type) => {
-    const res = await run(handler, `${base}?token_hash=abc123&type=${type}&next=/account/invoices`);
+    const res = await post({ token_hash: "abc123", type, next: "/account/invoices" });
     expect(verifyOtp).toHaveBeenCalledWith({ token_hash: "abc123", type });
     expect(exchangeCodeForSession).not.toHaveBeenCalled();
-    expect(res.status).toBe(307);
+    expect(res.status).toBe(303);
     // `next` is not honoured: the person must choose a password first.
     expect(res.location).toBe(`${ORIGIN}/reset-password`);
   });
 
   it.each(["signup", "email_change", "magiclink", "email"])("%s: verifies the token and forwards to next", async (type) => {
-    const res = await run(handler, `${base}?token_hash=abc123&type=${type}&next=/account/settings`);
+    const res = await post({ token_hash: "abc123", type, next: "/account/settings" });
     expect(verifyOtp).toHaveBeenCalledWith({ token_hash: "abc123", type });
-    expect(res.location).toBe(`${ORIGIN}/account/settings`);
+    expect(res).toEqual({ status: 303, location: `${ORIGIN}/account/settings` });
   });
 
   it("defaults next to the member portal", async () => {
-    const res = await run(handler, `${base}?token_hash=abc123&type=signup`);
-    expect(res.location).toBe(`${ORIGIN}/account`);
+    expect((await post({ token_hash: "abc123", type: "signup" })).location).toBe(`${ORIGIN}/account`);
   });
 
   it.each([
@@ -53,36 +135,40 @@ describe.each([
     "/\\evil.example",
     "javascript:alert(1)",
   ])("refuses an external next (%s)", async (next) => {
-    const res = await run(handler, `${base}?token_hash=abc123&type=signup&next=${encodeURIComponent(next)}`);
-    expect(res.location).toBe(`${ORIGIN}/account`);
+    const res = await post({ token_hash: "abc123", type: "signup", next });
+    expect(res).toEqual({ status: 303, location: `${ORIGIN}/account` });
   });
 
-  it("rejects an unknown or missing type without calling Supabase", async () => {
-    for (const query of ["token_hash=abc123&type=phone_change", "token_hash=abc123"]) {
-      const res = await run(handler, `${base}?${query}`);
-      expect(res.location).toBe(`${ORIGIN}/login?error=link_invalid`);
+  it("rejects an unknown or missing type, or a missing token, without calling Supabase", async () => {
+    for (const fields of [{ token_hash: "abc123", type: "phone_change" }, { token_hash: "abc123" }, { type: "signup" }, {}] as Record<string, string>[]) {
+      expect(await post(fields)).toEqual({ status: 303, location: `${ORIGIN}/login?error=link_invalid` });
     }
+    expect(createSupabaseServerClient).not.toHaveBeenCalled();
+  });
+
+  it("a body that is not a form is refused the same way", async () => {
+    const res = await post({}, { body: '{"token_hash":"abc123","type":"signup"}', headers: { "Content-Type": "application/json" } });
+    expect(res).toEqual({ status: 303, location: `${ORIGIN}/login?error=link_invalid` });
     expect(verifyOtp).not.toHaveBeenCalled();
   });
 
   it("an expired / used recovery or invite token goes to /forgot for a fresh link", async () => {
     verifyOtp.mockResolvedValue({ error: { message: "Email link is invalid or has expired" } });
     for (const type of ["recovery", "invite"]) {
-      const res = await run(handler, `${base}?token_hash=old&type=${type}`);
-      expect(res.location).toBe(`${ORIGIN}/forgot?error=reset_link_invalid`);
+      expect(await post({ token_hash: "old", type })).toEqual({ status: 303, location: `${ORIGIN}/forgot?error=reset_link_invalid` });
     }
   });
 
   it("an expired signup / email-change token goes to /login with an explanation", async () => {
     verifyOtp.mockResolvedValue({ error: { message: "expired" } });
-    const res = await run(handler, `${base}?token_hash=old&type=email_change&next=/account/settings`);
-    expect(res.location).toBe(`${ORIGIN}/login?error=link_invalid`);
+    const res = await post({ token_hash: "old", type: "email_change", next: "/account/settings" });
+    expect(res).toEqual({ status: 303, location: `${ORIGIN}/login?error=link_invalid` });
   });
 
-  it("prefers token_hash over a stray code parameter", async () => {
-    await run(handler, `${base}?token_hash=abc123&type=recovery&code=zzz`);
-    expect(verifyOtp).toHaveBeenCalledTimes(1);
-    expect(exchangeCodeForSession).not.toHaveBeenCalled();
+  it("never throws: a crashing client becomes a redirect", async () => {
+    verifyOtp.mockRejectedValue(new Error("network down"));
+    expect(await post({ token_hash: "a", type: "invite" })).toEqual({ status: 303, location: `${ORIGIN}/forgot?error=reset_link_invalid` });
+    expect(await post({ token_hash: "a", type: "signup" })).toEqual({ status: 303, location: `${ORIGIN}/login?error=auth` });
   });
 });
 
@@ -102,8 +188,6 @@ describe("/auth/callback — PKCE code links", () => {
   it("never throws: a crashing client becomes a redirect", async () => {
     exchangeCodeForSession.mockRejectedValue(new Error("network down"));
     expect((await run(callback, "/auth/callback?code=pkce-1")).location).toBe(`${ORIGIN}/login?error=auth`);
-    verifyOtp.mockRejectedValue(new Error("network down"));
-    expect((await run(confirm, "/auth/confirm?token_hash=a&type=invite")).location).toBe(`${ORIGIN}/forgot?error=reset_link_invalid`);
   });
 });
 

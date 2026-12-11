@@ -301,6 +301,9 @@ export async function applyCertSync(applicationId: string): Promise<ActionResult
 
   const result = await applyCertSyncPlan(admin, app);
   if (!result.ok) return { ok: false, error: result.error };
+  // Already approved: nothing was written this time, so there is nothing to
+  // audit (the first apply wrote the real row, with the certification ids).
+  if (result.alreadyApplied) return { ok: true };
 
   try {
     await admin.from("admin_audit_log").insert({

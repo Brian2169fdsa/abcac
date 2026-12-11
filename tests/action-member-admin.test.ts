@@ -19,7 +19,7 @@ vi.mock("@/lib/supabase/server", () => ({
 }));
 vi.mock("next/cache", () => ({ revalidatePath: (p: string) => revalidatePath(p) }));
 vi.mock("@/lib/email", () => ({ deliverEmail: (opts: unknown) => sendEmail(opts) }));
-vi.mock("@/app/(admin)/admin/approvals/approve-account", () => ({
+vi.mock("@/lib/approval-email", () => ({
   sendApprovalCredentialsEmail: (id: string) => sendApprovalCredentialsEmail(id),
 }));
 

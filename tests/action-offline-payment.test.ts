@@ -24,6 +24,7 @@ import {
   offlineDetailsFromSubmission,
   offlineEventKey,
   offlinePaymentSummary,
+  recordOfflinePayment,
   validateOfflinePaymentInput,
 } from "@/lib/offline-payments";
 
@@ -507,6 +508,218 @@ describe("recordOfflinePaymentAction — double submit", () => {
     expect(await recordOfflinePaymentAction(input())).toMatchObject({ ok: true, duplicate: true });
     expect(adminRef.current!.callsFor("payment_submissions", "insert")).toHaveLength(1);
     expect(adminRef.current!.callsFor("payments", "update")[0].payload).toEqual({ payment_submission_id: SUBMISSION });
+  });
+});
+
+// ---- Retry after a half-finished first attempt ----------------------------
+//
+// The first attempt inserted the payments row (keyed offline:<type>:<id>) and
+// then failed further on. The retry must reach the idempotent insert + heal
+// path: what the first attempt itself wrote is not "already paid".
+
+describe("recordOfflinePayment — retry after a half-finished attempt", () => {
+  const DUPLICATE = { error: { code: "23505", message: "duplicate key value violates unique constraint" } };
+  const APP_KEY = `offline:application:${TARGET}`;
+  const OTHER_PAYMENT = "66666666-6666-4666-8666-666666666666";
+  const OTHER_SUBMISSION = "77777777-7777-4777-8777-777777777777";
+
+  /**
+   * The fake resolves on table + op only, and the retry reads `payments` twice:
+   * first the target's own offline row (maybeSingle), then — for an application —
+   * the list of paid payments. `own` answers the first read, `paidList` the rest.
+   */
+  function retryResults(
+    table: string,
+    row: unknown,
+    own: unknown,
+    opts: { paidList?: unknown[]; overrides?: Overrides } = {},
+  ): ResultFor {
+    const base = adminResults(table, row, { "payments:insert": DUPLICATE, ...(opts.overrides ?? {}) });
+    let paymentReads = 0;
+    return (t: string, op: Op): QueryResult => {
+      if (t === "payments" && op === "select") return paymentReads++ === 0 ? { data: own } : { data: opts.paidList ?? [] };
+      return base(t, op);
+    };
+  }
+
+  const run = (over: Record<string, unknown>) => recordOfflinePayment(adminRef.current!.client as never, input(over) as never, ADMIN);
+  const appInput = { targetType: "application", amountCents: 15000 };
+
+  it("application: the payment row the first attempt wrote does not block the retry, which advances the application", async () => {
+    // First attempt: payment + form saved, then the status update failed.
+    setup({
+      admin: retryResults("applications", application(), { id: PAYMENT, payment_submission_id: SUBMISSION }, {
+        paidList: [{ id: PAYMENT, stripe_event_id: APP_KEY }],
+        overrides: { "payment_submissions:select": { data: [{ id: SUBMISSION, form_payload: { offline_payment: { method: "check" } } }] } },
+      }),
+    });
+    const result = await run(appInput);
+    expect(result).toMatchObject({ ok: true, duplicate: true, paymentId: PAYMENT });
+    expect((result as { warning?: string }).warning).toBeUndefined();
+
+    // The own row is looked up by this target's offline key.
+    expect(adminRef.current!.callsFor("payments", "select")[0].filters).toContainEqual({ col: "stripe_event_id", val: APP_KEY });
+    // No second form, no notice, and the guarded transition is re-applied.
+    expect(adminRef.current!.callsFor("payment_submissions", "insert")).toHaveLength(0);
+    expect(adminRef.current!.callsFor("notifications", "insert")).toHaveLength(0);
+    expect(sendEmail).not.toHaveBeenCalled();
+    const upd = adminRef.current!.callsFor("applications", "update")[0];
+    expect(upd.payload).toEqual({ status: "under_review" });
+    expect(upd.filters).toContainEqual({ col: "status", val: "submitted" });
+  });
+
+  it("application: goes through the action too (was: \"This application's fee is already paid\")", async () => {
+    setup({
+      admin: retryResults("applications", application(), { id: PAYMENT, payment_submission_id: null }, {
+        paidList: [{ id: PAYMENT, stripe_event_id: APP_KEY }],
+      }),
+    });
+    expect(await recordOfflinePaymentAction(input(appInput))).toEqual({ ok: true, paymentId: PAYMENT, duplicate: true });
+    // The form the first attempt never saved is attached now.
+    expect(payload("payment_submissions", "insert")).toMatchObject({ form_type: "application_fee", linked_record_id: TARGET, status: "paid" });
+    expect(adminRef.current!.callsFor("payments", "update")[0].payload).toEqual({ payment_submission_id: SUBMISSION });
+    expect(adminRef.current!.callsFor("applications", "update")).toHaveLength(1);
+    // A retry is not a second audit entry.
+    expect(adminRef.current!.callsFor("admin_audit_log", "insert")).toHaveLength(0);
+  });
+
+  it("application: a form saved but never linked is reused, not duplicated", async () => {
+    setup({
+      admin: retryResults("applications", application(), { id: PAYMENT, payment_submission_id: null }, {
+        paidList: [{ id: PAYMENT, stripe_event_id: APP_KEY }],
+        overrides: { "payment_submissions:select": { data: [{ id: SUBMISSION, form_payload: { offline_payment: { method: "check" } } }] } },
+      }),
+    });
+    expect(await run(appInput)).toMatchObject({ ok: true, duplicate: true });
+    expect(adminRef.current!.callsFor("payment_submissions", "insert")).toHaveLength(0);
+    const link = adminRef.current!.callsFor("payments", "update")[0];
+    expect(link.payload).toEqual({ payment_submission_id: SUBMISSION });
+    expect(link.filters).toContainEqual({ col: "id", val: PAYMENT });
+  });
+
+  it("application: a fee paid by a DIFFERENT payment still refuses, even on a retry", async () => {
+    // Stripe payment alongside the own offline row.
+    setup({
+      admin: retryResults("applications", application(), { id: PAYMENT, payment_submission_id: null }, {
+        paidList: [{ id: PAYMENT, stripe_event_id: APP_KEY }, { id: OTHER_PAYMENT, stripe_event_id: "evt_1Abc" }],
+      }),
+    });
+    expect(await run(appInput)).toEqual({ ok: false, error: "This application's fee is already paid." });
+    expect(adminRef.current!.calls.filter((c) => c.op !== "select")).toHaveLength(0);
+
+    // A paid row with no event id at all (legacy / reconciled) also counts as someone else's.
+    setup({
+      admin: retryResults("applications", application(), { id: PAYMENT, payment_submission_id: null }, {
+        paidList: [{ id: OTHER_PAYMENT, stripe_event_id: null }],
+      }),
+    });
+    expect(await run(appInput)).toMatchObject({ ok: false, error: "This application's fee is already paid." });
+
+    // A paid Checkout form (not an offline one) for the application.
+    setup({
+      admin: retryResults("applications", application(), { id: PAYMENT, payment_submission_id: SUBMISSION }, {
+        paidList: [{ id: PAYMENT, stripe_event_id: APP_KEY }],
+        overrides: { "payment_submissions:select": { data: [{ id: OTHER_SUBMISSION, form_payload: { applicationId: TARGET } }] } },
+      }),
+    });
+    expect(await run(appInput)).toMatchObject({ ok: false, error: "This application's fee is already paid." });
+  });
+
+  it("application: with no own payment on file, a paid offline-looking form still refuses", async () => {
+    setup({
+      admin: adminResults("applications", application(), {
+        "payments:select": { data: [] },
+        "payment_submissions:select": { data: [{ id: SUBMISSION, form_payload: { offline_payment: { method: "check" } } }] },
+      }),
+    });
+    expect(await run(appInput)).toMatchObject({ ok: false, error: "This application's fee is already paid." });
+    expect(adminRef.current!.callsFor("payments", "insert")).toHaveLength(0);
+  });
+
+  it("testing request: already marked paid by the first attempt, the retry attaches the missing form", async () => {
+    setup({
+      admin: retryResults("testing_requests", testingRequest({ status: "paid", payment_status: "paid" }), { id: PAYMENT, payment_submission_id: null }),
+    });
+    expect(await run({})).toMatchObject({ ok: true, duplicate: true, paymentId: PAYMENT });
+    expect(adminRef.current!.callsFor("payment_submissions", "insert")).toHaveLength(1);
+    expect(adminRef.current!.callsFor("member_tasks", "insert")).toHaveLength(0);
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it("testing request: a cancelled request is still refused on a retry", async () => {
+    setup({ admin: retryResults("testing_requests", testingRequest({ status: "cancelled" }), { id: PAYMENT, payment_submission_id: null }) });
+    expect(await run({})).toMatchObject({ ok: false, error: "This exam request is not awaiting payment." });
+    expect(adminRef.current!.callsFor("payments", "insert")).toHaveLength(0);
+  });
+
+  it("invoice: paid by this same offline payment heals; paid any other way refuses", async () => {
+    const invInput = { targetType: "invoice", amountCents: 5000 };
+    setup({
+      admin: retryResults("invoices", invoice({ status: "paid", stripe_payment_intent: `offline:invoice:${TARGET}` }), { id: PAYMENT, payment_submission_id: null }),
+    });
+    expect(await run(invInput)).toMatchObject({ ok: true, duplicate: true });
+    expect(payload("payment_submissions", "insert")).toMatchObject({ form_type: "invoice", linked_record_id: TARGET });
+
+    setup({
+      admin: retryResults("invoices", invoice({ status: "paid", stripe_payment_intent: "pi_3Abc" }), { id: PAYMENT, payment_submission_id: null }),
+    });
+    expect(await run(invInput)).toEqual({ ok: false, error: "This invoice is already paid." });
+    expect(adminRef.current!.callsFor("payments", "insert")).toHaveLength(0);
+
+    setup({ admin: retryResults("invoices", invoice({ status: "void" }), { id: PAYMENT, payment_submission_id: null }) });
+    expect(await run(invInput)).toMatchObject({ ok: false, error: expect.stringContaining("void") });
+  });
+
+  it("reciprocity: already marked paid by the first attempt, the retry attaches the missing form", async () => {
+    setup({
+      admin: retryResults("reciprocity_requests", reciprocity({ payment_status: "paid" }), { id: PAYMENT, payment_submission_id: null }),
+    });
+    expect(await run({ targetType: "reciprocity_request", amountCents: 15000 })).toMatchObject({ ok: true, duplicate: true });
+    expect(payload("payment_submissions", "insert")).toMatchObject({ form_type: "reciprocity_request" });
+  });
+});
+
+// ---- Attached-form failures are surfaced, not swallowed --------------------
+
+describe("recordOfflinePayment — attached form failure", () => {
+  const run = (over: Record<string, unknown>, admin: ResultFor) => {
+    setup({ admin });
+    return recordOfflinePayment(adminRef.current!.client as never, input(over) as never, ADMIN);
+  };
+
+  it("returns a warning when the form cannot be saved; the payment and the status still go through", async () => {
+    const result = await run({}, adminResults("testing_requests", testingRequest(), {
+      "payment_submissions:insert": { error: { message: "payer_email violates check constraint" } },
+    }));
+    expect(result).toMatchObject({ ok: true, duplicate: false, paymentId: PAYMENT });
+    expect((result as { warning?: string }).warning).toMatch(/attached form could not be saved/);
+    expect((result as { warning?: string }).warning).toMatch(/Submit the same payment again/);
+    expect(adminRef.current!.callsFor("testing_requests", "update")).toHaveLength(1);
+    expect(adminRef.current!.callsFor("payments", "update")).toHaveLength(0);
+    // The member is still told the money arrived.
+    expect(adminRef.current!.callsFor("notifications", "insert")).toHaveLength(1);
+  });
+
+  it("returns a warning when the form is saved but cannot be linked to the payment", async () => {
+    const result = await run({}, adminResults("testing_requests", testingRequest(), { "payments:update": { error: { message: "timeout" } } }));
+    expect(result).toMatchObject({ ok: true, duplicate: false });
+    expect((result as { warning?: string }).warning).toMatch(/could not be linked/);
+  });
+
+  it("carries the warning on the retry path as well", async () => {
+    const result = await run({}, adminResults("testing_requests", testingRequest(), {
+      "payments:insert": { error: { code: "23505", message: "duplicate key" } },
+      "payments:select": { data: { id: PAYMENT, payment_submission_id: null } },
+      "payment_submissions:insert": { error: { message: "boom" } },
+    }));
+    expect(result).toMatchObject({ ok: true, duplicate: true });
+    expect((result as { warning?: string }).warning).toMatch(/attached form could not be saved/);
+  });
+
+  it("has no warning on a clean run", async () => {
+    const result = await run({}, adminResults("testing_requests", testingRequest()));
+    expect(result).toMatchObject({ ok: true, duplicate: false });
+    expect(result).not.toHaveProperty("warning");
   });
 });
 

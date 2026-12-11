@@ -11,7 +11,7 @@ vi.mock("@/lib/supabase/server", () => ({
   createSupabaseAdminClient: () => adminRef.current!.client,
 }));
 
-import { sendApprovalCredentialsEmail } from "@/app/(admin)/admin/approvals/approve-account";
+import { sendApprovalCredentialsEmail } from "@/lib/approval-email";
 
 /** Wire up a caller with the given role and a member-email lookup result. */
 function setup(opts: {
@@ -108,3 +108,21 @@ describe("sendApprovalCredentialsEmail", () => {
     errSpy.mockRestore();
   });
 });
+
+// Every export of a "use server" file is a server action a browser can call by
+// id. The approval email is a helper for approveMemberAccount, not an action.
+describe("sendApprovalCredentialsEmail is not a server action", () => {
+  it("lives in a plain module, and the old \"use server\" file is gone", async () => {
+    const { existsSync, readFileSync } = await import("node:fs");
+    const path = await import("node:path");
+    const root = path.resolve(__dirname, "..");
+    const source = readFileSync(path.join(root, "src/lib/approval-email.ts"), "utf8");
+    expect(source).not.toMatch(/^\s*["']use server["']/m);
+    expect(existsSync(path.join(root, "src/app/(admin)/admin/approvals/approve-account.ts"))).toBe(false);
+    const importer = readFileSync(path.join(root, "src/app/(admin)/admin/members/actions.ts"), "utf8");
+    expect(importer).toContain('from "@/lib/approval-email"');
+    // Imported for use, never re-exported from the "use server" file.
+    expect(importer).not.toMatch(/export\s*\{[^}]*sendApprovalCredentialsEmail/);
+  });
+});
+

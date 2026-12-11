@@ -149,7 +149,11 @@ export async function updateInvoice(
   const patch: { amount_cents?: number; description?: string } = {};
   if (fields.amount !== undefined && fields.amount !== null) {
     const amount = Number(fields.amount);
-    if (!Number.isFinite(amount) || amount < 0) return { ok: false, error: "bad_request" };
+    // An invoice is money owed: zero (or anything that rounds to zero cents)
+    // is as wrong as a negative amount. Void the invoice instead.
+    if (!Number.isFinite(amount) || Math.round(amount * 100) <= 0) {
+      return { ok: false, error: "bad_request", message: "Enter an amount greater than $0." };
+    }
     patch.amount_cents = Math.round(amount * 100);
   }
   if (fields.description !== undefined && fields.description !== null) {

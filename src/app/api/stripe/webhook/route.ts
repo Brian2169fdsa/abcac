@@ -7,6 +7,7 @@ import { sendEmail } from "@/lib/email";
 import { paymentReceiptEmail, staffPaymentAlertEmail, staffPaymentReceivedEmail } from "@/lib/email-templates";
 import { siteConfig } from "@/lib/site-config";
 import { siteUrl } from "@/lib/site-url";
+import { applicationTypeForProduct, productRequiresApplication } from "@/lib/portal-routing";
 
 // Stripe requires the raw request body to verify the signature.
 export const runtime = "nodejs";
@@ -48,7 +49,8 @@ export async function POST(req: Request) {
     } else if (event.type === "checkout.session.expired" || event.type === "checkout.session.async_payment_failed") {
       await handleCheckoutClosed(admin, event);
     } else if (event.type === "invoice.paid") {
-      await handleInvoicePaid(admin, event);
+      const outcome = await handleInvoicePaid(admin, event);
+      if (outcome === "duplicate") return NextResponse.json({ received: true, duplicate: true });
     } else if (event.type === "charge.refunded") {
       await handleChargeRefunded(admin, event);
     } else if (event.type === "charge.dispute.created" || event.type === "charge.dispute.closed") {
@@ -99,6 +101,17 @@ async function handleCheckoutCompleted(admin: Admin, event: Stripe.Event): Promi
     return "skipped";
   }
 
+  // An application-fee session only has authority over its application when the
+  // product paid for is one that requires an application (defence in depth: the
+  // checkout route refuses anything else). A cheaper, unrelated product must
+  // never mark an application's fee paid, so its payment row carries no
+  // application_id either — that column is what "fee paid" is read from.
+  const isApplicationFee = formType === "application_fee" && meta.payment_type === "application_fee" && Boolean(meta.application_id);
+  const applicationFeeProductOk = productRequiresApplication(meta.slug ?? "");
+  const paymentApplicationId = formType === "application_fee"
+    ? (applicationFeeProductOk ? meta.application_id || null : null)
+    : meta.application_id || meta.sync_application_id || null;
+
   // Record the payment FIRST. The UNIQUE(stripe_event_id) constraint makes this
   // the idempotency point: a redelivered event stops here before any side effect
   // (emails, tasks, record updates) can run twice.
@@ -114,15 +127,38 @@ async function handleCheckoutCompleted(admin: Admin, event: Stripe.Event): Promi
     mode: session.mode === "subscription" ? "subscription" : "payment",
     credential_level: meta.credential_level || null,
     exam_mode: meta.exam_mode || null,
-    application_id: meta.application_id || meta.sync_application_id || null,
+    application_id: paymentApplicationId,
     status: "paid",
   });
   if (recorded === "duplicate") return "duplicate";
 
+  // From here on the payment row exists, so a redelivery of this event stops at
+  // the duplicate guard and NONE of the follow-ups below would run again:
+  // answering 5xx for a failed follow-up cannot heal it. Every follow-up
+  // therefore checks its own result (supabase-js reports failures as `{ error }`,
+  // it does not throw) and, when the member's record did not actually change,
+  // hands the payment to staff as a task instead of failing silently.
+  const amountCents = session.amount_total ?? 0;
+  const paidLabel = `${formatMoney(amountCents, session.currency)} for "${meta.product_name || "ABCAC payment"}" (Stripe reference ${session.id})`;
+  const needsLinking = (what: string, why: string, adminPath: string) =>
+    alertStaff(admin, {
+      memberId,
+      title: `Payment needs manual linking: ${what}`,
+      detail: `ABCAC received ${paidLabel}, but ${why} The money was taken and the payment is recorded in Finance; the member's record still shows unpaid. Link the payment by hand or refund it.`,
+      priority: "high",
+      adminPath,
+    });
+
   const paymentSubmission = await markPaymentSubmissionPaid(admin, meta.payment_submission_id, {
     stripeSessionId: session.id,
-    amountCents: session.amount_total ?? 0,
+    amountCents,
     currency: session.currency ?? "usd",
+  }, async () => {
+    await needsLinking(
+      "payment form",
+      `the payment form ${meta.payment_submission_id} could not be marked paid.`,
+      "/admin/finance",
+    );
   });
 
   // If this checkout was paying an IC&RC reciprocity OUT transfer fee ($150),
@@ -130,82 +166,123 @@ async function handleCheckoutCompleted(admin: Admin, event: Stripe.Event): Promi
   // update is idempotent — re-running it just re-sets the same values, and the
   // event-level idempotency guard above already prevents duplicate processing.
   if (formType === "reciprocity_request" && meta.payment_type === "reciprocity" && meta.reciprocity_request_id && memberId) {
-    try {
-      await admin.from("reciprocity_requests").update({
+    const result = await followUp("reciprocity mark-paid", () =>
+      admin.from("reciprocity_requests").update({
         payment_status: "paid",
         stripe_session_id: session.id,
-      }).eq("id", meta.reciprocity_request_id).eq("member_id", memberId);
-    } catch (err) {
-      console.error("reciprocity mark-paid skipped:", err);
+      }).eq("id", meta.reciprocity_request_id).eq("member_id", memberId).select("id"));
+    if (result !== "updated") {
+      await needsLinking(
+        "reciprocity request",
+        result === "error"
+          ? `reciprocity request ${meta.reciprocity_request_id} could not be marked paid (the update failed).`
+          : `reciprocity request ${meta.reciprocity_request_id} was not found for this member, so nothing was marked paid.`,
+        "/admin/requests",
+      );
     }
   }
 
   if (formType === "testing_preregistration" && meta.payment_type === "testing" && meta.testing_request_id && memberId) {
-    try {
-      const now = new Date().toISOString();
-      await admin.from("testing_requests").update({
+    const result = await followUp("testing request mark-paid", () =>
+      admin.from("testing_requests").update({
         payment_status: "paid",
         status: "paid",
-        paid_at: now,
+        paid_at: new Date().toISOString(),
         stripe_session_id: session.id,
-      }).eq("id", meta.testing_request_id).eq("member_id", memberId).eq("status", "awaiting_payment");
-      await admin.from("member_tasks").insert({
-        member_id: memberId,
-        title: `Pre-register ${meta.exam_code || "IC&RC"} exam candidate with SMT`,
-        detail: `Payment received. Review testing request ${meta.testing_request_id}, complete SMT pre-registration, then mark the request complete.`,
-        status: "open",
+      }).eq("id", meta.testing_request_id).eq("member_id", memberId).eq("status", "awaiting_payment").select("id"));
+    if (result === "updated") {
+      // Only now is the request really in the staff queue.
+      try {
+        const { error: taskError } = await admin.from("member_tasks").insert({
+          member_id: memberId,
+          title: `Pre-register ${meta.exam_code || "IC&RC"} exam candidate with SMT`,
+          detail: `Payment received. Review testing request ${meta.testing_request_id}, complete SMT pre-registration, then mark the request complete.`,
+          status: "open",
+          priority: "high",
+          visible_to_member: false,
+        });
+        if (taskError) console.error("testing pre-registration task skipped:", taskError.message);
+        void pushTaskToClickUp({
+          title: `Pre-register ${meta.exam_code || "IC&RC"} exam candidate with SMT`,
+          detail: `Payment received for testing request ${meta.testing_request_id}.`,
+          priority: "high",
+          adminUrl: siteUrl(`/admin/testing/${meta.testing_request_id}`),
+        });
+        const { error: noticeError } = await admin.from("notifications").insert({
+          member_id: memberId,
+          category: "application",
+          title: "Exam registration payment received",
+          body: "ABCAC received your payment and your request is ready for staff pre-registration with SMT.",
+          link: "/account/testing",
+        });
+        if (noticeError) console.error("testing payment notification skipped:", noticeError.message);
+      } catch (err) {
+        console.error("testing request payment reconciliation skipped:", err);
+      }
+    } else if (result === "no_match") {
+      // The request was no longer awaiting payment when the money arrived —
+      // typically cancelled between opening checkout and paying. Do NOT tell the
+      // member it is queued or ask staff to pre-register: a person must decide.
+      const current = await currentRecordState(admin, "testing_requests", meta.testing_request_id, memberId);
+      await alertStaff(admin, {
+        memberId,
+        title: `Paid exam request is not awaiting payment: refund or reinstate`,
+        detail: `ABCAC received ${paidLabel} for ${meta.exam_code || "IC&RC"} testing request ${meta.testing_request_id}, but the request was ${current ? `"${current.status ?? "unknown"}"` : "not found for this member"} — not awaiting payment (for example, cancelled before the payment completed) — so it was NOT marked paid and no SMT pre-registration was queued. Refund the payment or reinstate the request and mark it paid.`,
         priority: "high",
-        visible_to_member: false,
+        adminPath: `/admin/testing/${meta.testing_request_id}`,
       });
-      void pushTaskToClickUp({
-        title: `Pre-register ${meta.exam_code || "IC&RC"} exam candidate with SMT`,
-        detail: `Payment received for testing request ${meta.testing_request_id}.`,
-        priority: "high",
-        adminUrl: siteUrl(`/admin/testing/${meta.testing_request_id}`),
-      });
-      await admin.from("notifications").insert({
-        member_id: memberId,
-        category: "application",
-        title: "Exam registration payment received",
-        body: "ABCAC received your payment and your request is ready for staff pre-registration with SMT.",
-        link: "/account/testing",
-      });
-    } catch (err) {
-      console.error("testing request payment reconciliation skipped:", err);
+    } else {
+      await needsLinking(
+        "exam registration",
+        `testing request ${meta.testing_request_id} could not be marked paid (the update failed).`,
+        `/admin/testing/${meta.testing_request_id}`,
+      );
     }
   }
 
   // If this checkout was paying an admin-issued invoice (only /api/stripe/invoice-checkout
   // sets form_type "invoice"), mark it paid — scoped to the paying member.
   if (formType === "invoice" && meta.invoice_id && memberId) {
-    try {
-      await admin.from("invoices").update({
+    const result = await followUp("invoice mark-paid", () =>
+      admin.from("invoices").update({
         status: "paid",
         paid_at: new Date().toISOString(),
         stripe_payment_intent: String(session.payment_intent ?? ""),
-      }).eq("id", meta.invoice_id).eq("member_id", memberId);
-    } catch (err) {
-      console.error("invoice mark-paid skipped:", err);
+      }).eq("id", meta.invoice_id).eq("member_id", memberId).select("id"));
+    if (result !== "updated") {
+      await needsLinking(
+        "invoice",
+        result === "error"
+          ? `invoice ${meta.invoice_id} could not be marked paid (the update failed).`
+          : `invoice ${meta.invoice_id} was not found for this member, so nothing was marked paid.`,
+        "/admin/invoices",
+      );
     }
   }
 
-  await sendPaymentEmails(admin, {
-    memberId,
-    paymentSubmission,
-    productName: meta.product_name || "ABCAC payment",
-    amountCents: session.amount_total ?? 0,
-    currency: session.currency ?? "usd",
-    stripeReference: session.id,
-  });
+  // Best-effort: a mail failure must not stop the record updates further down.
+  try {
+    await sendPaymentEmails(admin, {
+      memberId,
+      paymentSubmission,
+      productName: meta.product_name || "ABCAC payment",
+      amountCents,
+      currency: session.currency ?? "usd",
+      stripeReference: session.id,
+    });
+  } catch (err) {
+    console.error("payment emails skipped:", err);
+  }
 
   // Persist the Stripe customer id on the profile so future checkouts and portal
   // lookups can use it directly (avoids the email-based customer list search).
   if (session.customer && memberId) {
     try {
-      await admin
+      const { error } = await admin
         .from("profiles")
         .update({ stripe_customer_id: String(session.customer) })
         .eq("id", memberId);
+      if (error) console.error("stripe_customer_id persist skipped:", error.message);
     } catch (err) {
       console.error("stripe_customer_id persist skipped:", err);
     }
@@ -213,21 +290,62 @@ async function handleCheckoutCompleted(admin: Admin, event: Stripe.Event): Promi
 
   // Application-packet fee (initial cert, renewal, CEU workshop): advance the
   // linked application into the review queue so admin sees it as fee-paid.
-  if (formType === "application_fee" && meta.payment_type === "application_fee" && memberId && meta.application_id) {
-    try {
-      await admin.from("applications").update({ status: "under_review" })
-        .eq("id", meta.application_id)
-        .eq("member_id", memberId)
-        .eq("status", "submitted");
-      await admin.from("notifications").insert({
-        member_id: memberId,
-        category: "application",
-        title: "Application fee received",
-        body: "ABCAC received your application fee. Your packet is now in the review queue.",
-        link: "/account/applications",
+  if (isApplicationFee && memberId) {
+    const applicationPath = `/admin/applications/${meta.application_id}`;
+    const expectedType = applicationTypeForProduct(meta.slug ?? "");
+    if (!applicationFeeProductOk || !expectedType) {
+      // Should be unreachable (checkout refuses it). Never advance on it.
+      await alertStaff(admin, {
+        memberId,
+        title: "Payment does not match the application it names",
+        detail: `ABCAC received ${paidLabel} with application ${meta.application_id} attached, but that product is not an application fee. The application was NOT marked fee-paid or moved into review. Check what the member meant to pay for; collect the real application fee or refund this payment.`,
+        priority: "high",
+        adminPath: applicationPath,
       });
-    } catch (err) {
-      console.error("application fee reconciliation skipped:", err);
+    } else {
+      const result = await followUp("application fee advance", () =>
+        admin.from("applications").update({ status: "under_review" })
+          .eq("id", meta.application_id)
+          .eq("member_id", memberId)
+          .eq("app_type", expectedType)
+          .eq("status", "submitted")
+          .select("id"));
+      // Zero rows is fine when the packet is already in review (checkout allows
+      // paying at that point); anything else means the fee did not land where
+      // the member is told it did.
+      const current = result === "no_match"
+        ? await currentRecordState(admin, "applications", meta.application_id, memberId)
+        : null;
+      const inReview = result === "updated"
+        || (current?.status === "under_review" && current.app_type === expectedType);
+      if (inReview) {
+        try {
+          const { error } = await admin.from("notifications").insert({
+            member_id: memberId,
+            category: "application",
+            title: "Application fee received",
+            body: "ABCAC received your application fee. Your packet is now in the review queue.",
+            link: "/account/applications",
+          });
+          if (error) console.error("application fee notification skipped:", error.message);
+        } catch (err) {
+          console.error("application fee notification skipped:", err);
+        }
+      } else if (result === "error") {
+        await needsLinking(
+          "application fee",
+          `application ${meta.application_id} could not be moved into review (the update failed).`,
+          applicationPath,
+        );
+      } else {
+        await alertStaff(admin, {
+          memberId,
+          title: "Application fee paid but the application was not advanced",
+          detail: `ABCAC received ${paidLabel} for application ${meta.application_id}, but the application ${current ? `is a "${current.app_type ?? "unknown"}" application with status "${current.status ?? "unknown"}"` : "was not found for this member"}, so it was NOT moved into review. Review the application and either continue it by hand or refund the payment.`,
+          priority: "high",
+          adminPath: applicationPath,
+        });
+      }
     }
   }
 
@@ -235,20 +353,90 @@ async function handleCheckoutCompleted(admin: Admin, event: Stripe.Event): Promi
   // It does NOT change credential dates or enable sync by itself; ABCAC staff (or
   // the guarded automation workflow, when explicitly enabled) completes review.
   if (formType === "certification_sync" && meta.slug === "certification-sync" && memberId && meta.sync_application_id) {
-    try {
-      await admin.from("applications").update({ status: "under_review" })
+    const result = await followUp("sync request advance", () =>
+      admin.from("applications").update({ status: "under_review" })
         .eq("id", meta.sync_application_id)
         .eq("member_id", memberId)
         .eq("app_type", "cert_sync")
-        .eq("status", "submitted");
-      await admin.from("member_tasks").update({
-        detail: `Certification Sync payment received. Application ${meta.sync_application_id}; Stripe session ${session.id}. Review credential dates before approval.`,
-      }).eq("member_id", memberId).eq("title", "Review certification sync request").eq("status", "open");
-    } catch (err) {
-      console.error("sync request payment reconciliation skipped:", err);
+        .eq("status", "submitted")
+        .select("id"));
+    const current = result === "no_match"
+      ? await currentRecordState(admin, "applications", meta.sync_application_id, memberId)
+      : null;
+    const inReview = result === "updated"
+      || (current?.status === "under_review" && current.app_type === "cert_sync");
+    if (inReview) {
+      try {
+        const { error } = await admin.from("member_tasks").update({
+          detail: `Certification Sync payment received. Application ${meta.sync_application_id}; Stripe session ${session.id}. Review credential dates before approval.`,
+        }).eq("member_id", memberId).eq("title", "Review certification sync request").eq("status", "open");
+        if (error) console.error("sync review task update skipped:", error.message);
+      } catch (err) {
+        console.error("sync request payment reconciliation skipped:", err);
+      }
+    } else if (result === "error") {
+      await needsLinking(
+        "Certification Sync request",
+        `Certification Sync request ${meta.sync_application_id} could not be moved into review (the update failed).`,
+        `/admin/applications/${meta.sync_application_id}`,
+      );
+    } else {
+      await alertStaff(admin, {
+        memberId,
+        title: "Certification Sync paid but the request was not advanced",
+        detail: `ABCAC received ${paidLabel} for Certification Sync request ${meta.sync_application_id}, but the request ${current ? `has status "${current.status ?? "unknown"}"` : "was not found for this member"}, so it was NOT moved into review. Review the request and either continue it by hand or refund the payment.`,
+        priority: "high",
+        adminPath: `/admin/applications/${meta.sync_application_id}`,
+      });
     }
   }
   return "recorded";
+}
+
+/** What a follow-up update did: changed a row, matched nothing, or failed. */
+type FollowUpResult = "updated" | "no_match" | "error";
+
+/**
+ * Run a follow-up `update(...).select("id")` and say what really happened.
+ * supabase-js resolves with `{ error }` instead of throwing, and an update whose
+ * filters match no row "succeeds" with an empty list — both are reported here so
+ * the caller never assumes the member's record changed.
+ */
+async function followUp(
+  label: string,
+  run: () => PromiseLike<{ data: unknown; error: { message?: string } | null }>,
+): Promise<FollowUpResult> {
+  try {
+    const { data, error } = await run();
+    if (error) {
+      console.error(`${label} failed:`, error.message ?? error);
+      return "error";
+    }
+    return Array.isArray(data) && data.length > 0 ? "updated" : "no_match";
+  } catch (err) {
+    console.error(`${label} failed:`, err);
+    return "error";
+  }
+}
+
+/** Best-effort read of a member-owned record's current state, for a staff task's wording. */
+async function currentRecordState(
+  admin: Admin,
+  table: "applications" | "testing_requests",
+  id: string,
+  memberId: string,
+): Promise<{ status?: string | null; app_type?: string | null } | null> {
+  try {
+    const { data, error } = await admin.from(table)
+      .select(table === "applications" ? "id,status,app_type" : "id,status")
+      .eq("id", id)
+      .eq("member_id", memberId)
+      .maybeSingle();
+    if (error || !data || Array.isArray(data)) return null;
+    return data as { status?: string | null; app_type?: string | null };
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -270,10 +458,10 @@ async function handleCheckoutClosed(admin: Admin, event: Stripe.Event) {
   }
 }
 
-async function handleInvoicePaid(admin: Admin, event: Stripe.Event) {
+async function handleInvoicePaid(admin: Admin, event: Stripe.Event): Promise<"recorded" | "duplicate" | "skipped"> {
   // Recurring subscription renewal (for example, an annual provider fee).
   const invoice = event.data.object as Stripe.Invoice;
-  if (invoice.billing_reason === "subscription_create") return; // first invoice handled by checkout.session.completed
+  if (invoice.billing_reason === "subscription_create") return "skipped"; // first invoice handled by checkout.session.completed
 
   // Attribute the renewal to a member by resolving the Stripe customer id back to
   // a profile (persisted on checkout.session.completed). If it can't be resolved,
@@ -304,7 +492,7 @@ async function handleInvoicePaid(admin: Admin, event: Stripe.Event) {
     : null;
   const productName = meta.product_name || invoice.lines.data[0]?.description || "Subscription renewal";
 
-  await writePayment(admin, {
+  const recorded = await writePayment(admin, {
     member_id: memberId,
     payment_submission_id: meta.payment_submission_id || null,
     stripe_session_id: (invoice.id as string) ?? "",
@@ -319,6 +507,9 @@ async function handleInvoicePaid(admin: Admin, event: Stripe.Event) {
     application_id: meta.application_id || meta.sync_application_id || null,
     status: "paid",
   });
+  // A concurrent delivery of the same event already recorded this renewal and
+  // sent its receipt — do not send the emails a second time.
+  if (recorded === "duplicate") return "duplicate";
   await sendPaymentEmails(admin, {
     memberId,
     paymentSubmission,
@@ -327,6 +518,7 @@ async function handleInvoicePaid(admin: Admin, event: Stripe.Event) {
     currency: invoice.currency ?? "usd",
     stripeReference: String(invoice.id),
   });
+  return "recorded";
 }
 
 // ── Refunds and disputes ─────────────────────────────────────────────────────
@@ -931,19 +1123,18 @@ async function markPaymentSubmissionPaid(
   admin: Admin,
   id: string | undefined,
   payment: { stripeSessionId: string; amountCents: number; currency: string },
+  onNotMarked?: () => Promise<void>,
 ): Promise<PaymentSubmission | null> {
   if (!id) return null;
-  try {
-    await admin.from("payment_submissions").update({
+  const result = await followUp("payment submission mark-paid", () =>
+    admin.from("payment_submissions").update({
       status: "paid",
       stripe_session_id: payment.stripeSessionId,
       amount_cents: payment.amountCents,
       currency: payment.currency,
       paid_at: new Date().toISOString(),
-    }).eq("id", id);
-  } catch (err) {
-    console.error("payment submission reconciliation skipped:", err);
-  }
+    }).eq("id", id).select("id"));
+  if (result !== "updated" && onNotMarked) await onNotMarked();
   return getPaymentSubmission(admin, id);
 }
 

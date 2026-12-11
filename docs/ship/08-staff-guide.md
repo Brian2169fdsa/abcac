@@ -23,7 +23,7 @@ Good to know:
 - If you are sent to the member portal instead, your account does not have a staff role. Ask a superadmin (section 21).
 - From the member portal, staff see an **Admin Console** button at the top. From the console, **⇄ Switch to Member View** takes you back.
 - To leave, click **Sign out** at the bottom of the left menu.
-- Forgot your password? On the login page click **Forgot password?**, enter your email, click **Send Reset Link**, and open the email on the same computer and browser.
+- Forgot your password? On the login page click **Forgot password?**, enter your email, click **Send Reset Link**, and open the email on the same computer and browser. Click the link in it, then **Continue** on the page that opens.
 
 ## 2. The Dashboard
 
@@ -472,7 +472,7 @@ The assistant is read-only unless the owner switches that off. It can look thing
 They probably already have an account, because existing members were given accounts in advance. Ask them to go to the login page, click **Forgot password?** and use the email address ABCAC has on file. Check **Members** or **Legacy Records** for their name to see which email that is. If they are not there at all, use **Invite a new member** (section 5).
 
 **2. A member says their reset or sign-in link "is invalid or has expired."**
-Links must be opened on the same device and browser where they were requested, and they expire quickly. Ask them to request a new one with **Forgot password?** and open it right there. If it keeps failing for everyone, tell the owner: the sign-in email settings need checking.
+Links work once and expire quickly, and are safest opened on the same device and browser where they were requested. After clicking the link the member must press **Continue** on the page that opens; the link is not used until they do, so closing that page and clicking the link again is fine. Ask them to request a new one with **Forgot password?**, open it right there and press **Continue**. If it keeps failing for everyone, tell the owner: the sign-in email settings need checking.
 
 **3. A member signed up and can only see "Complete Your Profile."**
 Their account is waiting for approval. Check **Account Approvals**. If they are not listed, they have not pressed **Submit for Approval** yet. Ask them to finish the form.

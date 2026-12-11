@@ -13,7 +13,7 @@ Supabase dashboard so password-reset and invitation links work on any device.
 | Delivery wrapper | `src/lib/email.ts` | `deliverEmail()` returns a clear result (`ok`, or `skipped: true, reason: "not_configured" \| "no_recipient"`, or `reason: "provider_error" \| "network_error"`). `sendEmail()` is the boolean shorthand. Neither ever throws. Adds a plain-text alternative, a from line and a reply-to to every message. |
 | Templates | `src/lib/email-templates.ts` | One pure function per email → `{ subject, html, text }`. The HTML body escapes every value; the subject and the text part are sent as typed. |
 | Link builder | `src/lib/site-url.ts` | `siteUrl("/account/…")`. Every link in every template goes through it. |
-| Auth links | `src/lib/auth/email-link.ts`, served at `/auth/confirm` and `/auth/callback` | Verifies the links in Supabase's own emails (section 4). |
+| Auth links | `src/lib/auth/email-link.ts`, served at `/auth/confirm` and `/auth/callback` | Handles the links in Supabase's own emails (section 4): opening a link shows a **Continue** page, and pressing Continue verifies it. |
 
 ### Environment
 
@@ -116,6 +116,12 @@ Their default links only work in the browser that requested them, and an invitat
 browser at all. Replace each template body with the one below. These links are verified on our
 server, so they work on any device.
 
+Opening one of these links does not use it up. The person first sees a short page with a
+**Continue** button, and the link is only verified (and spent: it works once) when they press it.
+This is deliberate: mail security scanners such as Outlook Safe Links open every link in a message
+before the person does, and would otherwise use the link up and leave the person with "invalid or
+expired". Do not point the templates at any other address to skip this step.
+
 **Before pasting**
 
 1. Supabase dashboard → Authentication → URL Configuration → **Site URL** = the same host as
@@ -210,4 +216,5 @@ Subject: `Confirm your new email address for the ABCAC member portal`
 | `tests/email.test.ts` | No-op and clear result without `RESEND_API_KEY`; from / reply-to from the environment; text alternative; provider and network failures never throw. |
 | `tests/email-templates.test.ts` | Every template: body escaped, subject and text not escaped, links only to the configured site, no placeholder text, no payment-processor or internal terms in member emails. |
 | `tests/site-url.test.ts` | Base-URL resolution order and refusal of off-site paths. |
-| `tests/auth-email-link.test.ts` | `/auth/confirm` and `/auth/callback`: every `type`, `next` validation, expired links, set-password landing. |
+| `tests/auth-email-link.test.ts` | `/auth/confirm` and `/auth/callback`: opening a link (GET) shows the Continue page and never verifies the token; pressing Continue (POST to `/auth/confirm`) verifies it; every `type`, `next` validation, expired links, set-password landing. |
+| `tests/auth-email-link-middleware.test.ts` | The Continue button's POST to `/auth/confirm` passes the middleware without a session. |

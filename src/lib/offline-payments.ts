@@ -89,7 +89,15 @@ export interface NormalizedOfflinePayment {
 }
 
 export type OfflinePaymentResult =
-  | { ok: true; paymentId: string | null; targetTable: string; duplicate: boolean; input: NormalizedOfflinePayment }
+  | {
+      ok: true;
+      paymentId: string | null;
+      targetTable: string;
+      duplicate: boolean;
+      input: NormalizedOfflinePayment;
+      /** The payment is recorded and the target settled, but a follow-up step failed (e.g. the attached form). */
+      warning?: string;
+    }
   | { ok: false; error: string };
 
 // ── Pure helpers (also used by the admin UI) ─────────────────────────────────
@@ -252,10 +260,39 @@ function applicationFeeProduct(appType: string, certType: string | null, amountC
   return { slug: "offline-application-fee", name: `${label} application fee` };
 }
 
+/** The payments row an earlier attempt for this same target wrote (keyed by offlineEventKey), if any. */
+interface OwnPayment {
+  id: string;
+  payment_submission_id: string | null;
+}
+
+async function loadOwnPayment(admin: SupabaseClient, eventKey: string): Promise<OwnPayment | null> {
+  const { data } = await admin.from("payments")
+    .select("id,payment_submission_id").eq("stripe_event_id", eventKey).maybeSingle();
+  const row = data as { id?: unknown; payment_submission_id?: unknown } | null;
+  if (!row || Array.isArray(row) || typeof row.id !== "string" || !row.id) return null;
+  return { id: row.id, payment_submission_id: typeof row.payment_submission_id === "string" ? row.payment_submission_id : null };
+}
+
+function isOfflineSubmission(row: { form_payload?: unknown } | null | undefined): boolean {
+  const payload = row?.form_payload;
+  return Boolean(payload && typeof payload === "object" && (payload as { offline_payment?: unknown }).offline_payment);
+}
+
+/**
+ * `own` is the payments row a previous attempt for this exact target already
+ * wrote. When it exists this call is a retry, so the "already paid" state that
+ * row (and its attached form / the transition it applied) produced must NOT
+ * refuse the request — otherwise the idempotent insert + heal path in
+ * recordOfflinePayment could never run and a half-finished first attempt would
+ * stay stuck. Anything paid by a DIFFERENT payment still refuses.
+ */
 async function loadTarget(
   admin: SupabaseClient,
   p: NormalizedOfflinePayment,
+  own: OwnPayment | null = null,
 ): Promise<{ ok: true; target: ResolvedTarget } | { ok: false; error: string }> {
+  const ownKey = offlineEventKey(p.targetType, p.targetId);
   const table = TARGET_TABLE[p.targetType];
   const { data, error } = await admin.from(table).select("*").eq("id", p.targetId).maybeSingle();
   if (error) return { ok: false, error: `Could not load the record: ${error.message ?? "unknown error"}` };
@@ -273,7 +310,9 @@ async function loadTarget(
   };
 
   if (p.targetType === "testing_request") {
-    if (row.payment_status === "paid" || row.status !== "awaiting_payment") {
+    // Paid, with this target's own offline payment on file = a retry: healable.
+    const healable = Boolean(own) && row.payment_status === "paid";
+    if (!healable && (row.payment_status === "paid" || row.status !== "awaiting_payment")) {
       return { ok: false, error: row.payment_status === "paid" ? "This exam request is already paid." : "This exam request is not awaiting payment." };
     }
     const slug = isTestingMode(row.testing_mode) ? TESTING_PRODUCT_BY_MODE[row.testing_mode as "in_person" | "remote"] : "testing-for-licensure-with-azbbhe";
@@ -299,8 +338,10 @@ async function loadTarget(
 
   if (p.targetType === "invoice") {
     const status = String(row.status ?? "unpaid");
-    if (status === "paid") return { ok: false, error: "This invoice is already paid." };
-    if (status !== "unpaid") return { ok: false, error: `This invoice is ${status.replace(/_/g, " ")} and cannot take a payment.` };
+    // Paid by this very offline payment (a retry) is healable; paid any other way is not.
+    const paidByOwn = Boolean(own) && status === "paid" && row.stripe_payment_intent === ownKey;
+    if (status === "paid" && !paidByOwn) return { ok: false, error: "This invoice is already paid." };
+    if (status !== "unpaid" && !paidByOwn) return { ok: false, error: `This invoice is ${status.replace(/_/g, " ")} and cannot take a payment.` };
     if (typeof row.amount_cents === "number" && row.amount_cents !== p.amountCents) {
       return { ok: false, error: `The amount must match the invoice total (${formatMoney(row.amount_cents)}). Edit the invoice first if the amount owed changed.` };
     }
@@ -325,14 +366,21 @@ async function loadTarget(
     }
     // Fee-paid is read from payment_submissions by Application Status and the
     // admin application pages; payments.application_id is what the certificate
-    // automation reads. Either one means the fee is already settled.
+    // automation reads. Either one means the fee is already settled — unless
+    // the row is the one THIS target's own offline payment wrote on an earlier,
+    // half-finished attempt (matched on the offline key; filtered here rather
+    // than with .neq() so a row with a NULL stripe_event_id still counts).
     const { data: paidSubmissions, error: subError } = await admin.from("payment_submissions")
-      .select("id").eq("linked_record_type", "applications").eq("linked_record_id", p.targetId).eq("status", "paid").limit(1);
+      .select("id,form_payload").eq("linked_record_type", "applications").eq("linked_record_id", p.targetId).eq("status", "paid").limit(50);
     if (subError) return { ok: false, error: `Could not check the fee status: ${subError.message ?? "unknown error"}` };
     const { data: paidPayments, error: payError } = await admin.from("payments")
-      .select("id").eq("application_id", p.targetId).eq("status", "paid").limit(1);
+      .select("id,stripe_event_id").eq("application_id", p.targetId).eq("status", "paid").limit(50);
     if (payError) return { ok: false, error: `Could not check the fee status: ${payError.message ?? "unknown error"}` };
-    if (((paidSubmissions as unknown[] | null) ?? []).length > 0 || ((paidPayments as unknown[] | null) ?? []).length > 0) {
+    const otherPayments = (Array.isArray(paidPayments) ? (paidPayments as Row[]) : [])
+      .filter((r) => !(own && (r.id === own.id || r.stripe_event_id === ownKey)));
+    const otherSubmissions = (Array.isArray(paidSubmissions) ? (paidSubmissions as Row[]) : [])
+      .filter((r) => !(own && (r.id === own.payment_submission_id || isOfflineSubmission(r))));
+    if (otherSubmissions.length > 0 || otherPayments.length > 0) {
       return { ok: false, error: "This application's fee is already paid." };
     }
     const product = applicationFeeProduct(String(row.app_type), row.cert_type ?? null, p.amountCents);
@@ -352,7 +400,7 @@ async function loadTarget(
 
   // reciprocity_request — only the outbound transfer carries a fee.
   if (row.direction !== "out_of_az") return { ok: false, error: "Only an outbound (out of Arizona) reciprocity transfer carries a fee." };
-  if (row.payment_status === "paid") return { ok: false, error: "This reciprocity fee is already paid." };
+  if (row.payment_status === "paid" && !own) return { ok: false, error: "This reciprocity fee is already paid." };
   if (["rejected", "denied", "cancelled"].includes(String(row.status ?? ""))) return { ok: false, error: "This reciprocity request is closed." };
   const reciprocityProduct = getProductBySlug("icrc-reciprocity-transfer");
   return {
@@ -399,7 +447,28 @@ async function applyTransition(admin: SupabaseClient, p: NormalizedOfflinePaymen
   return result.error ? (result.error.message ?? "update failed") : null;
 }
 
-/** Create the attached payment_submissions row (if the payment has none yet) and link it. */
+const FORM_NOT_SAVED =
+  "The payment was recorded, but its attached form could not be saved, so the member's pages may not show it as paid yet. Submit the same payment again to finish — it will not create a second payment.";
+const FORM_NOT_LINKED =
+  "The payment was recorded, but its attached form could not be linked to it. Submit the same payment again to finish — it will not create a second payment.";
+
+/** Link an attached form to its payment. Returns a warning for the caller, or null. */
+async function linkSubmission(admin: SupabaseClient, paymentId: string | null, submissionId: string): Promise<string | null> {
+  if (!paymentId) return null;
+  const { error } = await admin.from("payments").update({ payment_submission_id: submissionId }).eq("id", paymentId);
+  if (!error) return null;
+  console.error("offline payment: attached form not linked:", error.message);
+  return FORM_NOT_LINKED;
+}
+
+/**
+ * Create the attached payment_submissions row (if the payment has none yet) and
+ * link it. Returns null on success, or a warning to show staff: the money is
+ * recorded either way, so a failure here is not an error, but it must not be
+ * swallowed — Application Status and the admin pages read fee-paid from this row.
+ * `retry` = the payment row pre-existed, so an earlier attempt may have saved
+ * the form without linking it; reuse that one rather than inserting a second.
+ */
 async function ensureSubmission(
   admin: SupabaseClient,
   p: NormalizedOfflinePayment,
@@ -407,8 +476,16 @@ async function ensureSubmission(
   payment: { id: string | null; payment_submission_id?: string | null },
   recordedBy: string,
   paidAt: string,
-): Promise<void> {
-  if (payment.payment_submission_id) return;
+  retry = false,
+): Promise<string | null> {
+  if (payment.payment_submission_id) return null;
+  if (retry) {
+    const { data: earlier } = await admin.from("payment_submissions")
+      .select("id,form_payload")
+      .eq("linked_record_type", TARGET_TABLE[p.targetType]).eq("linked_record_id", p.targetId).eq("status", "paid").limit(50);
+    const orphan = (Array.isArray(earlier) ? (earlier as Row[]) : []).find((r) => typeof r.id === "string" && isOfflineSubmission(r));
+    if (orphan) return linkSubmission(admin, payment.id, orphan.id);
+  }
   const { data, error } = await admin.from("payment_submissions").insert({
     member_id: p.memberId,
     form_type: TARGET_FORM_TYPE[p.targetType],
@@ -443,11 +520,9 @@ async function ensureSubmission(
   const submissionId = (data as { id?: string } | null)?.id;
   if (error || !submissionId) {
     console.error("offline payment: attached form not saved:", (error as { message?: string } | null)?.message);
-    return;
+    return FORM_NOT_SAVED;
   }
-  if (!payment.id) return;
-  const { error: linkError } = await admin.from("payments").update({ payment_submission_id: submissionId }).eq("id", payment.id);
-  if (linkError) console.error("offline payment: attached form not linked:", linkError.message);
+  return linkSubmission(admin, payment.id, submissionId);
 }
 
 /** In-app notification, staff task and receipt email — best effort, like the webhook. */
@@ -546,12 +621,17 @@ export async function recordOfflinePayment(
   const p = validated.value;
   const targetTable = TARGET_TABLE[p.targetType];
 
-  const loaded = await loadTarget(admin, p);
+  const eventKey = offlineEventKey(p.targetType, p.targetId);
+  // A row already keyed to this target means an earlier attempt got at least as
+  // far as the payment insert. loadTarget must not treat what that attempt
+  // wrote as "already paid", or the heal path below is unreachable.
+  const own = await loadOwnPayment(admin, eventKey);
+
+  const loaded = await loadTarget(admin, p, own);
   if (!loaded.ok) return loaded;
   const target = loaded.target;
 
   const paidAt = receivedTimestamp(p.receivedOn, now);
-  const eventKey = offlineEventKey(p.targetType, p.targetId);
 
   const { data: inserted, error: insertError } = await admin.from("payments").insert({
     member_id: p.memberId,
@@ -575,17 +655,17 @@ export async function recordOfflinePayment(
     }
     // Double submit (or a retry after a half-finished attempt): the payment
     // already exists. Finish what the first attempt may not have, notify nobody.
-    const { data: existing } = await admin.from("payments")
-      .select("id,payment_submission_id").eq("stripe_event_id", eventKey).maybeSingle();
-    const existingRow = (existing as { id?: string; payment_submission_id?: string | null } | null) ?? null;
-    if (existingRow?.id) await ensureSubmission(admin, p, target, { id: existingRow.id, payment_submission_id: existingRow.payment_submission_id }, recordedBy, paidAt);
+    const existingRow = own ?? (await loadOwnPayment(admin, eventKey));
+    const healWarning = existingRow
+      ? await ensureSubmission(admin, p, target, existingRow, recordedBy, paidAt, true)
+      : null;
     const healError = await applyTransition(admin, p, paidAt);
     if (healError) return { ok: false, error: `An offline payment is already recorded for this item, but its status could not be updated: ${healError}` };
-    return { ok: true, paymentId: existingRow?.id ?? null, targetTable, duplicate: true, input: p };
+    return { ok: true, paymentId: existingRow?.id ?? null, targetTable, duplicate: true, input: p, ...(healWarning ? { warning: healWarning } : {}) };
   }
 
   const paymentId = (inserted as { id?: string } | null)?.id ?? null;
-  await ensureSubmission(admin, p, target, { id: paymentId, payment_submission_id: null }, recordedBy, paidAt);
+  const formWarning = await ensureSubmission(admin, p, target, { id: paymentId, payment_submission_id: null }, recordedBy, paidAt);
 
   const transitionError = await applyTransition(admin, p, paidAt);
   if (transitionError) {
@@ -593,5 +673,5 @@ export async function recordOfflinePayment(
   }
 
   await notify(admin, p, target);
-  return { ok: true, paymentId, targetTable, duplicate: false, input: p };
+  return { ok: true, paymentId, targetTable, duplicate: false, input: p, ...(formWarning ? { warning: formWarning } : {}) };
 }

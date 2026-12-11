@@ -8,6 +8,7 @@ import { TESTING_PRODUCT_BY_MODE, isTestingMode } from "@/lib/testing-requests";
 import { normalizePaymentIntake, type PaymentIntakeInput } from "@/lib/payment-submissions";
 import {
   applicationTypeForProduct,
+  paymentOptionsForApplication,
   productRequiresApplication,
   productRequiresDedicatedWorkflow,
 } from "@/lib/portal-routing";
@@ -67,6 +68,17 @@ async function applicationFeePaid(admin: AdminClient, applicationId: string): Pr
   } catch {
     return null;
   }
+}
+
+/**
+ * The fee products the portal offers for this application — the slugs behind
+ * the "pay" choices on Application Status (`paymentOptionsForApplication`, the
+ * one mapping from an application's type + credential to its fees).
+ */
+function feeProductsForApplication(application: { id: string; app_type?: string | null; cert_type?: string | null }): string[] {
+  return paymentOptionsForApplication(String(application.app_type ?? ""), application.id, application.cert_type)
+    .map((option) => new URL(option.href, "http://portal.invalid").searchParams.get("product"))
+    .filter((product): product is string => Boolean(product));
 }
 
 export async function POST(req: Request) {
@@ -209,12 +221,47 @@ export async function POST(req: Request) {
       // Application-packet fee (initial certification, renewal, CEU workshop):
       // link the charge to the member's application so admin review shows a
       // fee-paid indicator and the webhook can advance the application.
+      //
+      // Linking is what gives the charge authority over the application (the
+      // webhook marks its fee paid and moves it into review), so every check
+      // runs HERE, before the link is made — an application can only ever be
+      // linked to a product that is a fee for that very application. A cheap
+      // unrelated product (a printed certificate copy, say) must never settle it.
+      if (typeof slug !== "string" || !slug) return NextResponse.json({ error: "missing_slug" }, { status: 400 });
+      if (!getProductBySlug(slug)) return NextResponse.json({ error: "product_not_found" }, { status: 404 });
+      if (!productRequiresApplication(slug)) {
+        return NextResponse.json(
+          {
+            error: "application_not_applicable",
+            message: "This product is not an application fee, so it cannot be paid against an application.",
+          },
+          { status: 409 },
+        );
+      }
       const { data } = await supabase.from("applications").select("id,app_type,cert_type,status")
         .eq("id", parsed.applicationId).eq("member_id", memberId).maybeSingle();
       if (!data) return NextResponse.json({ error: "application_not_found" }, { status: 404 });
       const feePaid = await applicationFeePaid(admin, data.id);
       if (feePaid === null) return NextResponse.json({ error: "payment_status_unavailable", message: "We could not confirm whether this application fee has already been paid. Please try again." }, { status: 503 });
       if (feePaid) return alreadyPaid("The fee for this application has already been paid. You do not need to pay again.");
+      if (data.app_type !== applicationTypeForProduct(slug)) {
+        return NextResponse.json({ error: "application_type_mismatch" }, { status: 409 });
+      }
+      if (!["submitted", "under_review"].includes(String(data.status ?? ""))) {
+        return NextResponse.json({ error: "application_not_payable" }, { status: 409 });
+      }
+      // The product must be one of the fees the portal offers for this exact
+      // application (type AND credential — a PR-A application has its own flat
+      // fee and cannot be settled with another credential's fee, or vice versa).
+      if (!feeProductsForApplication(data).includes(slug)) {
+        return NextResponse.json(
+          {
+            error: "application_product_mismatch",
+            message: "This fee does not match the application it would be paid against.",
+          },
+          { status: 409 },
+        );
+      }
       formType = "application_fee";
       linkedRecordType = "applications";
       linkedRecordId = data.id;
@@ -248,6 +295,12 @@ export async function POST(req: Request) {
     );
   }
 
+  // An application link is only ever valid on a product that requires one. The
+  // branch above already refuses it; this is the backstop should a future branch
+  // set the link some other way.
+  if (formType === "application_fee" && !productRequiresApplication(product.slug)) {
+    return NextResponse.json({ error: "application_not_applicable" }, { status: 409 });
+  }
   if (productRequiresApplication(product.slug)) {
     if (formType !== "application_fee" || linkedRecordType !== "applications" || !linkedRecordId) {
       return NextResponse.json({ error: "application_required" }, { status: 409 });

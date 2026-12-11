@@ -92,3 +92,44 @@ describe("setApplicationStatus — note to the member", () => {
     expect(adminRef.current!.calls).toHaveLength(0);
   });
 });
+
+// Approving a Certification Sync from the status control would only flip the
+// status: no expiration date moves. The apply action is the one way to approve.
+describe("setApplicationStatus — certification sync", () => {
+  it("refuses 'approved' for a cert_sync application and points staff to Apply sync", async () => {
+    for (const status of ["submitted", "under_review", "rejected"]) {
+      setup({ app_type: "cert_sync", status, admin_notes: "Earlier note" });
+      const res = await setApplicationStatus("app1", "approved");
+      expect(res).toMatchObject({ ok: false, error: "use_apply_sync" });
+      if (res.ok) continue;
+      expect(res.message).toMatch(/Apply sync/);
+      expect(res.message).toMatch(/Apply synchronized dates/);
+      expect(res.message).toMatch(/move no dates/);
+      expect(updates()).toHaveLength(0);
+      expect(audit()).toHaveLength(0);
+      expect(revalidatePath).not.toHaveBeenCalled();
+    }
+  });
+
+  it("still lets staff move a cert_sync application to under review or reject it with a note", async () => {
+    setup({ app_type: "cert_sync", status: "submitted" });
+    expect(await setApplicationStatus("app1", "under_review")).toEqual({ ok: true });
+    expect(updates()[0].payload).toMatchObject({ status: "under_review" });
+
+    setup({ app_type: "cert_sync", status: "under_review" });
+    expect(await setApplicationStatus("app1", "rejected", "The payment does not match the plan.")).toEqual({ ok: true });
+    expect(updates()[0].payload).toMatchObject({ status: "rejected" });
+  });
+
+  it("an already-approved cert_sync application can still have its note edited", async () => {
+    setup({ app_type: "cert_sync", status: "approved", admin_notes: null });
+    expect(await setApplicationStatus("app1", "approved", "Dates aligned to December 2028.")).toEqual({ ok: true });
+    expect(updates()[0].payload).toMatchObject({ status: "approved", admin_notes: "Dates aligned to December 2028." });
+  });
+
+  it("approving any other application type is unchanged", async () => {
+    setup({ app_type: "renewal", status: "under_review" });
+    expect(await setApplicationStatus("app1", "approved")).toEqual({ ok: true });
+    expect(updates()[0].payload).toMatchObject({ status: "approved" });
+  });
+});

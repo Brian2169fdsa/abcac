@@ -42,7 +42,17 @@ function makeAdmin(opts: {
     payments: unknown; // idempotency lookup (.maybeSingle)
     profile: unknown; // profiles read (.maybeSingle)
     paymentSubmission: unknown;
+    application: unknown; // applications read (.maybeSingle)
+    testingRequest: unknown; // testing_requests read (.maybeSingle)
   }>;
+  /**
+   * Result of an awaited `update(...)` chain, per table. By default an update
+   * matches one row (`{ data: [{ id }], error: null }`); pass `{ data: [] }` for
+   * "no row matched" or `{ error }` for a failed write.
+   */
+  updates?: Record<string, { data?: unknown; error?: unknown }>;
+  /** Error returned by `insert` into a table (e.g. a duplicate payments row). */
+  insertErrors?: Record<string, unknown>;
 } = {}) {
   const calls: Call[] = [];
   const reads = opts.reads ?? {};
@@ -52,7 +62,7 @@ function makeAdmin(opts: {
     let pendingOp: string | null = null;
     b.insert = (payload: unknown) => {
       calls.push({ table, op: "insert", payload });
-      return { error: null };
+      return { error: opts.insertErrors?.[table] ?? null };
     };
     b.update = (payload: unknown) => {
       pendingOp = "update";
@@ -66,13 +76,37 @@ function makeAdmin(opts: {
       if (table === "payments") return { data: reads.payments ?? null };
       if (table === "profiles") return { data: reads.profile ?? null };
       if (table === "payment_submissions") return { data: reads.paymentSubmission ?? null };
+      if (table === "applications") return { data: reads.application ?? null };
+      if (table === "testing_requests") return { data: reads.testingRequest ?? null };
       return { data: null };
     };
-    void pendingOp;
+    // Awaiting the chain itself (an update, with or without .select("id")).
+    b.then = (onF: (v: unknown) => unknown, onR?: (e: unknown) => unknown) => {
+      const configured = opts.updates?.[table];
+      const result = pendingOp === "update"
+        ? { data: configured ? configured.data ?? null : [{ id: "row-1" }], error: configured?.error ?? null }
+        : { data: null, error: null };
+      return Promise.resolve(result).then(onF, onR);
+    };
     return b;
   }
 
   return { from: vi.fn(from), calls };
+}
+
+/** Staff tasks (member_tasks inserts) recorded on the current admin client. */
+function staffTasks() {
+  return adminClient.calls
+    .filter((c) => c.table === "member_tasks" && c.op === "insert")
+    .map((c) => c.payload as { title: string; detail: string; priority: string; visible_to_member: boolean });
+}
+
+function checkoutEvent(id: string, metadata: Record<string, string>, extra: Record<string, unknown> = {}) {
+  return {
+    id,
+    type: "checkout.session.completed",
+    data: { object: { id: `cs_${id}`, client_reference_id: "user-1", amount_total: 15000, currency: "usd", mode: "payment", payment_intent: "pi_1", metadata: { member_id: "user-1", product_name: "Test product", ...metadata }, ...extra } },
+  };
 }
 
 function req(): Request {
@@ -540,5 +574,189 @@ describe("POST /api/stripe/webhook", () => {
     const res = await POST(req());
     expect(res.status).toBe(200);
     expect(adminClient.calls.some((c) => c.table === "payments" && c.op === "insert")).toBe(false);
+  });
+});
+
+// A follow-up that silently did nothing used to leave the member's record
+// unpaid forever (the event is deduplicated, so Stripe's retry cannot heal it).
+describe("POST /api/stripe/webhook — follow-up updates are verified", () => {
+  it.each([
+    ["fails", { error: { message: "connection reset" } }],
+    ["matches no row", { data: [] }],
+  ])("creates a manual-linking staff task when the invoice update %s", async (_label, result) => {
+    adminClient = makeAdmin({ updates: { invoices: result } });
+    constructEvent.mockReturnValue(checkoutEvent("inv_broken", { form_type: "invoice", invoice_id: "inv-1" }));
+    const res = await POST(req());
+    // Still 200: the payment row exists, so a retry would be dropped as a duplicate.
+    expect(res.status).toBe(200);
+    expect(adminClient.calls.find((c) => c.table === "payments" && c.op === "insert")).toBeTruthy();
+    const tasks = staffTasks();
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0]).toMatchObject({ title: "Payment needs manual linking: invoice", priority: "high", visible_to_member: false });
+    expect(tasks[0].detail).toContain("inv-1");
+    expect(tasks[0].detail).toContain("cs_inv_broken");
+    // Staff are emailed about it as well.
+    expect(sendEmail.mock.calls.some((c) => /manual linking/i.test(String((c[0] as { subject?: string }).subject)))).toBe(true);
+  });
+
+  it("creates no staff task when the invoice update matched a row", async () => {
+    constructEvent.mockReturnValue(checkoutEvent("inv_ok", { form_type: "invoice", invoice_id: "inv-1" }));
+    await POST(req());
+    expect(staffTasks()).toHaveLength(0);
+  });
+
+  it("creates a manual-linking staff task when the reciprocity update fails", async () => {
+    adminClient = makeAdmin({ updates: { reciprocity_requests: { error: { message: "boom" } } } });
+    constructEvent.mockReturnValue(checkoutEvent("recip_broken", { form_type: "reciprocity_request", payment_type: "reciprocity", reciprocity_request_id: "rr-7" }));
+    const res = await POST(req());
+    expect(res.status).toBe(200);
+    const tasks = staffTasks();
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0].title).toBe("Payment needs manual linking: reciprocity request");
+    expect(tasks[0].detail).toContain("rr-7");
+  });
+
+  const TESTING_META = { form_type: "testing_preregistration", payment_type: "testing", testing_request_id: "tr-1", exam_code: "ADC" };
+
+  it("asks staff to refund or reinstate when a paid testing request was cancelled before payment", async () => {
+    adminClient = makeAdmin({ updates: { testing_requests: { data: [] } }, reads: { testingRequest: { id: "tr-1", status: "cancelled" } } });
+    constructEvent.mockReturnValue(checkoutEvent("testing_cancelled", TESTING_META));
+    const res = await POST(req());
+    expect(res.status).toBe(200);
+    const tasks = staffTasks();
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0].title).toMatch(/refund or reinstate/i);
+    expect(tasks[0].detail).toContain("tr-1");
+    expect(tasks[0].detail).toContain("cancelled");
+    // No SMT pre-registration task, and the member is not told it is queued.
+    expect(tasks.some((t) => /Pre-register/.test(t.title))).toBe(false);
+    expect(adminClient.calls.find((c) => c.table === "notifications" && c.op === "insert")).toBeUndefined();
+  });
+
+  it("creates a manual-linking task (no SMT task, no member notification) when the testing update fails", async () => {
+    adminClient = makeAdmin({ updates: { testing_requests: { error: { message: "boom" } } } });
+    constructEvent.mockReturnValue(checkoutEvent("testing_broken", TESTING_META));
+    await POST(req());
+    const tasks = staffTasks();
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0].title).toBe("Payment needs manual linking: exam registration");
+    expect(adminClient.calls.find((c) => c.table === "notifications" && c.op === "insert")).toBeUndefined();
+  });
+
+  const APP_META = { form_type: "application_fee", payment_type: "application_fee", application_id: "app-42", slug: "initial-certification-full-application-exam-fee" };
+
+  it("advances a paid application and notifies the member", async () => {
+    constructEvent.mockReturnValue(checkoutEvent("app_ok", APP_META));
+    await POST(req());
+    expect(adminClient.calls.find((c) => c.table === "applications" && c.op === "update")?.payload).toEqual({ status: "under_review" });
+    expect(adminClient.calls.find((c) => c.table === "notifications" && c.op === "insert")?.payload).toMatchObject({ title: "Application fee received" });
+    expect(staffTasks()).toHaveLength(0);
+  });
+
+  it("still notifies (no staff task) when the application was already under review", async () => {
+    adminClient = makeAdmin({ updates: { applications: { data: [] } }, reads: { application: { id: "app-42", status: "under_review", app_type: "initial" } } });
+    constructEvent.mockReturnValue(checkoutEvent("app_in_review", APP_META));
+    await POST(req());
+    expect(adminClient.calls.find((c) => c.table === "notifications" && c.op === "insert")).toBeTruthy();
+    expect(staffTasks()).toHaveLength(0);
+  });
+
+  it.each([
+    ["moved to another status", { id: "app-42", status: "rejected", app_type: "initial" }, "rejected"],
+    ["of another type", { id: "app-42", status: "under_review", app_type: "renewal" }, "renewal"],
+    ["missing", null, "not found"],
+  ])("creates a staff task and does not notify when the application is %s", async (_label, application, expected) => {
+    adminClient = makeAdmin({ updates: { applications: { data: [] } }, reads: { application } });
+    constructEvent.mockReturnValue(checkoutEvent("app_stuck", APP_META));
+    await POST(req());
+    const tasks = staffTasks();
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0].title).toBe("Application fee paid but the application was not advanced");
+    expect(tasks[0].detail).toContain(expected);
+    expect(adminClient.calls.find((c) => c.table === "notifications" && c.op === "insert")).toBeUndefined();
+  });
+
+  it("creates a manual-linking task and does not notify when the application update fails", async () => {
+    adminClient = makeAdmin({ updates: { applications: { error: { message: "boom" } } } });
+    constructEvent.mockReturnValue(checkoutEvent("app_broken", APP_META));
+    await POST(req());
+    expect(staffTasks().map((t) => t.title)).toEqual(["Payment needs manual linking: application fee"]);
+    expect(adminClient.calls.find((c) => c.table === "notifications" && c.op === "insert")).toBeUndefined();
+  });
+
+  // Defence in depth for the checkout bug: a cheap product must never settle an application.
+  it("never advances an application paid for with a product that is not an application fee", async () => {
+    constructEvent.mockReturnValue(checkoutEvent("app_cheap", { ...APP_META, slug: "printed-certificate-copy" }, { amount_total: 2500 }));
+    const res = await POST(req());
+    expect(res.status).toBe(200);
+    expect(adminClient.calls.find((c) => c.table === "applications")).toBeUndefined();
+    expect(adminClient.calls.find((c) => c.table === "notifications" && c.op === "insert")).toBeUndefined();
+    // The payment is recorded, but NOT against the application (that column is what "fee paid" reads).
+    const insert = adminClient.calls.find((c) => c.table === "payments" && c.op === "insert");
+    expect(insert!.payload).toMatchObject({ slug: "printed-certificate-copy", application_id: null });
+    const tasks = staffTasks();
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0].title).toBe("Payment does not match the application it names");
+    expect(tasks[0].detail).toContain("app-42");
+  });
+
+  const SYNC_META = { form_type: "certification_sync", payment_type: "cert_sync", slug: "certification-sync", sync_application_id: "app-sync-1" };
+
+  it("creates a manual-linking task and leaves the review task alone when the sync request update fails", async () => {
+    adminClient = makeAdmin({ updates: { applications: { error: { message: "boom" } } } });
+    constructEvent.mockReturnValue(checkoutEvent("sync_broken", SYNC_META));
+    await POST(req());
+    expect(staffTasks().map((t) => t.title)).toEqual(["Payment needs manual linking: Certification Sync request"]);
+    expect(adminClient.calls.find((c) => c.table === "member_tasks" && c.op === "update")).toBeUndefined();
+  });
+
+  it("creates a staff task when a paid sync request is no longer open", async () => {
+    adminClient = makeAdmin({ updates: { applications: { data: [] } }, reads: { application: { id: "app-sync-1", status: "rejected", app_type: "cert_sync" } } });
+    constructEvent.mockReturnValue(checkoutEvent("sync_closed", SYNC_META));
+    await POST(req());
+    const tasks = staffTasks();
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0].title).toBe("Certification Sync paid but the request was not advanced");
+    expect(tasks[0].detail).toContain("rejected");
+  });
+
+  it("creates a manual-linking task when the payment form cannot be marked paid", async () => {
+    adminClient = makeAdmin({ updates: { payment_submissions: { error: { message: "boom" } } } });
+    constructEvent.mockReturnValue(checkoutEvent("form_broken", { form_type: "general_payment", payment_submission_id: "ps-9" }));
+    await POST(req());
+    const tasks = staffTasks();
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0].title).toBe("Payment needs manual linking: payment form");
+    expect(tasks[0].detail).toContain("ps-9");
+  });
+});
+
+describe("POST /api/stripe/webhook — invoice.paid duplicate", () => {
+  it("sends no receipt or staff email when the renewal payment row already exists (race)", async () => {
+    adminClient = makeAdmin({
+      reads: { profile: { id: "user-5", email: "m@example.com", first_name: "Jo" } },
+      insertErrors: { payments: { code: "23505", message: "duplicate key value violates unique constraint" } },
+    });
+    constructEvent.mockReturnValue({
+      id: "evt_renew_race",
+      type: "invoice.paid",
+      data: { object: { id: "in_1", billing_reason: "subscription_cycle", customer: "cus_5", amount_paid: 1200, currency: "usd", lines: { data: [{ description: "Annual provider fee renewal" }] } } },
+    });
+    const res = await POST(req());
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ received: true, duplicate: true });
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it("sends the receipt and staff email once when the renewal is recorded", async () => {
+    adminClient = makeAdmin({ reads: { profile: { id: "user-5", email: "m@example.com", first_name: "Jo" } } });
+    constructEvent.mockReturnValue({
+      id: "evt_renew_once",
+      type: "invoice.paid",
+      data: { object: { id: "in_2", billing_reason: "subscription_cycle", customer: "cus_5", amount_paid: 1200, currency: "usd", lines: { data: [{ description: "Annual provider fee renewal" }] } } },
+    });
+    const res = await POST(req());
+    expect(await res.json()).toEqual({ received: true });
+    expect(sendEmail).toHaveBeenCalledTimes(2);
   });
 });

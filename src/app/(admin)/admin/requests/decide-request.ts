@@ -77,14 +77,34 @@ export async function decideRequest(
   if (decision === "approve" && table === "name_change_requests") {
     const fullName = String(current.new_name ?? "").trim();
     if (!current.member_id || !fullName) return { ok: false, error: "missing_new_name" };
-    // "First Last" → first/last, middle cleared. "First Middle Last…" → the
-    // second token is the middle name and the remainder is the last name
-    // (multi-word surnames are the less common case; staff can correct in the
-    // member cockpit). Always write middle_name so a stale one is not kept.
+    // name_change_requests stores ONE free-text `new_name` (no structured
+    // first/middle/last columns), so the split has to be inferred:
+    //   "First Last"            → first / last, middle cleared.
+    //   "First X Y…" (3+ words) → depends on the name on file:
+    //     • the member has NO middle name today → everything after the first
+    //       word is the last name ("Juan Del Rio" → last "Del Rio"). Someone
+    //       with no middle name is far more likely to have a multi-word surname
+    //       than to be adding a middle name through a name change.
+    //     • the member HAS a middle name (or the profile could not be read) →
+    //       second word is the middle name, the rest the last name, as before.
+    //   Either way staff can correct it in the member cockpit. middle_name is
+    //   always written so a stale one is not kept.
     const parts = fullName.split(/\s+/);
     const firstName = parts[0];
-    const middleName = parts.length > 2 ? parts[1] : null;
-    const lastName = parts.length > 2 ? parts.slice(2).join(" ") : parts.length > 1 ? parts.slice(1).join(" ") : "";
+    let hasMiddleOnFile = true; // unknown → keep the long-standing behaviour
+    if (parts.length > 2) {
+      const { data: onFile, error: onFileError } = await admin
+        .from("profiles")
+        .select("middle_name")
+        .eq("id", current.member_id)
+        .maybeSingle();
+      if (!onFileError && onFile) {
+        hasMiddleOnFile = String((onFile as { middle_name?: string | null }).middle_name ?? "").trim() !== "";
+      }
+    }
+    const splitMiddle = parts.length > 2 && hasMiddleOnFile;
+    const middleName = splitMiddle ? parts[1] : null;
+    const lastName = splitMiddle ? parts.slice(2).join(" ") : parts.slice(1).join(" ");
     const { error: profileError } = await admin
       .from("profiles")
       .update({ first_name: firstName, middle_name: middleName, last_name: lastName })

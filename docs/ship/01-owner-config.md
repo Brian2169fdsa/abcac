@@ -76,10 +76,10 @@ reminders, request decisions, digests).
 
 One project, ref `ajgqqfggdctmcqhbmptb`. Migrations are the source of truth.
 
-- [ ] 🔴 Bring the database up to date with the **apply script**, `docs/ship/apply-046-064.sql`.
+- [ ] 🔴 Bring the database up to date with the **apply script**, `docs/ship/apply-046-065.sql`.
   Open it, copy the whole file, paste it into Supabase → SQL Editor → New query, and press Run once.
-  It applies database updates 046 through 064 in one go and is safe to run again. The table shown at
-  the end is the check: all 26 numbered rows must say **OK** (7 more rows marked **info** are counts
+  It applies database updates 046 through 065 in one go and is safe to run again. The table shown at
+  the end is the check: the first 27 rows must say **OK** (7 more rows marked **info** are counts
   for your records). If any row says **PROBLEM**, stop and send it to the developer. Step 2 of
   [`10-launch-runbook.md`](10-launch-runbook.md) walks through this. (The script first checks, without
   changing anything, that everything it relies on from updates 001 through 045 is already in place,
