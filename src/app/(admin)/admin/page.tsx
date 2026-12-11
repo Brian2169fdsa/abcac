@@ -1,3 +1,4 @@
+import { requireStaff } from "@/lib/auth/current-user";
 import Link from "next/link";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { AdminOverview, type OverviewStat } from "@/components/admin/admin-overview";
@@ -32,6 +33,7 @@ function nameOf(p: { first_name?: string | null; last_name?: string | null; emai
 const QUEUE_LIMIT = 8;
 
 export default async function AdminDashboard() {
+  await requireStaff();
   const sb = createSupabaseServerClient();
   const now = new Date();
   const today = now.toISOString().slice(0, 10);

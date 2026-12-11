@@ -101,22 +101,6 @@ export default async function AdminMembers({
   }
   const rows = (data ?? []) as any[];
 
-  // Cert-issuing dropdown should reflect every member, not the filtered view.
-  const { data: allProfiles } = await sb
-    .from("profiles")
-    .select("id,first_name,last_name,email")
-    .order("created_at", { ascending: false });
-
-  const memberOptions = (allProfiles ?? []).map((p: any) => ({
-    id: p.id as string,
-    label: [
-      [p.first_name, p.last_name].filter(Boolean).join(" ") || null,
-      p.email ? `(${p.email})` : null,
-    ]
-      .filter(Boolean)
-      .join(" "),
-  }));
-
   const filters = { q, status, role };
   const hasFilters = Boolean(q || status || role);
   const first = total === 0 ? 0 : (page - 1) * PAGE_SIZE + 1;
@@ -139,7 +123,7 @@ export default async function AdminMembers({
 
       <h2 className="mb-3 text-lg font-semibold">Issue a certification</h2>
       <div className="mb-8">
-        <IssueCertForm members={memberOptions} />
+        <IssueCertForm />
       </div>
 
       <h2 className="mb-3 text-lg font-semibold">Member directory</h2>

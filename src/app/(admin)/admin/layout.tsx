@@ -3,7 +3,7 @@ import { AdminSidebar } from "@/components/admin/admin-sidebar";
 import type { AdminCounts } from "@/components/admin/admin-nav";
 import { ChatWidget } from "@/components/assistant/chat-widget";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { isAdminRole } from "@/lib/auth/roles";
+import { isAdminRole, isSuperadminRole } from "@/lib/auth/roles";
 import { requireUserId } from "@/lib/auth/current-user";
 
 export const metadata = { title: "ABCAC Admin Console" };
@@ -58,7 +58,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
   const counts = await queueCounts(supabase);
 
   return (
-    <AdminSidebar name={name} counts={counts}>
+    <AdminSidebar name={name} roleLabel={isSuperadminRole(profile.portal_role) ? "Superadmin" : "Admin"} counts={counts}>
       {children}
       <ChatWidget surface="admin" />
     </AdminSidebar>

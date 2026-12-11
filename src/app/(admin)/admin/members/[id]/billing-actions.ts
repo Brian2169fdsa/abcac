@@ -342,3 +342,77 @@ export async function deleteDocument(
   revalidatePath(MEMBER_PAGE(memberId));
   return { ok: true };
 }
+
+type CreateInvoiceResult =
+  | { ok: true; invoiceId: string | null; invoiceNumber: string | null }
+  | { ok: false; error: string; message?: string };
+
+const MAX_INVOICE_DESCRIPTION = 200;
+/** $100,000.00 — far above any ABCAC fee, well inside the INTEGER cents column. */
+const MAX_INVOICE_CENTS = 10_000_000;
+
+/**
+ * Issue a new unpaid invoice to a member. ADMIN-GATED. Replaces the browser
+ * insert in create-invoice-form.tsx. `amount` is dollars and is stored as
+ * integer cents; `invoice_number` is assigned by the database
+ * (tr_set_invoice_number, migration 055) and the member's in-app notification
+ * by trg_notify_invoice (migration 034). No Stripe is called.
+ */
+export async function createMemberInvoice(
+  memberId: string,
+  input: { description: string; amount: number },
+): Promise<CreateInvoiceResult> {
+  if (!memberId || typeof memberId !== "string" || !input || typeof input !== "object") {
+    return { ok: false, error: "bad_request" };
+  }
+  const description = typeof input.description === "string" ? input.description.trim() : "";
+  if (!description) return { ok: false, error: "description_required", message: "Enter a description." };
+  if (description.length > MAX_INVOICE_DESCRIPTION) {
+    return {
+      ok: false,
+      error: "description_too_long",
+      message: `Keep the description under ${MAX_INVOICE_DESCRIPTION} characters.`,
+    };
+  }
+  const amount = typeof input.amount === "number" ? input.amount : Number.NaN;
+  const amount_cents = Math.round(amount * 100);
+  if (!Number.isFinite(amount) || amount_cents <= 0 || amount_cents > MAX_INVOICE_CENTS) {
+    return {
+      ok: false,
+      error: "invalid_amount",
+      message: "Enter an amount greater than $0 and no more than $100,000.",
+    };
+  }
+
+  const caller = await requireCaller();
+  if (!caller.ok) return caller;
+  if (!isAdminRole(caller.role)) return { ok: false, error: "forbidden" };
+
+  const admin = createSupabaseAdminClient();
+  const { data: member } = await admin.from("profiles").select("id").eq("id", memberId).maybeSingle();
+  if (!member) return { ok: false, error: "not_found", message: "That member no longer exists." };
+
+  const { data: inserted, error } = await admin
+    .from("invoices")
+    .insert({ member_id: memberId, description, amount_cents, status: "unpaid" })
+    .select("id,invoice_number")
+    .single();
+  if (error) return { ok: false, error: error.message };
+  const row = (inserted ?? {}) as { id?: string | null; invoice_number?: string | null };
+
+  try {
+    await admin.from("admin_audit_log").insert({
+      admin_id: caller.userId,
+      action: "invoice_created",
+      target_table: "invoices",
+      target_id: row.id ?? null,
+      details: { member_id: memberId, amount_cents, description, invoice_number: row.invoice_number ?? null },
+    });
+  } catch {
+    /* best-effort */
+  }
+
+  revalidatePath(MEMBER_PAGE(memberId));
+  revalidatePath("/admin/invoices");
+  return { ok: true, invoiceId: row.id ?? null, invoiceNumber: row.invoice_number ?? null };
+}

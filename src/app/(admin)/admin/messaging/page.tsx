@@ -1,3 +1,4 @@
+import { requireStaff } from "@/lib/auth/current-user";
 import { SendMessageForm, type MemberOption } from "@/components/admin/send-message-form";
 import { AdminMessaging, type AdminMessage, type ThreadMember } from "@/components/admin/admin-messaging";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
@@ -27,6 +28,7 @@ async function allProfiles(sb: Sb): Promise<any[]> {
 }
 
 export default async function AdminMessagingPage() {
+  await requireStaff();
   const sb = createSupabaseServerClient();
 
   // Newest messages first, capped: PostgREST returns at most 1,000 rows per

@@ -1,3 +1,4 @@
+import { requireStaff } from "@/lib/auth/current-user";
 import Link from "next/link";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { testingStatusLabel } from "@/lib/testing-requests";
@@ -7,6 +8,7 @@ export const dynamic = "force-dynamic";
 const LIST_LIMIT = 500;
 
 export default async function AdminTestingPage() {
+  await requireStaff();
   const sb = createSupabaseServerClient();
   const { data: requests, error } = await sb.from("testing_requests").select("id,exam_code,testing_mode,status,payment_status,tester_first_name,tester_last_name,tester_email,accommodations_requested,submitted_at").order("submitted_at", { ascending: false }).limit(LIST_LIMIT);
   // Work that needs staff first (paid → processing → on hold), then the rest;

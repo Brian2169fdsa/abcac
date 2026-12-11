@@ -86,7 +86,7 @@ export async function sendApprovalCredentialsEmail(memberId: string): Promise<Se
       }),
     });
   } catch {
-    // Email is best-effort — the approval itself is already saved client-side.
+    // Email is best-effort — the approval itself is already saved by the caller.
   }
 
   return { ok: true };

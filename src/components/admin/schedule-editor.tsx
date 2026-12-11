@@ -2,8 +2,8 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
+import { createCertSchedule, updateCertSchedule } from "@/app/(admin)/admin/schedules/actions";
 
 const field =
   "h-11 w-full rounded-lg border border-line bg-bg px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";
@@ -32,6 +32,9 @@ function numFrom(form: HTMLFormElement, name: string, fallback: number): number 
  * Reject values the database would accept but that break the renewal / CEU
  * math: a cycle shorter than a month, or sub-requirements above the total.
  * Returns a message for staff, or null when the row is usable.
+ *
+ * Fast feedback only: the server actions (admin/schedules/actions.ts) enforce
+ * the same rules, and they are what actually guards the table.
  */
 function scheduleProblem(v: {
   renewal_cycle_months: number;
@@ -75,29 +78,28 @@ function ScheduleEditRow({ row }: { row: ScheduleRow }) {
       return;
     }
     try {
-      const supabase = createSupabaseBrowserClient();
-      const { error } = await supabase
-        .from("cert_schedules")
-        .update(patch)
-        .eq("id", row.id);
-      if (error) {
-        setMsg("Failed: " + error.message);
+      // `row` is what this editor was showing: the action refuses the save if
+      // someone else changed the schedule in the meantime.
+      const res = await updateCertSchedule(row.id, patch, {
+        renewal_cycle_months: row.renewal_cycle_months,
+        ceu_total_required: row.ceu_total_required,
+        ceu_ethics_required: row.ceu_ethics_required,
+        ceu_cultural_required: row.ceu_cultural_required,
+        grace_period_days: row.grace_period_days,
+        notes: row.notes,
+      });
+      if (!res.ok) {
+        setMsg(res.message);
         setIsError(true);
+        if (res.error === "already_decided" || res.error === "not_found") router.refresh();
         return;
       }
-      try {
-        const { data: { user } } = await supabase.auth.getUser();
-        await supabase.from("admin_audit_log").insert({
-          admin_id: user?.id,
-          action: "cert_schedule_updated",
-          target_table: "cert_schedules",
-          target_id: row.id,
-          details: { credential_type: row.credential_type, ...patch },
-        });
-      } catch { /* best-effort */ }
       setMsg("Saved.");
       setIsError(false);
       router.refresh();
+    } catch {
+      setMsg("Failed to save. Check your connection and try again.");
+      setIsError(true);
     } finally {
       setBusy(false);
     }
@@ -179,31 +181,21 @@ function AddScheduleForm({ existing }: { existing: string[] }) {
       return;
     }
     try {
-      const supabase = createSupabaseBrowserClient();
-      const { data, error } = await supabase
-        .from("cert_schedules")
-        .insert(insert)
-        .select("id")
-        .single();
-      if (error) {
-        setMsg("Failed: " + error.message);
+      const { credential_type, ...values } = insert;
+      const res = await createCertSchedule(credential_type, values);
+      if (!res.ok) {
+        setMsg(res.message);
         setIsError(true);
+        if (res.error === "duplicate_credential") router.refresh();
         return;
       }
-      try {
-        const { data: { user } } = await supabase.auth.getUser();
-        await supabase.from("admin_audit_log").insert({
-          admin_id: user?.id,
-          action: "cert_schedule_created",
-          target_table: "cert_schedules",
-          target_id: data?.id ?? null,
-          details: insert,
-        });
-      } catch { /* best-effort */ }
       f.reset();
       setMsg(`${credential} schedule added.`);
       setIsError(false);
       router.refresh();
+    } catch {
+      setMsg("Failed to add the schedule. Check your connection and try again.");
+      setIsError(true);
     } finally {
       setBusy(false);
     }

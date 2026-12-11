@@ -96,7 +96,7 @@ export default async function AutomationAuditPage({
   const query = applyScalarFilters(
     sb
       .from("admin_audit_log")
-      .select("*, profiles(first_name,last_name,email)")
+      .select("*, profiles!admin_id(first_name,last_name,email)")
       .or(AUTOMATION_SCOPE_OR)
       .order("created_at", { ascending: false })
       .limit(2000),

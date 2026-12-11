@@ -2,60 +2,69 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
+import { reviewSubmission, type ReviewDecision } from "@/app/(admin)/admin/documents/review-submission";
 
-// Approve/reject for documents and ceu_records. The migration-005 status
-// triggers email the member automatically when the status changes.
+// Approve / reject / (documents) request a revision / reopen for documents and
+// ceu_records. The decision is made by the ADMIN-GATED `reviewSubmission`
+// server action, which re-checks the caller's role, refuses a record that is no
+// longer in the status shown here, and writes the audit log. The database
+// status triggers (migrations 005 + 048) then email and notify the member.
 export function ReviewActions({ table, id, status }: { table: "documents" | "ceu_records"; id: string; status: string | null }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-  async function set(next: string) {
-    // Reopening returns the record to the queue, so it is no longer "reviewed".
-    const patch: Record<string, unknown> = { status: next, reviewed_at: next === "pending" ? null : new Date().toISOString() };
+  async function set(next: ReviewDecision) {
+    let note: string | undefined;
     if (next === "rejected") {
-      const note = window.prompt("Reason (optional, shared with the member). Cancel to go back:");
-      if (note === null) return; // Cancel must not reject the record.
-      patch.admin_notes = note.trim() || null;
-    }
-    setBusy(true);
-    try {
-      const supabase = createSupabaseBrowserClient();
-      // Only act on the status staff were looking at: a stale page (or a second
-      // reviewer) must not silently overwrite a decision already made.
-      let q = supabase.from(table).update(patch).eq("id", id);
-      q = status == null ? q.is("status", null) : q.eq("status", status);
-      const { data: changed, error } = await q.select("id");
-      if (error) { alert("Update failed: " + error.message); return; }
-      if (!changed || changed.length === 0) {
-        alert("This record was already updated by someone else. The list has been refreshed.");
-        router.refresh();
+      const entered = window.prompt("Reason (optional, shared with the member). Cancel to go back:");
+      if (entered === null) return; // Cancel must not reject the record.
+      note = entered.trim() || undefined;
+    } else if (next === "needs_revision") {
+      const entered = window.prompt("What does the member need to revise? (required, shared with the member). Cancel to go back:");
+      if (entered === null) return; // Cancel must not change the record.
+      note = entered.trim();
+      if (!note) {
+        setError("Tell the member what needs to be revised.");
         return;
       }
-      try {
-        const { data: { user } } = await supabase.auth.getUser();
-        await supabase.from("admin_audit_log").insert({
-          admin_id: user?.id,
-          action: `${table}_${next}`,
-          target_table: table,
-          target_id: id,
-          details: { status: next },
-        });
-      } catch { /* best-effort */ }
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await reviewSubmission(table, id, next, status, note);
+      if (!res.ok) setError(res.message);
+      // Also after a refusal: the list is stale when someone else got there first.
       router.refresh();
+    } catch {
+      setError("Update failed. Check your connection and try again.");
     } finally {
       setBusy(false);
     }
   }
 
-  if (status === "pending") {
+  const message = error && <p role="alert" className="mt-1 max-w-xs text-xs text-red-600">{error}</p>;
+
+  // Same rule as the server: a record with no status is awaiting review.
+  if (status === "pending" || status == null) {
     return (
-      <div className="flex gap-2">
-        <Button size="sm" variant="primary" onClick={() => set("approved")} disabled={busy}>Approve</Button>
-        <Button size="sm" variant="outline" onClick={() => set("rejected")} disabled={busy}>Reject</Button>
+      <div>
+        <div className="flex flex-wrap gap-2">
+          <Button size="sm" variant="primary" onClick={() => set("approved")} disabled={busy}>Approve</Button>
+          {table === "documents" && (
+            <Button size="sm" variant="outline" onClick={() => set("needs_revision")} disabled={busy}>Needs revision</Button>
+          )}
+          <Button size="sm" variant="outline" onClick={() => set("rejected")} disabled={busy}>Reject</Button>
+        </div>
+        {message}
       </div>
     );
   }
-  return <Button size="sm" variant="ghost" onClick={() => set("pending")} disabled={busy}>Reopen</Button>;
+  return (
+    <div>
+      <Button size="sm" variant="ghost" onClick={() => set("pending")} disabled={busy}>Reopen</Button>
+      {message}
+    </div>
+  );
 }

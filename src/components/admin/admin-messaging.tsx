@@ -2,8 +2,8 @@
 
 import { useEffect, useMemo, useState, useCallback } from "react";
 import { Loader2 } from "lucide-react";
-import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
+import { markThreadRead as markThreadReadAction, replyToMemberThread } from "@/app/(admin)/admin/messaging/thread-actions";
 
 export interface AdminMessage {
   id: string;
@@ -89,15 +89,20 @@ export function AdminMessaging({
       .filter((m) => m.member_id === memberId && m.sender_role === "member" && !m.is_read)
       .map((m) => m.id);
     if (unreadIds.length === 0) return;
-    const supabase = createSupabaseBrowserClient();
-    const { error: readErr } = await supabase.from("messages").update({ is_read: true }).in("id", unreadIds);
-    if (readErr) {
-      setError("Could not mark the thread as read: " + readErr.message);
-      return;
+    try {
+      const res = await markThreadReadAction(memberId, unreadIds);
+      if (!res.ok) {
+        setError(res.message);
+        return;
+      }
+      // Clear the badge for every message that is no longer unread: the ones
+      // just marked, and any a colleague had already read.
+      setMessages((prev) =>
+        prev.map((m) => (unreadIds.includes(m.id) ? { ...m, is_read: true } : m)),
+      );
+    } catch {
+      setError("Could not mark the thread as read. Check your connection and try again.");
     }
-    setMessages((prev) =>
-      prev.map((m) => (unreadIds.includes(m.id) ? { ...m, is_read: true } : m)),
-    );
   }, [messages]);
 
   async function openThread(memberId: string) {
@@ -124,37 +129,17 @@ export function AdminMessaging({
     }
     setSending(true);
     try {
-      const supabase = createSupabaseBrowserClient();
-      const { data, error: insErr } = await supabase
-        .from("messages")
-        .insert({
-          member_id: memberId,
-          from_name: "ABCAC Admin",
-          subject,
-          body: body || null,
-          sender_role: "admin",
-          is_read: false,
-        })
-        .select("*")
-        .single();
-      if (insErr) throw insErr;
-      if (data) setMessages((prev) => [...prev, data as AdminMessage]);
-      try {
-        const { data: { user } } = await supabase.auth.getUser();
-        await supabase.from("admin_audit_log").insert({
-          admin_id: user?.id,
-          action: "message_sent",
-          target_table: "messages",
-          target_id: (data as AdminMessage)?.id ?? null,
-          details: { member_id: memberId },
-        });
-      } catch {
-        /* best-effort */
+      const res = await replyToMemberThread(memberId, subject, body);
+      if (!res.ok) {
+        setError(res.message);
+        return;
       }
+      const sent: AdminMessage = res.message;
+      setMessages((prev) => (prev.some((m) => m.id === sent.id) ? prev : [...prev, sent]));
       f.reset();
       setNotice("Reply sent.");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not send reply.");
+    } catch {
+      setError("Could not send reply. Check your connection and try again.");
     } finally {
       setSending(false);
     }

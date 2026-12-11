@@ -14,6 +14,11 @@ type ActionResult = { ok: true } | { ok: false; error: string };
 
 const ROLE_PAGE = (memberId: string) => `/admin/members/${memberId}`;
 
+// Input caps for the free-text staff forms (send-message-form, request-document).
+const MAX_SUBJECT = 200;
+const MAX_BODY = 10000;
+const MAX_NOTE = 2000;
+
 /** Re-read the caller from the cookie session. Returns the user id + role. */
 async function requireCaller(): Promise<
   | { ok: true; userId: string; role: string | null }
@@ -42,9 +47,12 @@ export async function sendMemberMessage(
   subject: string,
   body: string,
 ): Promise<ActionResult> {
-  const trimmedSubject = (subject ?? "").trim();
-  const trimmedBody = (body ?? "").trim();
-  if (!memberId || !trimmedSubject) return { ok: false, error: "bad_request" };
+  const trimmedSubject = typeof subject === "string" ? subject.trim() : "";
+  const trimmedBody = typeof body === "string" ? body.trim() : "";
+  if (!memberId || typeof memberId !== "string" || !trimmedSubject) return { ok: false, error: "bad_request" };
+  if (trimmedSubject.length > MAX_SUBJECT || trimmedBody.length > MAX_BODY) {
+    return { ok: false, error: "too_long" };
+  }
 
   const caller = await requireCaller();
   if (!caller.ok) return caller;
@@ -73,6 +81,7 @@ export async function sendMemberMessage(
   }
 
   revalidatePath(ROLE_PAGE(memberId));
+  revalidatePath("/admin/messaging");
   return { ok: true };
 }
 
@@ -85,9 +94,12 @@ export async function requestMemberDocument(
   documentType: string,
   note: string,
 ): Promise<ActionResult> {
-  const trimmedType = (documentType ?? "").trim();
-  const trimmedNote = (note ?? "").trim();
-  if (!memberId || !trimmedType) return { ok: false, error: "bad_request" };
+  const trimmedType = typeof documentType === "string" ? documentType.trim() : "";
+  const trimmedNote = typeof note === "string" ? note.trim() : "";
+  if (!memberId || typeof memberId !== "string" || !trimmedType) return { ok: false, error: "bad_request" };
+  if (trimmedType.length > MAX_SUBJECT || trimmedNote.length > MAX_NOTE) {
+    return { ok: false, error: "too_long" };
+  }
 
   const caller = await requireCaller();
   if (!caller.ok) return caller;
@@ -115,6 +127,7 @@ export async function requestMemberDocument(
   }
 
   revalidatePath(ROLE_PAGE(memberId));
+  revalidatePath("/admin/documents");
   return { ok: true };
 }
 

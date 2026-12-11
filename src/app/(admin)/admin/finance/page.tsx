@@ -1,3 +1,4 @@
+import { requireStaff } from "@/lib/auth/current-user";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import Link from "next/link";
 import { isOfflinePayment, offlineDetailsFromSubmission, offlinePaymentSummary } from "@/lib/offline-payments";
@@ -117,6 +118,7 @@ function StatCard({ label, value, note }: { label: string; value: string | numbe
 // ── Page ───────────────────────────────────────────────────────────────────────
 
 export default async function AdminFinancePage() {
+  await requireStaff();
   const sb = createSupabaseServerClient();
 
   const [paymentsData, invoicesData, submissionsData] = await Promise.all([

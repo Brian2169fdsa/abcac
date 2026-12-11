@@ -245,6 +245,7 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: { 
                                 amountCents: p.amount_cents,
                                 paidAt: offline?.receivedOn ? `${offline.receivedOn}T12:00:00.000Z` : p.created_at,
                                 id: p.id,
+                                offline: !!offline,
                                 billedTo,
                               }}
                             />

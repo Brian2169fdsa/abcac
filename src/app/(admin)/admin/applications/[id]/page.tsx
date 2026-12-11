@@ -9,9 +9,8 @@ import { buttonVariants } from "@/components/ui/button";
 import type { DigitalApplicationDetails, FormAnnotation } from "@/lib/digital-form-types";
 import { getFormDefinition } from "@/lib/form-library";
 import { applicationHasFee } from "@/lib/offline-payments";
-import { requireUserId } from "@/lib/auth/current-user";
-import { isAdminRole } from "@/lib/auth/roles";
-import { createSupabaseAdminClient, createSupabaseServerClient } from "@/lib/supabase/server";
+import { requireStaff } from "@/lib/auth/current-user";
+import { createSupabaseAdminClient } from "@/lib/supabase/server";
 
 export const dynamic = "force-dynamic";
 
@@ -43,18 +42,8 @@ function memberNoteLines(notes: string | null): string[] {
 export default async function AdminApplicationDetail({ params }: { params: { id: string } }) {
   // Staff only. This page reads with the service-role client (which bypasses
   // row-level security), so it checks the caller's role itself — same check as
-  // the admin layout — and does not rely on the middleware or layout alone.
-  const userId = await requireUserId();
-  const { data: viewer } = await createSupabaseServerClient().from("profiles").select("portal_role").eq("id", userId).maybeSingle();
-  if (!viewer || !isAdminRole(viewer.portal_role)) {
-    return (
-      <div className="mx-auto max-w-md px-5 py-24 text-center">
-        <h1>Not authorized</h1>
-        <p className="mt-3 text-muted">This area is for ABCAC staff. If you believe this is an error, contact ABCAC.</p>
-        <Link href="/account" className="mt-6 inline-block font-semibold text-brand hover:text-brand-600">Go to your account →</Link>
-      </div>
-    );
-  }
+  // the admin layout (requireStaff) — and does not rely on the middleware or layout alone.
+  await requireStaff();
 
   const admin = createSupabaseAdminClient();
   const { data: application } = await admin.from("applications").select("*, profiles(first_name,last_name,email)").eq("id", params.id).maybeSingle();

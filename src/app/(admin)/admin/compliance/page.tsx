@@ -1,3 +1,4 @@
+import { requireStaff } from "@/lib/auth/current-user";
 import Link from "next/link";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { computeCompliance, requirementsFromSchedule, type CeuLike } from "@/lib/ceu-compliance";
@@ -62,6 +63,7 @@ async function loadSchedules(sb: Sb): Promise<CertSchedule[]> {
 }
 
 export default async function AdminCompliancePage() {
+  await requireStaff();
   const sb = createSupabaseServerClient();
 
   const [certsRes, ceusRes, schedules] = await Promise.all([

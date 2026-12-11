@@ -1,3 +1,4 @@
+import { requireStaff } from "@/lib/auth/current-user";
 import Link from "next/link";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { formatCents, formatDateTimeWithYear } from "@/lib/format";
@@ -47,6 +48,7 @@ export default async function AdminRenewalsPage({
 }: {
   searchParams: Record<string, string | string[] | undefined>;
 }) {
+  await requireStaff();
   const filter = parseStageFilter(searchParams.stage);
 
   const sb = createSupabaseServerClient();

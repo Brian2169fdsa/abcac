@@ -41,7 +41,7 @@ export function AnnouncementForm() {
     }
     // A broadcast cannot be recalled once it is in members' inboxes and email.
     const audienceLabel = AUDIENCES.find((a) => a.value === audience)?.label ?? audience;
-    if (!window.confirm(`Send "${subject}" to every member opted in to ${audienceLabel}? This cannot be undone.`)) return;
+    if (!window.confirm(`Send "${subject}" to every approved member opted in to ${audienceLabel}? This cannot be undone.`)) return;
     setBusy(true);
     try {
       const res = await fetch("/api/admin/announcements", {
@@ -60,7 +60,8 @@ export function AnnouncementForm() {
       }
       f.reset();
       const emailedNote =
-        typeof data.emailed === "number" && data.emailed > 0 ? ` ${data.emailed} emailed.` : "";
+        (typeof data.emailed === "number" && data.emailed > 0 ? ` ${data.emailed} emailed.` : "") +
+        (typeof data.emailFailed === "number" && data.emailFailed > 0 ? ` ${data.emailFailed} email${data.emailFailed === 1 ? "" : "s"} failed to send.` : "");
       setMsg(
         data.recipients === 0
           ? "No members are opted in to that audience yet — nothing was sent."
@@ -96,7 +97,7 @@ export function AnnouncementForm() {
           ))}
         </select>
         <span className="mt-1.5 block text-xs text-muted">
-          Sends only to members who have opted in to this channel in their account settings.
+          Sends only to approved members who have opted in to this channel in their account settings.
         </span>
       </label>
 

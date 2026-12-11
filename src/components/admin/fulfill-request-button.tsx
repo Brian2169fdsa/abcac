@@ -2,44 +2,41 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
+import { fulfillDocumentRequest } from "@/app/(admin)/admin/documents/fulfill-request";
 
+// Marks an open document request fulfilled through the ADMIN-GATED
+// `fulfillDocumentRequest` server action (role re-check, open-only, audit log).
 export function FulfillRequestButton({ id }: { id: string }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   async function onClick() {
     setBusy(true);
+    setError(null);
     try {
-      const supabase = createSupabaseBrowserClient();
-      const { error } = await supabase
-        .from("document_requests")
-        .update({ status: "fulfilled", fulfilled_at: new Date().toISOString() })
-        .eq("id", id);
-      if (error) {
-        alert("Update failed: " + error.message);
-        return;
+      const res = await fulfillDocumentRequest(id);
+      if (!res.ok) {
+        // An already-fulfilled / deleted request leaves the open list on the
+        // refresh below (taking this button with it), so alert for those.
+        if (res.error === "already_decided" || res.error === "not_found") window.alert(res.message);
+        else setError(res.message);
       }
-      try {
-        const { data: { user } } = await supabase.auth.getUser();
-        await supabase.from("admin_audit_log").insert({
-          admin_id: user?.id,
-          action: "document_request_fulfilled",
-          target_table: "document_requests",
-          target_id: id,
-          details: null,
-        });
-      } catch { /* best-effort */ }
       router.refresh();
+    } catch {
+      setError("Update failed. Check your connection and try again.");
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <Button size="sm" variant="primary" onClick={onClick} disabled={busy}>
-      Fulfill
-    </Button>
+    <div>
+      <Button size="sm" variant="primary" onClick={onClick} disabled={busy}>
+        Fulfill
+      </Button>
+      {error && <p role="alert" className="mt-1 max-w-xs text-xs text-red-600">{error}</p>}
+    </div>
   );
 }

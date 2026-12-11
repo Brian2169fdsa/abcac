@@ -1,3 +1,4 @@
+import { requireStaff } from "@/lib/auth/current-user";
 import { AppStatusControl } from "@/components/admin/app-status-control";
 import { ApplyCertSyncButton } from "@/components/admin/apply-cert-sync-button";
 import Link from "next/link";
@@ -26,6 +27,7 @@ function digitalDetails(notes: string | null) {
 }
 
 export default async function AdminApplications() {
+  await requireStaff();
   const sb = createSupabaseServerClient();
   const { data } = await sb.from("applications").select("*, profiles(first_name,last_name,email)").neq("status", "draft").order("submitted_at", { ascending: false });
   const rows = data ?? [];

@@ -2,11 +2,12 @@
 
 import { revalidatePath } from "next/cache";
 import { createSupabaseServerClient, createSupabaseAdminClient } from "@/lib/supabase/server";
-import { isAdminRole } from "@/lib/auth/roles";
+import { isAdminRole, isSuperadminRole } from "@/lib/auth/roles";
+import { sendEmail } from "@/lib/email";
 import { sendApprovalCredentialsEmail } from "@/app/(admin)/admin/approvals/approve-account";
 
-// Member-directory actions for staff: approve / reactivate an account,
-// deactivate one, and invite (pre-provision) a new member.
+// Member-directory actions for staff: approve / reactivate an account, send a
+// pending one back for changes, deactivate one, and invite (pre-provision) a new member.
 //
 // Same security shape as members/[id]/cockpit-actions.ts: every action RE-READS
 // the caller's portal_role server-side from the validated cookie session
@@ -18,7 +19,7 @@ import { sendApprovalCredentialsEmail } from "@/app/(admin)/admin/approvals/appr
 // None of these actions can change `portal_role`: granting / revoking staff
 // access is `changeMemberRole` (cockpit-actions.ts), which is superadmin-only.
 
-type ActionResult = { ok: true } | { ok: false; error: string };
+type ActionResult = { ok: true; message?: string } | { ok: false; error: string; message?: string };
 
 const LIST_PAGE = "/admin/members";
 const MEMBER_PAGE = (memberId: string) => `/admin/members/${memberId}`;
@@ -27,6 +28,10 @@ const MEMBER_PAGE = (memberId: string) => `/admin/members/${memberId}`;
 const BAN_FOREVER = "876000h";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/** Rule: a plain admin cannot change the account status of an admin / superadmin account. */
+const STAFF_ACCOUNT_PROTECTED =
+  "This is a staff account. Only a superadmin can change its account status.";
 
 /** Re-read the caller from the cookie session. Returns the user id + role. */
 async function requireCaller(): Promise<
@@ -68,19 +73,49 @@ async function audit(
   }
 }
 
+/** Stored with the decision and shown to the member, so keep it bounded. */
+const MAX_NOTE = 2000;
+
+const ALREADY_DECIDED =
+  "This account was already reviewed (possibly by another staff member). The page has been refreshed.";
+
+function escapeHtml(s: string) {
+  return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c] as string));
+}
+
+/** Pages that show an account's review state: staff queues + the member's own portal. */
+function revalidateAccount(memberId: string) {
+  revalidatePath(LIST_PAGE);
+  revalidatePath(MEMBER_PAGE(memberId));
+  revalidatePath("/admin/approvals");
+  revalidatePath("/account");
+  revalidatePath("/account/onboarding");
+}
+
 /**
  * Approve a member account (pending / rejected → approved), or reactivate a
  * deactivated one. ADMIN-GATED.
  *
- * Mirrors the Account Approvals queue (components/admin/account-approval-
- * actions.tsx): on a first approval the member's self-reported `pending`
- * certifications become `active` and the "you're approved" email is sent. A
- * REACTIVATION only lifts the sign-in ban and restores the status — it never
- * touches certifications. The in-app notification is raised by the
- * `trg_notify_account_status` DB trigger (migration 048).
+ * This is the one approval path: the member directory, the member page and the
+ * Account Approvals queue (components/admin/account-approval-actions.tsx) all
+ * call it. On a first approval the member's self-reported `pending`
+ * certifications become `active` and ONE "you're approved" email is sent (the
+ * credentials email). A REACTIVATION only lifts the sign-in ban and restores
+ * the status — it never touches certifications. The in-app notification is
+ * raised by the `trg_notify_account_status` DB trigger (migration 048).
+ *
+ * `expectStatus: "pending"` is what the approvals queue passes: the decision is
+ * refused (`already_decided`) when the account is no longer awaiting review,
+ * so a stale queue cannot re-approve an account a colleague just rejected. The
+ * write itself is a compare-and-set on the status that was read, so two staff
+ * approving at once send one email, not two.
  */
-export async function approveMemberAccount(memberId: string): Promise<ActionResult> {
-  if (!memberId) return { ok: false, error: "bad_request" };
+export async function approveMemberAccount(
+  memberId: string,
+  opts?: { expectStatus?: "pending" },
+): Promise<ActionResult> {
+  if (!memberId || typeof memberId !== "string") return { ok: false, error: "bad_request" };
+  if (opts?.expectStatus !== undefined && opts.expectStatus !== "pending") return { ok: false, error: "bad_request" };
 
   const caller = await requireCaller();
   if (!caller.ok) return caller;
@@ -89,11 +124,18 @@ export async function approveMemberAccount(memberId: string): Promise<ActionResu
   const admin = createSupabaseAdminClient();
   const { data: target } = await admin
     .from("profiles")
-    .select("account_status")
+    .select("account_status,portal_role")
     .eq("id", memberId)
     .maybeSingle();
   if (!target) return { ok: false, error: "not_found" };
+  // A plain admin may not change the account status of a staff account.
+  if (isAdminRole(target.portal_role as string | null) && !isSuperadminRole(caller.role)) {
+    return { ok: false, error: "staff_account_protected", message: STAFF_ACCOUNT_PROTECTED };
+  }
   const previous = (target.account_status as string | null) ?? null;
+  if (opts?.expectStatus && previous !== opts.expectStatus) {
+    return { ok: false, error: "already_decided", message: ALREADY_DECIDED };
+  }
   if (previous === "approved") return { ok: true };
 
   const reactivating = previous === "deactivated";
@@ -104,7 +146,7 @@ export async function approveMemberAccount(memberId: string): Promise<ActionResu
     if (unbanError) return { ok: false, error: unbanError.message };
   }
 
-  const { error } = await admin
+  const write = admin
     .from("profiles")
     .update({
       account_status: "approved",
@@ -112,24 +154,127 @@ export async function approveMemberAccount(memberId: string): Promise<ActionResu
       account_review_notes: null,
     })
     .eq("id", memberId);
+  const { data: changed, error } = await (previous === null
+    ? write.is("account_status", null)
+    : write.eq("account_status", previous)
+  ).select("id");
   if (error) return { ok: false, error: error.message };
+  if (!changed || changed.length === 0) {
+    return { ok: false, error: "already_decided", message: ALREADY_DECIDED };
+  }
 
+  const details: Record<string, unknown> = { member_id: memberId, previous_status: previous };
+  let warning: string | undefined;
   if (!reactivating) {
-    await admin.from("certifications").update({ status: "active" }).eq("member_id", memberId).eq("status", "pending");
+    const { data: activated, error: certError } = await admin
+      .from("certifications")
+      .update({ status: "active" })
+      .eq("member_id", memberId)
+      .eq("status", "pending")
+      .select("id");
+    if (certError) {
+      // The account IS approved; tell staff the credentials still need
+      // activating instead of failing silently.
+      details.certification_error = certError.message;
+      warning = `The account was approved, but the member's self-reported certifications could not be activated: ${certError.message}. Activate them from the member's page.`;
+    } else {
+      details.certifications_activated = Array.isArray(activated) ? activated.length : 0;
+    }
     try {
-      await sendApprovalCredentialsEmail(memberId);
+      const sent = await sendApprovalCredentialsEmail(memberId);
+      details.approval_email = sent.ok ? "ok" : sent.error;
     } catch {
       /* best-effort — the approval is already saved */
+      details.approval_email = "failed";
     }
   }
 
-  await audit(admin, caller.userId, reactivating ? "account_reactivated" : "account_approved", memberId, {
+  await audit(admin, caller.userId, reactivating ? "account_reactivated" : "account_approved", memberId, details);
+
+  revalidateAccount(memberId);
+  return warning ? { ok: true, message: warning } : { ok: true };
+}
+
+/**
+ * Send a pending account back to the member for changes (pending → rejected).
+ * ADMIN-GATED. The counterpart of approving from the Account Approvals queue.
+ *
+ * Only an account that is still awaiting review can be rejected: anything else
+ * (already approved, already rejected, deactivated) is refused with
+ * `already_decided`, and the write is a compare-and-set on `pending`. So this
+ * can never close the portal for an approved member or a working staff account
+ * — deactivation is the separate, reasoned action for that.
+ *
+ * `note` is optional and is shared with the member: it is stored as
+ * `account_review_notes` (shown on their onboarding page and carried by the
+ * `trg_notify_account_status` in-app notification, migration 048) and included
+ * in the email. The member can then update their registration and resubmit.
+ */
+export async function rejectMemberAccount(memberId: string, note?: string | null): Promise<ActionResult> {
+  if (!memberId || typeof memberId !== "string") return { ok: false, error: "bad_request" };
+  if (note != null && typeof note !== "string") return { ok: false, error: "bad_request" };
+  const trimmedNote = (note ?? "").trim();
+  if (trimmedNote.length > MAX_NOTE) {
+    return { ok: false, error: "note_too_long", message: `Keep the note under ${MAX_NOTE} characters.` };
+  }
+
+  const caller = await requireCaller();
+  if (!caller.ok) return caller;
+  if (!isAdminRole(caller.role)) return { ok: false, error: "forbidden" };
+
+  const admin = createSupabaseAdminClient();
+  const { data: target } = await admin
+    .from("profiles")
+    .select("account_status,portal_role,email,first_name")
+    .eq("id", memberId)
+    .maybeSingle();
+  if (!target) return { ok: false, error: "not_found" };
+  // A plain admin may not change the account status of a staff account.
+  if (isAdminRole(target.portal_role as string | null) && !isSuperadminRole(caller.role)) {
+    return { ok: false, error: "staff_account_protected", message: STAFF_ACCOUNT_PROTECTED };
+  }
+  if (target.account_status !== "pending") {
+    return { ok: false, error: "already_decided", message: ALREADY_DECIDED };
+  }
+
+  const { data: changed, error } = await admin
+    .from("profiles")
+    .update({
+      account_status: "rejected",
+      account_reviewed_at: new Date().toISOString(),
+      account_review_notes: trimmedNote || null,
+    })
+    .eq("id", memberId)
+    .eq("account_status", "pending")
+    .select("id");
+  if (error) return { ok: false, error: error.message };
+  if (!changed || changed.length === 0) {
+    return { ok: false, error: "already_decided", message: ALREADY_DECIDED };
+  }
+
+  // Email the member what to fix (best-effort; no-op without RESEND_API_KEY).
+  let emailed = false;
+  const to = (target.email as string | null) || null;
+  if (to) {
+    const origin = (process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000").replace(/\/$/, "");
+    emailed = await sendEmail({
+      to,
+      subject: "Your ABCAC account needs changes",
+      html: `<p>Hi ${escapeHtml((target.first_name as string | null) || "there")},</p>
+<p>Your registration needs updates before approval.${trimmedNote ? ` Note: ${escapeHtml(trimmedNote)}` : ""} Please sign in to update and resubmit.</p>
+<p>You can view the details in your <a href="${escapeHtml(origin)}/account">ABCAC Member Portal</a>.</p>
+<p>— Arizona Board for Certification of Addiction Counselors</p>`,
+    });
+  }
+
+  await audit(admin, caller.userId, "account_rejected", memberId, {
     member_id: memberId,
-    previous_status: previous,
+    previous_status: "pending",
+    note: trimmedNote || null,
+    emailed,
   });
 
-  revalidatePath(LIST_PAGE);
-  revalidatePath(MEMBER_PAGE(memberId));
+  revalidateAccount(memberId);
   return { ok: true };
 }
 

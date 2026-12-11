@@ -1,3 +1,4 @@
+import { requireStaff } from "@/lib/auth/current-user";
 import Link from "next/link";
 import { RequestReviewActions } from "@/components/admin/request-review-actions";
 import { RecordOfflinePayment } from "@/components/admin/record-offline-payment";
@@ -60,6 +61,7 @@ function Card({ title, children }: { title: string; children: React.ReactNode })
 }
 
 export default async function AdminRequests() {
+  await requireStaff();
   const sb = createSupabaseServerClient();
   const [nc, ver, rec] = await Promise.all([
     loadQueue(sb, "name_change_requests"),

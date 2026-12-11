@@ -1,3 +1,4 @@
+import { requireStaff } from "@/lib/auth/current-user";
 import Link from "next/link";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
@@ -76,6 +77,7 @@ function pageHref(page: number, action: string) {
 }
 
 export default async function AdminAuditPage({ searchParams }: { searchParams?: { page?: string; action?: string } }) {
+  await requireStaff();
   const sb = createSupabaseServerClient();
   const page = Math.max(1, Math.floor(Number(searchParams?.page)) || 1);
   // Letters, digits, _ and - only: the term is used in an ilike pattern.

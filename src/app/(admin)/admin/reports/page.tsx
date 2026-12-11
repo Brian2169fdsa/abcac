@@ -1,3 +1,4 @@
+import { requireStaff } from "@/lib/auth/current-user";
 import { ReportsDashboard } from "@/components/admin/reports-dashboard";
 import { adminReportsDashboardEnabled } from "@/lib/feature-flags";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
@@ -46,6 +47,7 @@ async function loadReportsData(): Promise<ReportsData> {
 }
 
 export default async function AdminReportsPage() {
+  await requireStaff();
   const data = adminReportsDashboardEnabled ? await loadReportsData() : null;
 
   return (

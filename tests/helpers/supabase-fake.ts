@@ -88,6 +88,8 @@ export function makeClient(
     builder.in = vi.fn(addFilter);
     builder.is = vi.fn(addFilter);
     builder.ilike = vi.fn(addFilter);
+    // .or("a.ilike.%x%,b.ilike.%x%") — recorded as a filter on the pseudo-column "or".
+    builder.or = vi.fn((expr: string) => addFilter("or", expr));
     builder.maybeSingle = vi.fn(() => Promise.resolve(resolve()));
     builder.single = vi.fn(() => Promise.resolve(resolve()));
     builder.order = vi.fn(() => builder);

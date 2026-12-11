@@ -1,4 +1,6 @@
+import { requireStaff } from "@/lib/auth/current-user";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { contactHandledFormAction } from "./actions";
 
 export const dynamic = "force-dynamic";
 
@@ -6,11 +8,14 @@ const LIST_LIMIT = 200;
 const BOARD_PREFIX = "BOARD MEMBER APPLICATION";
 
 interface ContactMessageRow {
+  id: string;
   name: string | null;
   email: string | null;
   phone: string | null;
   message: string | null;
   created_at: string | null;
+  // Added by migration 061; absent on a database that has not applied it.
+  handled_at?: string | null;
 }
 
 function fmt(d: string | null) {
@@ -25,29 +30,56 @@ function fmt(d: string | null) {
     : "—";
 }
 
-export default async function AdminInbox() {
+export default async function AdminInbox({ searchParams }: { searchParams?: { error?: string } }) {
+  await requireStaff();
   const sb = createSupabaseServerClient();
-  const { data, error } = await sb
+  // select("*"): handled_at / handled_by arrive with migration 061, and naming
+  // them would fail the query on a database without the columns. Open messages
+  // first (handled_at IS NULL), newest first within each group; if ordering by
+  // handled_at fails because the column is not there yet, fall back to newest
+  // first.
+  let { data, error } = await sb
     .from("contact_messages")
-    .select("name,email,phone,message,created_at")
+    .select("*")
+    .order("handled_at", { ascending: false, nullsFirst: true })
     .order("created_at", { ascending: false })
     .limit(LIST_LIMIT);
+  if (error) {
+    ({ data, error } = await sb
+      .from("contact_messages")
+      .select("*")
+      .order("created_at", { ascending: false })
+      .limit(LIST_LIMIT));
+  }
 
-  const rows = (data as ContactMessageRow[]) ?? [];
+  const actionError = typeof searchParams?.error === "string" ? searchParams.error.slice(0, 400) : "";
+  const all = (data as ContactMessageRow[]) ?? [];
+  // Stable: keeps the query's order inside the open and handled groups.
+  const rows = [...all.filter((m) => !m.handled_at), ...all.filter((m) => !!m.handled_at)];
+  const openCount = all.filter((m) => !m.handled_at).length;
 
   return (
     <>
       <h1 className="text-2xl font-bold">Inbox</h1>
       <p className="mb-6 text-muted">
         Submissions from the public contact form and board member applications. Every submission is recorded here even
-        if the email notification fails.
+        if the email notification fails. Open messages are listed first; mark a message handled once it has been
+        dealt with.
       </p>
+
+      {actionError && (
+        <p role="alert" className="mb-4 rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700">{actionError}</p>
+      )}
 
       {error && (
         <p className="mb-4 rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700">Could not load the inbox: {error.message}</p>
       )}
       {rows.length >= LIST_LIMIT && (
-        <p className="mb-4 text-sm text-muted">Showing the {LIST_LIMIT} most recent submissions.</p>
+        <p className="mb-4 text-sm text-muted">Showing {LIST_LIMIT} submissions (open first, then the most recently handled).</p>
+      )}
+
+      {rows.length > 0 && (
+        <p className="mb-4 text-sm font-semibold text-ink">{openCount} open · {rows.length - openCount} handled</p>
       )}
 
       {rows.length === 0 ? (
@@ -56,10 +88,11 @@ export default async function AdminInbox() {
         </div>
       ) : (
         <ul className="flex flex-col gap-4">
-          {rows.map((m, i) => {
+          {rows.map((m) => {
             const isBoard = (m.message ?? "").startsWith(BOARD_PREFIX);
+            const handled = !!m.handled_at;
             return (
-              <li key={i} className="rounded-xl border border-line bg-surface p-5">
+              <li key={m.id} className={`rounded-xl border border-line bg-surface p-5${handled ? " opacity-70" : ""}`}>
                 <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-semibold text-brand">{m.name || "—"}</span>
@@ -72,6 +105,11 @@ export default async function AdminInbox() {
                     >
                       {isBoard ? "Board Application" : "Contact"}
                     </span>
+                    {handled && (
+                      <span className="rounded-full border border-line px-2 py-0.5 text-[11px] font-semibold leading-none text-muted">
+                        Handled {fmt(m.handled_at ?? null)}
+                      </span>
+                    )}
                   </div>
                   <span className="text-xs text-muted">{fmt(m.created_at)}</span>
                 </div>
@@ -88,6 +126,21 @@ export default async function AdminInbox() {
                 </div>
 
                 <p className="whitespace-pre-wrap text-sm text-ink">{m.message || "—"}</p>
+
+                <form action={contactHandledFormAction} className="mt-4">
+                  <input type="hidden" name="id" value={m.id} />
+                  <input type="hidden" name="handled" value={handled ? "0" : "1"} />
+                  <button
+                    type="submit"
+                    className={
+                      handled
+                        ? "rounded-full border border-line px-4 py-1.5 text-xs font-semibold text-ink hover:border-brand hover:text-brand"
+                        : "rounded-full bg-brand px-4 py-1.5 text-xs font-semibold text-white hover:bg-brand-600"
+                    }
+                  >
+                    {handled ? "Reopen" : "Mark handled"}
+                  </button>
+                </form>
               </li>
             );
           })}

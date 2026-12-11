@@ -1,8 +1,10 @@
+import { requireStaff } from "@/lib/auth/current-user";
 import { AdminSearch } from "@/components/admin/admin-search";
 
 export const dynamic = "force-dynamic";
 
-export default function AdminSearchPage() {
+export default async function AdminSearchPage() {
+  await requireStaff();
   return (
     <>
       <h1 className="text-2xl font-bold">Member Search</h1>

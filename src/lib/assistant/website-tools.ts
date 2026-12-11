@@ -26,7 +26,7 @@ const PUBLIC_PAGES: Array<{ path: string; title: string; about: string }> = [
   { path: "/remote-or-inperson", title: "Remote or In-Person Exam", about: "Comparing remote-proctored vs. in-person exam delivery." },
   { path: "/ic-rc", title: "About IC&RC", about: "ABCAC's relationship with IC&RC." },
   { path: "/reciprocity", title: "Reciprocity", about: "Transferring a credential into or out of Arizona." },
-  { path: "/store", title: "Store", about: "All certification, exam, and CEU payments." },
+  { path: "/store", title: "Fees", about: "Fee list for certification, exam, and CEU items. Payment happens in the Member Portal, not on this page." },
   { path: "/faq", title: "FAQ", about: "Answers to common certification questions." },
   { path: "/contact", title: "Contact", about: "Reach the ABCAC office (phone/email)." },
   { path: "/verify", title: "Verify a Credential", about: "Public credential verification request." },
@@ -95,7 +95,7 @@ export function getWebsiteExecutors(): Record<string, ToolExecutor> {
         (p) => !category || p.category.toLowerCase().includes(category),
       );
       if (products.length === 0) {
-        return "No matching catalog items. Suggest the visitor browse the Store (/store) or contact the office.";
+        return "No matching catalog items. Suggest the visitor browse the Fees page (/store) or contact the office.";
       }
       return products.map(describeProduct).join("\n");
     },
@@ -109,7 +109,7 @@ export function getWebsiteExecutors(): Record<string, ToolExecutor> {
         return tokens.every((t) => hay.includes(t));
       });
       if (matches.length === 0) {
-        return `No catalog item matched "${q}". Do not guess a fee — point the visitor to the Store (/store) or Contact page (/contact).`;
+        return `No catalog item matched "${q}". Do not guess a fee — point the visitor to the Fees page (/store) or Contact page (/contact).`;
       }
       return matches.map(describeProduct).join("\n");
     },

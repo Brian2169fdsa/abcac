@@ -1,3 +1,4 @@
+import { requireStaff } from "@/lib/auth/current-user";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
@@ -17,6 +18,7 @@ function display(value: unknown) {
 }
 
 export default async function AdminPaymentDetailPage({ params }: { params: { id: string } }) {
+  await requireStaff();
   const supabase = createSupabaseServerClient();
   const { data: payment } = await supabase.from("payments").select("*").eq("id", params.id).maybeSingle();
   if (!payment) notFound();

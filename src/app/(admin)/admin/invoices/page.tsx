@@ -1,3 +1,4 @@
+import { requireStaff } from "@/lib/auth/current-user";
 import { CreateInvoiceForm } from "@/components/admin/create-invoice-form";
 import { RecordOfflinePayment } from "@/components/admin/record-offline-payment";
 import { ReceiptDownload } from "@/components/receipt-download";
@@ -39,6 +40,7 @@ async function loadData() {
 }
 
 export default async function AdminInvoices() {
+  await requireStaff();
   const { invoices, byId, members } = await loadData();
 
   return (

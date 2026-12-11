@@ -1,4 +1,4 @@
-import { optionalUserId } from "@/lib/auth/current-user";
+import { requireStaff } from "@/lib/auth/current-user";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
@@ -37,7 +37,7 @@ import { isOfflinePayment } from "@/lib/offline-payments";
 import { MemberInvoiceManage } from "@/components/admin/member-invoice-manage";
 import { MemberSupervisionManage } from "@/components/admin/member-supervision-manage";
 import { MemberAuthorizationManage } from "@/components/admin/member-authorization-manage";
-import { isSuperadminRole, type PortalRole } from "@/lib/auth/roles";
+import { type PortalRole } from "@/lib/auth/roles";
 import { directoryListingLabel } from "@/lib/directory";
 import { buildActivityFeed } from "@/lib/activity";
 import { ActivityTimeline } from "@/components/activity-timeline";
@@ -109,6 +109,7 @@ function StatusBadge({ status }: { status: string | null | undefined }) {
 }
 
 export default async function MemberDetailPage({ params }: { params: { id: string } }) {
+  const viewer = await requireStaff();
   const sb = createSupabaseServerClient();
   const memberId = params.id;
 
@@ -120,11 +121,7 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
   // Determine the signed-in admin's own role to gate role management. Only the
   // superadmin "god account" may change portal roles; the server action
   // re-checks this regardless, so this boolean is purely a UI gate.
-  const viewerId = optionalUserId();
-  const viewerProfile = viewerId
-    ? await safeOne<any>(sb.from("profiles").select("portal_role").eq("id", viewerId).maybeSingle())
-    : null;
-  const canManageRoles = isSuperadminRole(viewerProfile?.portal_role);
+  const canManageRoles = viewer.isSuperadmin;
   const memberRole: PortalRole =
     profile.portal_role === "admin" || profile.portal_role === "superadmin"
       ? profile.portal_role
@@ -331,7 +328,7 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
             )}
             <div>
               <div className="mb-1 text-right text-xs font-semibold uppercase tracking-wide text-muted">Status / role</div>
-              <MemberManage id={memberId} accountStatus={profile.account_status} role={profile.portal_role} />
+              <MemberManage id={memberId} accountStatus={profile.account_status} role={profile.portal_role} canManageRoles={canManageRoles} />
             </div>
           </div>
         </div>

@@ -11,17 +11,24 @@ const revalidatePath = vi.fn();
 const updateUserById = vi.fn();
 const inviteUserByEmail = vi.fn();
 const sendApprovalCredentialsEmail = vi.fn();
+const sendEmail = vi.fn();
 
 vi.mock("@/lib/supabase/server", () => ({
   createSupabaseServerClient: () => serverRef.current!.client,
   createSupabaseAdminClient: () => adminRef.current!.client,
 }));
 vi.mock("next/cache", () => ({ revalidatePath: (p: string) => revalidatePath(p) }));
+vi.mock("@/lib/email", () => ({ sendEmail: (opts: unknown) => sendEmail(opts) }));
 vi.mock("@/app/(admin)/admin/approvals/approve-account", () => ({
   sendApprovalCredentialsEmail: (id: string) => sendApprovalCredentialsEmail(id),
 }));
 
-import { approveMemberAccount, deactivateMemberAccount, inviteMember } from "@/app/(admin)/admin/members/actions";
+import {
+  approveMemberAccount,
+  deactivateMemberAccount,
+  inviteMember,
+  rejectMemberAccount,
+} from "@/app/(admin)/admin/members/actions";
 import { changeMemberRole } from "@/app/(admin)/admin/members/[id]/cockpit-actions";
 
 function setup(opts: {
@@ -37,7 +44,13 @@ function setup(opts: {
   adminRef.current = makeClient(
     opts.user,
     opts.adminResult ??
-      ((table, op) => (table === "profiles" && op === "select" ? { data: opts.target ?? null } : { data: null })),
+      ((table, op) =>
+        table === "profiles" && op === "select"
+          ? { data: opts.target ?? null }
+          : // The status writes are compare-and-set and read back the changed row.
+            table === "profiles" && op === "update"
+            ? { data: [{ id: "m1" }] }
+            : { data: null }),
   );
   (adminRef.current.client.auth as unknown as Record<string, unknown>).admin = { updateUserById, inviteUserByEmail };
 }
@@ -50,10 +63,13 @@ beforeEach(() => {
   updateUserById.mockReset().mockResolvedValue({ data: {}, error: null });
   inviteUserByEmail.mockReset().mockResolvedValue({ data: { user: { id: "new-user" } }, error: null });
   sendApprovalCredentialsEmail.mockReset().mockResolvedValue({ ok: true });
+  sendEmail.mockReset().mockResolvedValue(true);
 });
 
 describe.each([
   ["approveMemberAccount", () => approveMemberAccount("m1")],
+  ["approveMemberAccount (approvals queue)", () => approveMemberAccount("m1", { expectStatus: "pending" })],
+  ["rejectMemberAccount", () => rejectMemberAccount("m1", "upload your certificate")],
   ["deactivateMemberAccount", () => deactivateMemberAccount("m1", "duplicate account")],
   ["inviteMember", () => inviteMember({ email: "new@example.com", firstName: "New", lastName: "Member" })],
 ])("%s — access control", (_name, call) => {
@@ -69,6 +85,8 @@ describe.each([
     expect(adminRef.current!.calls).toHaveLength(0);
     expect(updateUserById).not.toHaveBeenCalled();
     expect(inviteUserByEmail).not.toHaveBeenCalled();
+    expect(sendApprovalCredentialsEmail).not.toHaveBeenCalled();
+    expect(sendEmail).not.toHaveBeenCalled();
     expect(revalidatePath).not.toHaveBeenCalled();
   });
 });
@@ -93,13 +111,18 @@ describe("approveMemberAccount", () => {
     expect(upd.payload).toMatchObject({ account_status: "approved", account_review_notes: null });
     expect((upd.payload as any).account_reviewed_at).toEqual(expect.any(String));
     expect(upd.payload).not.toHaveProperty("portal_role");
-    expect(upd.filters).toEqual([{ col: "id", val: "m1" }]);
+    // Compare-and-set on the status that was read.
+    expect(upd.filters).toEqual([{ col: "id", val: "m1" }, { col: "account_status", val: "pending" }]);
 
     const certs = adminRef.current!.callsFor("certifications", "update")[0];
     expect(certs.payload).toEqual({ status: "active" });
     expect(certs.filters).toEqual([{ col: "member_id", val: "m1" }, { col: "status", val: "pending" }]);
 
+    // Exactly ONE "you're approved" email: the credentials email. The old
+    // browser flow also sent an admin-notify email for the same event.
+    expect(sendApprovalCredentialsEmail).toHaveBeenCalledTimes(1);
     expect(sendApprovalCredentialsEmail).toHaveBeenCalledWith("m1");
+    expect(sendEmail).not.toHaveBeenCalled();
     expect(updateUserById).not.toHaveBeenCalled();
     expect(audits()).toEqual([
       expect.objectContaining({
@@ -107,11 +130,97 @@ describe("approveMemberAccount", () => {
         action: "account_approved",
         target_table: "profiles",
         target_id: "m1",
-        details: { member_id: "m1", previous_status: "pending" },
+        details: { member_id: "m1", previous_status: "pending", certifications_activated: 0, approval_email: "ok" },
       }),
     ]);
-    expect(revalidatePath).toHaveBeenCalledWith("/admin/members");
-    expect(revalidatePath).toHaveBeenCalledWith("/admin/members/m1");
+    for (const path of ["/admin/members", "/admin/members/m1", "/admin/approvals", "/account", "/account/onboarding"]) {
+      expect(revalidatePath).toHaveBeenCalledWith(path);
+    }
+  });
+
+  it("approvals queue: refuses an account that is no longer pending (already_decided) and writes nothing", async () => {
+    for (const status of ["rejected", "approved", "deactivated"]) {
+      setup({ user: { id: "a1" }, callerRole: "admin", target: { account_status: status } });
+      const res = await approveMemberAccount("m1", { expectStatus: "pending" });
+      expect(res).toMatchObject({ ok: false, error: "already_decided", message: expect.any(String) });
+      expect(profileUpdates()).toHaveLength(0);
+      expect(adminRef.current!.callsFor("certifications")).toHaveLength(0);
+      expect(audits()).toHaveLength(0);
+    }
+    expect(updateUserById).not.toHaveBeenCalled();
+    expect(sendApprovalCredentialsEmail).not.toHaveBeenCalled();
+  });
+
+  it("refuses when a colleague decided between the read and the write (no email, no cert change, no audit)", async () => {
+    setup({
+      user: { id: "a1" },
+      callerRole: "admin",
+      adminResult: (table, op) =>
+        table === "profiles" && op === "select"
+          ? { data: { account_status: "pending" } }
+          : table === "profiles" && op === "update"
+            ? { data: [] } // the compare-and-set matched no row
+            : { data: null },
+    });
+    expect(await approveMemberAccount("m1", { expectStatus: "pending" })).toMatchObject({
+      ok: false,
+      error: "already_decided",
+    });
+    expect(adminRef.current!.callsFor("certifications")).toHaveLength(0);
+    expect(sendApprovalCredentialsEmail).not.toHaveBeenCalled();
+    expect(audits()).toHaveLength(0);
+  });
+
+  it("rejects an unknown expectStatus", async () => {
+    setup({ user: { id: "a1" }, callerRole: "admin", target: { account_status: "pending" } });
+    // @ts-expect-error only "pending" is accepted
+    expect(await approveMemberAccount("m1", { expectStatus: "approved" })).toEqual({ ok: false, error: "bad_request" });
+    expect(adminRef.current!.calls).toHaveLength(0);
+  });
+
+  it("approves but warns staff, and audits the failure, when the certifications cannot be activated", async () => {
+    setup({
+      user: { id: "a1" },
+      callerRole: "admin",
+      adminResult: (table, op) =>
+        table === "profiles" && op === "select"
+          ? { data: { account_status: "pending" } }
+          : table === "profiles" && op === "update"
+            ? { data: [{ id: "m1" }] }
+            : table === "certifications"
+              ? { error: { message: "certs down" } }
+              : { data: null },
+    });
+    const res = await approveMemberAccount("m1", { expectStatus: "pending" });
+    expect(res).toMatchObject({ ok: true, message: expect.stringContaining("certs down") });
+    expect(audits()[0]).toMatchObject({
+      action: "account_approved",
+      details: { certification_error: "certs down", approval_email: "ok" },
+    });
+    expect(audits()[0].details).not.toHaveProperty("certifications_activated");
+  });
+
+  it("audits how many certifications were activated and a credentials email that was not sent", async () => {
+    setup({
+      user: { id: "a1" },
+      callerRole: "admin",
+      adminResult: (table, op) =>
+        table === "profiles" && op === "select"
+          ? { data: { account_status: "pending" } }
+          : table === "profiles" && op === "update"
+            ? { data: [{ id: "m1" }] }
+            : table === "certifications"
+              ? { data: [{ id: "c1" }, { id: "c2" }] }
+              : { data: null },
+    });
+    sendApprovalCredentialsEmail.mockResolvedValue({ ok: false, error: "no_email" });
+    expect(await approveMemberAccount("m1")).toEqual({ ok: true });
+    expect(audits()[0].details).toEqual({
+      member_id: "m1",
+      previous_status: "pending",
+      certifications_activated: 2,
+      approval_email: "no_email",
+    });
   });
 
   it("is a no-op for an already-approved account (no write, no email, no audit)", async () => {
@@ -160,7 +269,135 @@ describe("approveMemberAccount", () => {
     setup({ user: { id: "a1" }, callerRole: "admin", target: { account_status: "rejected" } });
     sendApprovalCredentialsEmail.mockRejectedValue(new Error("resend down"));
     expect(await approveMemberAccount("m1")).toEqual({ ok: true });
-    expect(audits()[0]).toMatchObject({ action: "account_approved", details: { previous_status: "rejected" } });
+    expect(audits()[0]).toMatchObject({
+      action: "account_approved",
+      details: { previous_status: "rejected", approval_email: "failed" },
+    });
+  });
+});
+
+describe("rejectMemberAccount", () => {
+  const pendingMember = { account_status: "pending", email: "pat@example.com", first_name: "Pat" };
+
+  it("rejects a missing member id, a non-string note and an over-long note before touching anything", async () => {
+    setup({ user: { id: "a1" }, callerRole: "admin", target: pendingMember });
+    expect(await rejectMemberAccount("", "x")).toEqual({ ok: false, error: "bad_request" });
+    // @ts-expect-error deliberately not a string
+    expect(await rejectMemberAccount("m1", { $ne: "" })).toEqual({ ok: false, error: "bad_request" });
+    expect(await rejectMemberAccount("m1", "x".repeat(2001))).toMatchObject({ ok: false, error: "note_too_long" });
+    expect(serverRef.current!.calls).toHaveLength(0);
+    expect(adminRef.current!.calls).toHaveLength(0);
+  });
+
+  it("returns not_found for an unknown member", async () => {
+    setup({ user: { id: "a1" }, callerRole: "admin", target: null });
+    expect(await rejectMemberAccount("m1", "x")).toEqual({ ok: false, error: "not_found" });
+    expect(profileUpdates()).toHaveLength(0);
+  });
+
+  it("admin: rejects a pending account with the note, emails the member once, audits, revalidates", async () => {
+    setup({ user: { id: "a1" }, callerRole: "admin", target: pendingMember });
+    expect(await rejectMemberAccount("m1", "  Upload your <CAC> certificate  ")).toEqual({ ok: true });
+
+    const upd = profileUpdates()[0];
+    expect(upd.payload).toMatchObject({
+      account_status: "rejected",
+      account_review_notes: "Upload your <CAC> certificate",
+    });
+    expect((upd.payload as any).account_reviewed_at).toEqual(expect.any(String));
+    expect(upd.payload).not.toHaveProperty("portal_role");
+    expect(upd.filters).toEqual([{ col: "id", val: "m1" }, { col: "account_status", val: "pending" }]);
+    // A rejection never touches credentials or the sign-in ban.
+    expect(adminRef.current!.callsFor("certifications")).toHaveLength(0);
+    expect(updateUserById).not.toHaveBeenCalled();
+
+    expect(sendEmail).toHaveBeenCalledTimes(1);
+    const mail = sendEmail.mock.calls[0][0] as { to: string; subject: string; html: string };
+    expect(mail.to).toBe("pat@example.com");
+    expect(mail.subject).toBe("Your ABCAC account needs changes");
+    expect(mail.html).toContain("Hi Pat,");
+    expect(mail.html).toContain("Note: Upload your &lt;CAC&gt; certificate");
+    expect(mail.html).not.toContain("<CAC>");
+    expect(sendApprovalCredentialsEmail).not.toHaveBeenCalled();
+
+    expect(audits()).toEqual([
+      expect.objectContaining({
+        admin_id: "a1",
+        action: "account_rejected",
+        target_table: "profiles",
+        target_id: "m1",
+        details: {
+          member_id: "m1",
+          previous_status: "pending",
+          note: "Upload your <CAC> certificate",
+          emailed: true,
+        },
+      }),
+    ]);
+    for (const path of ["/admin/members", "/admin/members/m1", "/admin/approvals", "/account", "/account/onboarding"]) {
+      expect(revalidatePath).toHaveBeenCalledWith(path);
+    }
+  });
+
+  it("stores no note when staff leave it blank, and records an email that was not sent", async () => {
+    setup({ user: { id: "a1" }, callerRole: "superadmin", target: pendingMember });
+    sendEmail.mockResolvedValue(false); // e.g. RESEND_API_KEY not configured
+    expect(await rejectMemberAccount("m1", "   ")).toEqual({ ok: true });
+    expect(profileUpdates()[0].payload).toMatchObject({ account_status: "rejected", account_review_notes: null });
+    expect((sendEmail.mock.calls[0][0] as { html: string }).html).not.toContain("Note:");
+    expect(audits()[0].details).toMatchObject({ note: null, emailed: false });
+  });
+
+  it("does not try to email a member with no address on file", async () => {
+    setup({ user: { id: "a1" }, callerRole: "admin", target: { account_status: "pending", email: null, first_name: null } });
+    expect(await rejectMemberAccount("m1")).toEqual({ ok: true });
+    expect(sendEmail).not.toHaveBeenCalled();
+    expect(audits()[0].details).toMatchObject({ emailed: false });
+  });
+
+  it.each(["approved", "rejected", "deactivated"])(
+    "refuses an account that is already %s (already_decided): no write, no email, no audit",
+    async (status) => {
+      setup({ user: { id: "a1" }, callerRole: "admin", target: { ...pendingMember, account_status: status } });
+      const res = await rejectMemberAccount("m1", "x");
+      expect(res).toMatchObject({ ok: false, error: "already_decided", message: expect.any(String) });
+      expect(profileUpdates()).toHaveLength(0);
+      expect(sendEmail).not.toHaveBeenCalled();
+      expect(audits()).toHaveLength(0);
+      expect(revalidatePath).not.toHaveBeenCalled();
+    },
+  );
+
+  it("refuses when a colleague decided between the read and the write", async () => {
+    setup({
+      user: { id: "a1" },
+      callerRole: "admin",
+      adminResult: (table, op) =>
+        table === "profiles" && op === "select"
+          ? { data: pendingMember }
+          : table === "profiles" && op === "update"
+            ? { data: [] }
+            : { data: null },
+    });
+    expect(await rejectMemberAccount("m1", "x")).toMatchObject({ ok: false, error: "already_decided" });
+    expect(sendEmail).not.toHaveBeenCalled();
+    expect(audits()).toHaveLength(0);
+  });
+
+  it("surfaces a failed write and does not email or audit", async () => {
+    setup({
+      user: { id: "a1" },
+      callerRole: "admin",
+      adminResult: (table, op) =>
+        table === "profiles" && op === "select"
+          ? { data: pendingMember }
+          : table === "profiles" && op === "update"
+            ? { error: { message: "db down" } }
+            : { data: null },
+    });
+    expect(await rejectMemberAccount("m1", "x")).toEqual({ ok: false, error: "db down" });
+    expect(sendEmail).not.toHaveBeenCalled();
+    expect(audits()).toHaveLength(0);
   });
 });
 

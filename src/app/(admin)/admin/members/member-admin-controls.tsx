@@ -17,6 +17,7 @@ const ERRORS: Record<string, string> = {
   unauthorized: "Your session has expired. Sign in again.",
   forbidden: "You do not have permission to do that.",
   not_found: "That member no longer exists.",
+  already_decided: "This account was already updated by someone else. The list has been refreshed.",
   cannot_change_self: "You cannot change your own role.",
   cannot_deactivate_self: "You cannot deactivate your own account.",
   revoke_staff_role_first: "This account has a staff role. A superadmin must change the role to Member first.",

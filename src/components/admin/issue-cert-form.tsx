@@ -4,6 +4,8 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
+import { issueCertification } from "@/app/(admin)/admin/members/[id]/cert-actions";
+import { searchMembers } from "@/app/(admin)/admin/members/member-search-actions";
 
 const field =
   "h-11 w-full rounded-lg border border-line bg-bg px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";
@@ -12,6 +14,12 @@ const CREDENTIALS = ["CAC", "CADAC", "AADC", "CCS", "CCJP", "CPRS", "CPS", "PRA"
 
 const MAX_BYTES = 10 * 1024 * 1024;
 const ALLOWED_EXT = ["pdf", "jpg", "jpeg", "png"];
+
+const ERRORS: Record<string, string> = {
+  unauthorized: "Your session has expired. Sign in again.",
+  forbidden: "You do not have permission to issue certifications.",
+  bad_request: "Check the form and try again.",
+};
 
 /** An approved initial/renewal application with no certificate issued for it yet. */
 export interface PendingIssuance {
@@ -32,13 +40,23 @@ function addMonthsISO(dateISO: string, months: number): string {
   return d.toISOString().slice(0, 10);
 }
 
+/**
+ * Issue a certification through the issueCertification server action
+ * (staff-gated, validated and audited there).
+ *
+ * On a member page pass `defaultMemberId` (+ that member in `members` for the
+ * label): the member is fixed. Without it the form shows a search-by-name/email
+ * lookup (searchMembers) instead of loading every profile into a dropdown.
+ */
 export function IssueCertForm({
-  members,
+  members = [],
   defaultMemberId,
   pendingApplications = [],
   scheduleMonths = {},
 }: {
-  members: { id: string; label: string }[];
+  /** Labels for known members; only needed with `defaultMemberId`. */
+  members?: { id: string; label: string }[];
+  /** The member page's member: fixes the recipient and hides the lookup. */
   defaultMemberId?: string;
   /** Approved applications for this member still awaiting a certificate. */
   pendingApplications?: PendingIssuance[];
@@ -53,6 +71,43 @@ export function IssueCertForm({
   const [credential, setCredential] = useState("");
   const [issuedDate, setIssuedDate] = useState("");
   const [expirationDate, setExpirationDate] = useState("");
+
+  // Member lookup (only when no member comes from the page).
+  const fixedMember = defaultMemberId
+    ? members.find((m) => m.id === defaultMemberId) ?? { id: defaultMemberId, label: "This member" }
+    : null;
+  const [query, setQuery] = useState("");
+  const [results, setResults] = useState<{ id: string; label: string }[]>([]);
+  const [selectedMemberId, setSelectedMemberId] = useState("");
+  const [searching, setSearching] = useState(false);
+  const [searchNote, setSearchNote] = useState<string | null>(null);
+
+  async function runSearch() {
+    setSearchNote(null);
+    setSearching(true);
+    try {
+      const res = await searchMembers(query);
+      if (!res.ok) {
+        setResults([]);
+        setSelectedMemberId("");
+        setSearchNote(res.message ?? ERRORS[res.error] ?? "Search failed: " + res.error);
+        return;
+      }
+      setResults(res.members);
+      setSelectedMemberId(res.members.length === 1 ? res.members[0].id : "");
+      setSearchNote(
+        res.members.length === 0
+          ? "No members match that search."
+          : res.members.length >= 20
+            ? "Showing the first 20 matches. Add more of the name or email to narrow it."
+            : null,
+      );
+    } catch {
+      setSearchNote("Search failed. Check your connection and try again.");
+    } finally {
+      setSearching(false);
+    }
+  }
 
   function quickIssue(app: PendingIssuance) {
     const issued = todayISO();
@@ -70,7 +125,7 @@ export function IssueCertForm({
     setIsError(false);
 
     const f = e.currentTarget;
-    const memberId = (f.elements.namedItem("member") as HTMLSelectElement).value;
+    const memberId = fixedMember ? fixedMember.id : selectedMemberId;
     const certNumber = (f.elements.namedItem("cert_number") as HTMLInputElement).value.trim();
     const icRcLevel = (f.elements.namedItem("ic_rc_level") as HTMLInputElement).value.trim();
     const file = (f.elements.namedItem("certificate_file") as HTMLInputElement).files?.[0];
@@ -98,12 +153,16 @@ export function IssueCertForm({
     try {
       const supabase = createSupabaseBrowserClient();
 
+      // The file itself still goes browser -> storage (server actions cap the
+      // request body at 1 MB; the bucket enforces size/type, migration 054). Only
+      // the resulting PATH is sent to the action, which checks it is under this
+      // member's certs/ folder before recording it.
       // Upload the physical certificate (optional) to the existing private
       // member-documents bucket under <member_id>/certs/... so the member-read
       // policy (keyed on the leading folder = their uid) can serve it back.
       let certificatePath: string | null = null;
       if (file) {
-        const safeName = file.name.replace(/[^\w.\-]+/g, "_");
+        const safeName = file.name.replace(/[^\w.\-]+/g, "_").slice(-150);
         certificatePath = `${memberId}/certs/${Date.now()}_${safeName}`;
         const { error: upErr } = await supabase.storage
           .from("member-documents")
@@ -115,47 +174,36 @@ export function IssueCertForm({
         }
       }
 
-      const { data: inserted, error } = await supabase
-        .from("certifications")
-        .insert({
-          member_id: memberId,
-          cert_type: credential,
-          cert_number: certNumber || null,
-          ic_rc_level: icRcLevel || null,
-          issued_date: issuedDate || null,
-          expiration_date: expirationDate || null,
-          certificate_url: certificatePath,
-          status: "active",
-          source_application_id: sourceApplicationId,
-        })
-        .select("id")
-        .single();
-
-      if (error) {
-        setMsg("Failed: " + error.message);
+      const res = await issueCertification(memberId, {
+        credential,
+        certNumber,
+        icRcLevel,
+        issuedDate,
+        expirationDate,
+        certificatePath,
+        sourceApplicationId,
+      });
+      if (!res.ok) {
+        setMsg(res.message ?? ERRORS[res.error] ?? "Failed: " + res.error);
         setIsError(true);
         return;
       }
-
-      try {
-        const { data: { user } } = await supabase.auth.getUser();
-        await supabase.from("admin_audit_log").insert({
-          admin_id: user?.id,
-          action: "certification_issued",
-          target_table: "certifications",
-          target_id: inserted?.id ?? null,
-          details: { member_id: memberId, cert_type: credential, source_application_id: sourceApplicationId },
-        });
-      } catch { /* best-effort */ }
 
       f.reset();
       setCredential("");
       setIssuedDate("");
       setExpirationDate("");
       setSourceApplicationId(null);
+      setQuery("");
+      setResults([]);
+      setSelectedMemberId("");
+      setSearchNote(null);
       setMsg(`${credential} certification issued successfully.`);
       setIsError(false);
       router.refresh();
+    } catch {
+      setMsg("The certification could not be issued. Check your connection and try again.");
+      setIsError(true);
     } finally {
       setBusy(false);
     }
@@ -184,15 +232,50 @@ export function IssueCertForm({
         </div>
       )}
 
-      <label className="block">
-        <span className="mb-1.5 block text-sm font-semibold">Member</span>
-        <select name="member" className={field} defaultValue={defaultMemberId ?? ""}>
-          <option value="" disabled>— Select member —</option>
-          {members.map((m) => (
-            <option key={m.id} value={m.id}>{m.label}</option>
-          ))}
-        </select>
-      </label>
+      {fixedMember ? (
+        <div>
+          <span className="mb-1.5 block text-sm font-semibold">Member</span>
+          <p className="rounded-lg border border-line bg-bg px-3 py-2.5 text-sm">{fixedMember.label}</p>
+        </div>
+      ) : (
+        <div className="space-y-2">
+          <label className="block">
+            <span className="mb-1.5 block text-sm font-semibold">Find member</span>
+            <span className="flex gap-2">
+              <input
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  // Enter searches; it must not submit the issue form.
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    if (!searching) void runSearch();
+                  }
+                }}
+                placeholder="Name or email"
+                maxLength={100}
+                className={field}
+              />
+              <Button type="button" variant="outline" onClick={runSearch} disabled={searching || query.trim().length < 2}>
+                {searching ? "Searching…" : "Search"}
+              </Button>
+            </span>
+          </label>
+          {results.length > 0 && (
+            <label className="block">
+              <span className="mb-1.5 block text-sm font-semibold">Member</span>
+              <select name="member" className={field} value={selectedMemberId} onChange={(e) => setSelectedMemberId(e.target.value)}>
+                <option value="" disabled>— Select member —</option>
+                {results.map((m) => (
+                  <option key={m.id} value={m.id}>{m.label}</option>
+                ))}
+              </select>
+            </label>
+          )}
+          {searchNote && <p className="text-xs text-muted">{searchNote}</p>}
+        </div>
+      )}
 
       <label className="block">
         <span className="mb-1.5 block text-sm font-semibold">Credential</span>
@@ -235,7 +318,7 @@ export function IssueCertForm({
       </label>
 
       {msg && (
-        <p className={`text-sm ${isError ? "text-destructive" : "text-muted"}`}>{msg}</p>
+        <p role={isError ? "alert" : "status"} className={`text-sm ${isError ? "text-red-600" : "text-muted"}`}>{msg}</p>
       )}
 
       <Button type="submit" disabled={busy}>Issue Certification</Button>

@@ -1,3 +1,4 @@
+import { requireStaff } from "@/lib/auth/current-user";
 import Link from "next/link";
 import { AccountApprovalActions } from "@/components/admin/account-approval-actions";
 import { describeLegacyRecord, matchLegacyRecords, type LegacyMemberRecord } from "@/lib/legacy-members";
@@ -7,6 +8,7 @@ export const dynamic = "force-dynamic";
 function fmt(d: string | null) { return d ? new Date(d).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" }) : "—"; }
 
 export default async function AdminApprovals() {
+  await requireStaff();
   const sb = createSupabaseServerClient();
   const { data, error } = await sb
     .from("profiles")

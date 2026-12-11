@@ -15,7 +15,7 @@ import { agentWorkspaceEnabled } from "@/lib/feature-flags";
  * the navigation (with per-queue count badges), the admin identity + the
  * member-view / site / sign-out links, and a mobile off-canvas toggle.
  */
-export function AdminSidebar({ name, counts, children }: { name: string; counts: AdminCounts; children: React.ReactNode }) {
+export function AdminSidebar({ name, roleLabel = "Admin", counts, children }: { name: string; roleLabel?: string; counts: AdminCounts; children: React.ReactNode }) {
   const [open, setOpen] = useState(false);
 
   return (
@@ -62,7 +62,7 @@ export function AdminSidebar({ name, counts, children }: { name: string; counts:
 
         <div className="border-t border-line px-5 py-4">
           <div className="truncate text-sm font-medium text-ink">{name}</div>
-          <div className="text-[11px] uppercase tracking-wider text-muted">Admin</div>
+          <div className="text-[11px] uppercase tracking-wider text-muted">{roleLabel}</div>
           <div className="mt-2 flex flex-col gap-1">
             <Link href="/account" className="text-sm font-semibold text-ink/80 hover:text-brand" onClick={() => setOpen(false)}>
               ⇄ Switch to Member View

@@ -1,3 +1,4 @@
+import { requireStaff } from "@/lib/auth/current-user";
 import { AnnouncementForm } from "@/components/admin/announcement-form";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
@@ -11,6 +12,7 @@ function fmt(d: string | null) {
 }
 
 export default async function AdminAnnouncementsPage() {
+  await requireStaff();
   // Past broadcasts, read from the audit entry the send route writes, so staff
   // can see what already went out (and to how many) before sending another.
   const sb = createSupabaseServerClient();
@@ -27,7 +29,7 @@ export default async function AdminAnnouncementsPage() {
     <>
       <h1 className="text-2xl font-bold">Send Announcement</h1>
       <p className="mb-6 text-muted">
-        Broadcast a message to every member who opted in to the chosen channel. Each recipient gets the
+        Broadcast a message to every member with an approved account who opted in to the chosen channel. Each recipient gets the
         announcement in their portal Messages inbox, and an email if email delivery is configured. This
         honors the <strong>ABCAC announcements</strong> and <strong>IC&amp;RC updates</strong> preferences
         members set in their account settings.
@@ -59,7 +61,7 @@ export default async function AdminAnnouncementsPage() {
                   <td className="px-5 py-3 font-semibold">{String(d.subject ?? "—")}</td>
                   <td className="px-5 py-3 text-muted">{String(d.label ?? d.audience ?? "—")}</td>
                   <td className="px-5 py-3 text-muted">{String(d.recipients ?? "—")}</td>
-                  <td className="px-5 py-3 text-muted">{String(d.emailed ?? "—")}</td>
+                  <td className="px-5 py-3 text-muted">{String(d.emailed ?? "—")}{Number(d.email_failed) > 0 ? ` (${d.email_failed} failed)` : ""}</td>
                   <td className="px-5 py-3 text-muted">{by}</td>
                 </tr>
               );

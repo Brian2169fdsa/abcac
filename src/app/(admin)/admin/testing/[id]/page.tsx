@@ -1,3 +1,4 @@
+import { requireStaff } from "@/lib/auth/current-user";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { TestingRequestActions } from "@/components/admin/testing-request-actions";
@@ -13,6 +14,7 @@ function Detail({ label, value }: { label: string; value: React.ReactNode }) { r
 function title(s: string | null) { return (s ?? "").replace(/_/g, " ").replace(/\b\w/g, (l) => l.toUpperCase()); }
 
 export default async function AdminTestingDetail({ params }: { params: { id: string } }) {
+  await requireStaff();
   const sb = createSupabaseServerClient();
   const { data: request } = await sb.from("testing_requests").select("*").eq("id", params.id).maybeSingle();
   if (!request) notFound();

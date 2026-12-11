@@ -1,3 +1,4 @@
+import { requireStaff } from "@/lib/auth/current-user";
 import Link from "next/link";
 import { ReviewActions } from "@/components/admin/review-actions";
 import { ViewFileButton } from "@/components/view-file-button";
@@ -9,6 +10,7 @@ function fmt(d: string | null) { return d ? new Date(d).toLocaleDateString("en-U
 const DECIDED_LIMIT = 100;
 
 export default async function AdminCeus() {
+  await requireStaff();
   const sb = createSupabaseServerClient();
   // Pending submissions first (oldest at the top so nothing waits unseen), then
   // the most recently decided ones for reference / reopening.

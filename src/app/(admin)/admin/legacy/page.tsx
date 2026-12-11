@@ -1,3 +1,4 @@
+import { requireStaff } from "@/lib/auth/current-user";
 import Link from "next/link";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
@@ -12,6 +13,7 @@ const LIST_LIMIT = 200;
 // Imported historical member roster: verify signups against it, track the
 // invite campaign, and see who has claimed their portal account.
 export default async function AdminLegacyMembers({ searchParams }: { searchParams: { q?: string } }) {
+  await requireStaff();
   const sb = createSupabaseServerClient();
   const q = (searchParams.q ?? "").trim();
   // The term goes into a PostgREST `or=(...)` filter, where , ( ) and quotes

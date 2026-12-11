@@ -1,3 +1,4 @@
+import { requireStaff } from "@/lib/auth/current-user";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { ScheduleEditor, type ScheduleRow } from "@/components/admin/schedule-editor";
 
@@ -5,6 +6,7 @@ export const metadata = { title: "Cert Schedules" };
 export const dynamic = "force-dynamic";
 
 export default async function AdminSchedulesPage() {
+  await requireStaff();
   const supabase = createSupabaseServerClient();
 
   let schedules: ScheduleRow[] = [];

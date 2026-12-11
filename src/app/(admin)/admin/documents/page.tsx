@@ -1,3 +1,4 @@
+import { requireStaff } from "@/lib/auth/current-user";
 import Link from "next/link";
 import { ReviewActions } from "@/components/admin/review-actions";
 import { ViewFileButton } from "@/components/view-file-button";
@@ -71,6 +72,7 @@ function MemberLink({ id, profile }: { id: string; profile: ProfileEmbed | null 
 }
 
 export default async function AdminDocuments() {
+  await requireStaff();
   const sb = createSupabaseServerClient();
 
   // Review queue: pending uploads first (oldest at the top), then the most

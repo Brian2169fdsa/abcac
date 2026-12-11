@@ -233,3 +233,190 @@ export async function applyCertSync(applicationId: string): Promise<ActionResult
   if (app.member_id) revalidatePath(MEMBER_PAGE(app.member_id));
   return { ok: true };
 }
+
+export type IssueCertificationInput = {
+  credential: string;
+  certNumber?: string | null;
+  icRcLevel?: string | null;
+  /** ISO dates (YYYY-MM-DD). */
+  issuedDate?: string | null;
+  expirationDate?: string | null;
+  /** Storage path of an already-uploaded certificate in `member-documents`. */
+  certificatePath?: string | null;
+  /** The approved application this certificate is issued for (migration 049). */
+  sourceApplicationId?: string | null;
+};
+
+type IssueResult =
+  | { ok: true; certificationId: string | null }
+  | { ok: false; error: string; message?: string };
+
+/** Credentials staff can issue from the form (cert_type has no CHECK — migration 045). */
+const ISSUABLE_CREDENTIALS = ["CAC", "CADAC", "AADC", "CCS", "CCJP", "CPRS", "CPS", "PRA"];
+const ISSUANCE_APP_TYPES = ["initial", "initial_certification", "renewal"];
+const CERT_FILE_EXT = ["pdf", "jpg", "jpeg", "png"];
+const MAX_CERT_TEXT = 64;
+
+/** A real calendar date in YYYY-MM-DD form. */
+function isIsoDate(v: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
+  const d = new Date(v + "T00:00:00Z");
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
+}
+
+const bad = (message: string): IssueResult => ({ ok: false, error: "bad_request", message });
+
+/**
+ * Issue a certification to a member (inserts an `active` certifications row).
+ * ADMIN-GATED. Replaces the browser insert in issue-cert-form.tsx.
+ *
+ * - `credential` must be one of the issuable credentials, or the cert_type of
+ *   the source application.
+ * - `sourceApplicationId`, when given, must be an APPROVED initial / renewal
+ *   application of THIS member, for the same credential, with no certificate
+ *   issued for it yet.
+ * - `certificatePath`, when given, must be a file under `<memberId>/certs/` in
+ *   the member-documents bucket (the form uploads it there before calling):
+ *   the member-read storage policy is keyed on that leading folder, so a path
+ *   under another member's folder is refused.
+ *
+ * The member's "Credential issued" notification is raised by
+ * trg_notify_certification_issued (migration 048).
+ */
+export async function issueCertification(
+  memberId: string,
+  input: IssueCertificationInput,
+): Promise<IssueResult> {
+  if (!memberId || typeof memberId !== "string" || !input || typeof input !== "object") {
+    return { ok: false, error: "bad_request" };
+  }
+  for (const v of [input.credential, input.certNumber, input.icRcLevel, input.issuedDate, input.expirationDate, input.certificatePath, input.sourceApplicationId]) {
+    if (v != null && typeof v !== "string") return { ok: false, error: "bad_request" };
+  }
+  const credential = norm(input.credential);
+  const certNumber = norm(input.certNumber);
+  const icRcLevel = norm(input.icRcLevel);
+  const issuedDate = norm(input.issuedDate);
+  const expirationDate = norm(input.expirationDate);
+  const certificatePath = norm(input.certificatePath);
+  const sourceApplicationId = norm(input.sourceApplicationId);
+
+  if (!credential) return bad("Select a credential.");
+  if (credential.length > MAX_CERT_TEXT) return bad("Unknown credential.");
+  if (!sourceApplicationId && !ISSUABLE_CREDENTIALS.includes(credential)) return bad("Unknown credential.");
+  if ((certNumber?.length ?? 0) > MAX_CERT_TEXT || (icRcLevel?.length ?? 0) > MAX_CERT_TEXT) {
+    return bad(`Keep the certificate number and IC&RC level under ${MAX_CERT_TEXT} characters.`);
+  }
+  if (issuedDate && !isIsoDate(issuedDate)) return bad("The issued date is not a valid date.");
+  if (expirationDate && !isIsoDate(expirationDate)) return bad("The expiration date is not a valid date.");
+  if (issuedDate && expirationDate && expirationDate < issuedDate) {
+    return bad("The expiration date cannot be before the issued date.");
+  }
+  if (certificatePath) {
+    const prefix = `${memberId}/certs/`;
+    const name = certificatePath.startsWith(prefix) ? certificatePath.slice(prefix.length) : "";
+    const ext = (name.split(".").pop() ?? "").toLowerCase();
+    if (!/^[\w.\-]{1,200}$/.test(name) || name.includes("..") || !CERT_FILE_EXT.includes(ext)) {
+      return bad("The certificate file is not valid for this member.");
+    }
+  }
+
+  const caller = await requireCaller();
+  if (!caller.ok) return caller;
+  if (!isAdminRole(caller.role)) return { ok: false, error: "forbidden" };
+
+  const admin = createSupabaseAdminClient();
+  const { data: member } = await admin.from("profiles").select("id").eq("id", memberId).maybeSingle();
+  if (!member) return { ok: false, error: "not_found", message: "That member no longer exists." };
+
+  if (sourceApplicationId) {
+    const { data: app } = await admin
+      .from("applications")
+      .select("id,member_id,app_type,cert_type,status")
+      .eq("id", sourceApplicationId)
+      .eq("member_id", memberId)
+      .maybeSingle();
+    const a = app as { app_type?: string | null; cert_type?: string | null; status?: string | null } | null;
+    if (!a) {
+      return { ok: false, error: "application_not_found", message: "That application does not belong to this member." };
+    }
+    if (a.status !== "approved" || !ISSUANCE_APP_TYPES.includes(a.app_type ?? "")) {
+      return {
+        ok: false,
+        error: "application_not_approved",
+        message: "A certificate can only be issued for an approved initial or renewal application.",
+      };
+    }
+    if (a.cert_type !== credential) {
+      return {
+        ok: false,
+        error: "credential_mismatch",
+        message: `That application is for ${a.cert_type ?? "another credential"}, not ${credential}.`,
+      };
+    }
+    const { data: issued } = await admin
+      .from("certifications")
+      .select("id")
+      .eq("source_application_id", sourceApplicationId)
+      .limit(1);
+    if (Array.isArray(issued) && issued.length > 0) {
+      return {
+        ok: false,
+        error: "already_issued",
+        message: "A certificate has already been issued for that application.",
+      };
+    }
+  }
+
+  const { data: inserted, error } = await admin
+    .from("certifications")
+    .insert({
+      member_id: memberId,
+      cert_type: credential,
+      cert_number: certNumber,
+      ic_rc_level: icRcLevel,
+      issued_date: issuedDate,
+      expiration_date: expirationDate,
+      certificate_url: certificatePath,
+      status: "active",
+      source_application_id: sourceApplicationId,
+    })
+    .select("id")
+    .single();
+  if (error) {
+    // certifications_type_number_key (migration 045): one number per credential type.
+    if ((error as { code?: string }).code === "23505") {
+      return {
+        ok: false,
+        error: "duplicate_cert_number",
+        message: `A ${credential} certification with number ${certNumber ?? ""} already exists.`,
+      };
+    }
+    return { ok: false, error: error.message };
+  }
+  const certificationId = (inserted as { id?: string | null } | null)?.id ?? null;
+
+  try {
+    await admin.from("admin_audit_log").insert({
+      admin_id: caller.userId,
+      action: "certification_issued",
+      target_table: "certifications",
+      target_id: certificationId,
+      details: {
+        member_id: memberId,
+        cert_type: credential,
+        cert_number: certNumber,
+        expiration_date: expirationDate,
+        source_application_id: sourceApplicationId,
+        certificate_file: Boolean(certificatePath),
+      },
+    });
+  } catch {
+    /* best-effort */
+  }
+
+  revalidatePath(MEMBER_PAGE(memberId));
+  revalidatePath("/admin/members");
+  revalidatePath("/admin/applications");
+  return { ok: true, certificationId };
+}
