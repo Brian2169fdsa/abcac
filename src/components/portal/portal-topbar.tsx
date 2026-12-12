@@ -27,6 +27,7 @@ export function PortalTopbar({
   isAdmin = false,
   notificationCount = 0,
   notifications = [],
+  notificationsUnavailable = false,
   onMenuToggle,
 }: {
   memberName: string;
@@ -34,6 +35,9 @@ export function PortalTopbar({
   isAdmin?: boolean;
   notificationCount?: number;
   notifications?: Notification[];
+  /** Passed straight to the bell: the read failed, so the dropdown must not
+   *  claim the member is all caught up. */
+  notificationsUnavailable?: boolean;
   onMenuToggle: () => void;
 }) {
   return (
@@ -70,7 +74,11 @@ export function PortalTopbar({
           {messageCount > 0 && <Badge className="bg-red-600">{messageCount}</Badge>}
         </Link>
 
-        <NotificationBell count={notificationCount} items={notifications} />
+        <NotificationBell
+          count={notificationCount}
+          items={notifications}
+          unavailable={notificationsUnavailable}
+        />
 
         <div className="h-6 w-px bg-white/15" aria-hidden />
 

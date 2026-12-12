@@ -747,8 +747,6 @@ const ALLOWED_UNGUARDED: Record<string, string> = {
     "server action pre-check; returns a masked sentence, never an empty state.",
   "src/app/(portal)/account/testing/checkout/page.tsx:17":
     "a failed read redirects to /account/testing, which reports the failure itself; this page never renders an empty state.",
-  "src/app/(portal)/layout.tsx:34":
-    "portal chrome. A failed profile read degrades to the name 'Member' with the portal OPEN (accountApprovalState treats an unreadable row as approved), so no claim is made about the member's standing.",
 };
 
 describe("every member-facing read handles its own error", () => {

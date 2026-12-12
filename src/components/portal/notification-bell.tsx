@@ -37,9 +37,18 @@ function timeAgo(iso: string | null): string {
 export function NotificationBell({
   count,
   items,
+  unavailable = false,
 }: {
   count: number;
   items: Notification[];
+  /**
+   * The notifications read FAILED (the layout binds the error and passes it
+   * through), so this list is empty for that reason rather than because
+   * nothing has happened on the account. "You're all caught up." is a claim,
+   * and a failed read is not evidence for it, so the dropdown says which it
+   * has. The real reason is already in the server log via logAndMask.
+   */
+  unavailable?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   // timeAgo() reads the clock, so the first client render must match the server
@@ -95,7 +104,11 @@ export function NotificationBell({
 
           <div className="max-h-[24rem] overflow-y-auto">
             {items.length === 0 ? (
-              <div className="px-4 py-10 text-center text-sm text-muted">You&apos;re all caught up.</div>
+              <div className="px-4 py-8 text-center text-sm text-muted" role={unavailable ? "status" : undefined}>
+                {unavailable
+                  ? "Your notifications could not be loaded just now, so none are listed here. Refresh in a moment."
+                  : "You\u2019re all caught up."}
+              </div>
             ) : (
               items.map((n) => {
                 const meta = categoryMeta(n.category);

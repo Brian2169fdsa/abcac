@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Clock, XCircle } from "lucide-react";
+import { Clock, HelpCircle, XCircle } from "lucide-react";
 import type { AccountApprovalNotice } from "@/lib/account-approval";
 
 /**
@@ -16,7 +16,10 @@ import type { AccountApprovalNotice } from "@/lib/account-approval";
  */
 export function ApprovalStatusBanner({ notice }: { notice: AccountApprovalNotice }) {
   const warning = notice.tone === "warning";
-  const Icon = notice.state === "changes_requested" ? XCircle : Clock;
+  // `unknown` is not a waiting state — nothing is in a queue — so it does not
+  // get the clock a member reads as "we are working on it".
+  const Icon =
+    notice.state === "changes_requested" ? XCircle : notice.state === "unknown" ? HelpCircle : Clock;
   return (
     <div
       role="status"
