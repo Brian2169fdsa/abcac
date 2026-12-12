@@ -48,6 +48,7 @@ import {
   REQUIREMENT_UNAVAILABLE_PLAN_NOTE,
   type ComplianceResult,
 } from "@/lib/ceu-compliance";
+import { deepPrintedStrings } from "./helpers/element-walk";
 
 /** The sentence that must never print over a failed read. */
 const BLAMES_ABCAC = "ABCAC has not published the renewal requirement for your credential yet";
@@ -55,29 +56,9 @@ const BLAMES_ABCAC = "ABCAC has not published the renewal requirement for your c
 const SAYS_UNREADABLE = "could not be loaded just now";
 
 // ── Text extraction ─────────────────────────────────────────────────────────
-
-function printedStrings(node: unknown, out: string[] = [], depth = 0): string[] {
-  if (depth > 80 || node == null || typeof node === "boolean") return out;
-  if (typeof node === "string" || typeof node === "number") {
-    out.push(String(node));
-    return out;
-  }
-  if (Array.isArray(node)) {
-    for (const child of node) printedStrings(child, out, depth + 1);
-    return out;
-  }
-  if (typeof node === "object") {
-    const element = node as { props?: Record<string, unknown> };
-    if (element.props) {
-      for (const value of Object.values(element.props)) printedStrings(value, out, depth + 1);
-      return out;
-    }
-    for (const value of Object.values(node as Record<string, unknown>)) {
-      if (typeof value !== "function") printedStrings(value, out, depth + 1);
-    }
-  }
-  return out;
-}
+// The walk is the shared deep one (tests/helpers/element-walk.ts): a child
+// component in the tree is rendered, not read through its props, so a sentence
+// the panel prints is seen wherever the panel sits on the page.
 
 /**
  * What a reader SEES: adjacent text nodes concatenated, then every run of
@@ -85,12 +66,12 @@ function printedStrings(node: unknown, out: string[] = [], depth = 0): string[] 
  * sentence is still a sentence.
  */
 function collapsed(node: unknown): string {
-  return printedStrings(node).join("").replace(/\s+/g, " ").trim();
+  return deepPrintedStrings(node).join("").replace(/\s+/g, " ").trim();
 }
 
 /** The separator-joined form, kept ONLY to prove it is blind to the split. */
 function separatorJoined(node: unknown): string {
-  return printedStrings(node).join("\u0000");
+  return deepPrintedStrings(node).join("\u0000");
 }
 
 // ── Fixtures ────────────────────────────────────────────────────────────────

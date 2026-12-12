@@ -108,6 +108,7 @@ import AdminMembers from "@/app/(admin)/admin/members/page";
 import AdminCompliancePage from "@/app/(admin)/admin/compliance/page";
 import { adminReadError } from "@/lib/admin-list-window";
 import { ADMIN_LOAD_ERROR } from "@/lib/admin-action-error";
+import { deepPrintedStrings } from "./helpers/element-walk";
 
 // ── The sentinel ───────────────────────────────────────────────────────────
 // A real PostgREST failure shape. Its `message` is the string that must never
@@ -129,43 +130,14 @@ const FILTER_EMPTY = "No members match your filters.";
 
 // ── Harness ────────────────────────────────────────────────────────────────
 
-/**
- * Every string the returned element tree would print.
- *
- * A plain function component in the tree is INVOKED, because the sentence that
- * matters here is inside `MemberListTable` rather than on the page itself. A
- * client component cannot be: `useState` outside a renderer throws, and there
- * is no renderer in this project's test setup, so one that throws falls back to
- * having its props walked — which is all a `<IssueCertForm members={…} />` has
- * to contribute anyway.
- */
-function printedStrings(node: unknown, out: string[] = [], depth = 0): string[] {
-  if (depth > 80 || node === null || node === undefined || typeof node === "boolean") return out;
-  if (typeof node === "string" || typeof node === "number") {
-    out.push(String(node));
-    return out;
-  }
-  if (Array.isArray(node)) {
-    for (const child of node) printedStrings(child, out, depth + 1);
-    return out;
-  }
-  if (typeof node === "object") {
-    const element = node as { type?: unknown; props?: Record<string, unknown> };
-    if (typeof element.type === "function" && element.props) {
-      try {
-        printedStrings((element.type as (p: unknown) => unknown)(element.props), out, depth + 1);
-      } catch {
-        /* a client component — its props are walked below instead */
-      }
-    }
-    if (element.props) {
-      for (const value of Object.values(element.props)) printedStrings(value, out, depth + 1);
-    }
-  }
-  return out;
-}
+// The walk is the shared deep one (tests/helpers/element-walk.ts): a plain
+// function component in the tree is INVOKED, because the sentence that matters
+// here is inside `MemberListTable` rather than on the page itself. This file
+// grew its own copy of that walk first; the shared one behaves the same and
+// falls back to the props walk for a client component, whose `useState` would
+// throw outside a renderer.
 
-const textOf = (node: unknown) => printedStrings(node).join(" ");
+const textOf = (node: unknown) => deepPrintedStrings(node).join(" ");
 
 let logged: string[] = [];
 let spy: ReturnType<typeof vi.spyOn>;

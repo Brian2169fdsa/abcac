@@ -59,6 +59,7 @@ import * as React from "react";
 (globalThis as unknown as { React: typeof React }).React = React;
 
 import { extractQueries, blankComments } from "./helpers/supabase-queries";
+import { deepPrintedStrings } from "./helpers/element-walk";
 import {
   rowsChanged,
   writeChangedNothing,
@@ -286,26 +287,9 @@ const NOT_APPROVED: Exclude<AccountApprovalState, "approved">[] = [
   "unknown",
 ];
 
-/** Every string the returned element tree would print, plus its hrefs. */
-function printed(node: unknown, out: string[] = [], depth = 0): string[] {
-  if (depth > 60 || node == null || typeof node === "boolean") return out;
-  if (typeof node === "string" || typeof node === "number") {
-    out.push(String(node));
-    return out;
-  }
-  if (Array.isArray(node)) {
-    for (const child of node) printed(child, out, depth + 1);
-    return out;
-  }
-  if (typeof node === "object") {
-    const element = node as { props?: Record<string, unknown> };
-    if (element.props) {
-      for (const value of Object.values(element.props)) printed(value, out, depth + 1);
-      return out;
-    }
-  }
-  return out;
-}
+// Every string the returned element tree would print, plus its hrefs. The walk
+// is the shared deep one (tests/helpers/element-walk.ts): a child component is
+// RENDERED rather than read through its props.
 
 describe("showsApprovalBanner — the rule that used to hide the only link", () => {
   it("shows the under_review banner on /account/onboarding", () => {
@@ -386,14 +370,14 @@ describe("where a not-yet-approved member is sent for help", () => {
   it("the banner renders the action as a followable link", () => {
     const notice = describeAccountApproval("under_review")!;
     const tree = ApprovalStatusBanner({ notice });
-    const strings = printed(tree);
+    const strings = deepPrintedStrings(tree);
     expect(strings).toContain("/contact");
     expect(strings.join("\u0000")).toContain("Contact ABCAC");
   });
 
   it("the banner prints the headline and detail, so the walk read the tree", () => {
     const notice = describeAccountApproval("under_review")!;
-    const strings = printed(ApprovalStatusBanner({ notice })).join("\u0000");
+    const strings = deepPrintedStrings(ApprovalStatusBanner({ notice })).join("\u0000");
     expect(strings).toContain(notice.headline);
     expect(strings).toContain(notice.detail);
   });

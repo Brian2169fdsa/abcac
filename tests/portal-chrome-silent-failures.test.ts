@@ -56,6 +56,7 @@ import * as React from "react";
 
 import { makeClient, type FakeClient, type Op, type QueryResult } from "./helpers/supabase-fake";
 import { blankComments } from "./helpers/supabase-queries";
+import { deepPrintedStrings } from "./helpers/element-walk";
 
 const ROOT = path.join(__dirname, "..");
 const read = (rel: string) => readFileSync(path.join(ROOT, rel), "utf8");
@@ -109,33 +110,9 @@ const DB_WORDS = /relation "|does not exist|constraint|PGRST|42P01|Failing state
 
 // ── Harness ────────────────────────────────────────────────────────────────
 
-/** Every string the returned element tree would print. */
-function printedStrings(node: unknown, out: string[] = [], depth = 0): string[] {
-  if (depth > 80 || node == null || typeof node === "boolean") return out;
-  if (typeof node === "string") {
-    out.push(node);
-    return out;
-  }
-  if (typeof node === "number") {
-    out.push(String(node));
-    return out;
-  }
-  if (Array.isArray(node)) {
-    for (const child of node) printedStrings(child, out, depth + 1);
-    return out;
-  }
-  if (typeof node === "object") {
-    const element = node as { props?: Record<string, unknown> };
-    if (element.props) {
-      for (const value of Object.values(element.props)) printedStrings(value, out, depth + 1);
-      return out;
-    }
-    for (const value of Object.values(node as Record<string, unknown>)) {
-      if (typeof value !== "function") printedStrings(value, out, depth + 1);
-    }
-  }
-  return out;
-}
+// The walk is the shared deep one (tests/helpers/element-walk.ts): a child
+// component in the tree is RENDERED rather than read through its props, so
+// what a component itself prints is part of what this page is asserted to say.
 
 function client(resolve: (table: string, op: Op) => QueryResult = () => ({})): FakeClient {
   return makeClient({ id: MEMBER_ID }, (table, op) => {
@@ -165,7 +142,7 @@ async function chrome(c: FakeClient): Promise<Chrome> {
   const element = (await PortalLayout({ children: null })) as { props: Record<string, unknown> };
   return {
     ...(element.props as unknown as Omit<Chrome, "printed">),
-    printed: printedStrings(element).join("\u0000"),
+    printed: deepPrintedStrings(element).join("\u0000"),
   };
 }
 

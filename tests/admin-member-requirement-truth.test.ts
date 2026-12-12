@@ -34,7 +34,7 @@
 // ── Two test-design traps this file is built to avoid ───────────────────────
 // 1. A JSX-SPLIT SENTENCE. The "ABCAC has not published …" sentence is three
 //    JSX children, so a harness that joins printed strings on a separator —
-//    `printedStrings(node).join("\u0000")`, as tests/member-plan-requirement-
+//    `deepPrintedStrings(node).join("\u0000")`, as tests/member-plan-requirement-
 //    truth.test.ts does — CANNOT see it, and `not.toContain(SENTENCE)` passes
 //    for a page that prints it in full. Everything here runs through
 //    `collapsed()`, and group 0 proves `collapsed()` catches a deliberately
@@ -66,6 +66,7 @@ import path from "node:path";
 
 import { makeClient, type FakeClient, type Op, type QueryResult } from "./helpers/supabase-fake";
 import { blankComments } from "./helpers/supabase-queries";
+import { deepPrintedStrings } from "./helpers/element-walk";
 
 const MEMBER_ID = "00000000-0000-4000-8000-0000000000a1";
 
@@ -129,29 +130,9 @@ const DB_WORDS = /does not exist|Failing statement|42703|PGRST|relation "/i;
 
 // ── Text extraction ─────────────────────────────────────────────────────────
 
-/** Every string the returned element tree would print, props included. */
-function printedStrings(node: unknown, out: string[] = [], depth = 0): string[] {
-  if (depth > 80 || node == null || typeof node === "boolean") return out;
-  if (typeof node === "string" || typeof node === "number") {
-    out.push(String(node));
-    return out;
-  }
-  if (Array.isArray(node)) {
-    for (const child of node) printedStrings(child, out, depth + 1);
-    return out;
-  }
-  if (typeof node === "object") {
-    const element = node as { props?: Record<string, unknown> };
-    if (element.props) {
-      for (const value of Object.values(element.props)) printedStrings(value, out, depth + 1);
-      return out;
-    }
-    for (const value of Object.values(node as Record<string, unknown>)) {
-      if (typeof value !== "function") printedStrings(value, out, depth + 1);
-    }
-  }
-  return out;
-}
+// The walk is the shared deep one (tests/helpers/element-walk.ts): a child
+// component is RENDERED rather than read through its props, so a sentence this
+// page prints from inside a card is seen.
 
 /**
  * What a reader SEES: adjacent text nodes concatenated, then every run of
@@ -159,12 +140,12 @@ function printedStrings(node: unknown, out: string[] = [], depth = 0): string[] 
  * sentence is still a sentence.
  */
 function collapsed(node: unknown): string {
-  return printedStrings(node).join("").replace(/\s+/g, " ").trim();
+  return deepPrintedStrings(node).join("").replace(/\s+/g, " ").trim();
 }
 
 /** The separator-joined form, kept ONLY to prove it is blind to the split. */
 function separatorJoined(node: unknown): string {
-  return printedStrings(node).join("\u0000");
+  return deepPrintedStrings(node).join("\u0000");
 }
 
 /** A constant, normalized the same way, so a comparison is apples to apples. */

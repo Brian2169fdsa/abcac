@@ -64,6 +64,7 @@ import * as React from "react";
 import { makeClient, type FakeClient, type Op, type QueryResult } from "./helpers/supabase-fake";
 import { hasColumn, createdInMigration } from "./helpers/db-schema";
 import { extractQueries, parseSelectList } from "./helpers/supabase-queries";
+import { deepPrintedStrings } from "./helpers/element-walk";
 
 const ROOT = path.join(__dirname, "..");
 
@@ -185,62 +186,16 @@ const REAL_CASES: { label: string; ids: Record<string, string> }[] = [
 
 // ── Page harness ────────────────────────────────────────────────────────────
 
-/**
- * Every string the returned element tree would print.
- *
- * React elements are walked through `props`; a plain object handed to a child
- * component as a prop is walked through its values. `expand` names the
- * component functions that may be INVOKED rather than merely walked — only
- * server-safe presentational ones are ever passed, because invoking a client
- * component would call a hook outside a renderer and throw. Without it, a badge
- * nested in a page's table would be an un-rendered element and every label
- * assertion below would pass for the wrong reason.
- */
-function printedStrings(
-  node: unknown,
-  expand: readonly unknown[] = [],
-  out: string[] = [],
-  depth = 0,
-): string[] {
-  if (depth > 80 || node == null || typeof node === "boolean") return out;
-  if (typeof node === "string") {
-    out.push(node);
-    return out;
-  }
-  if (typeof node === "number") {
-    out.push(String(node));
-    return out;
-  }
-  if (Array.isArray(node)) {
-    for (const child of node) printedStrings(child, expand, out, depth + 1);
-    return out;
-  }
-  if (typeof node === "object") {
-    const element = node as { type?: unknown; props?: Record<string, unknown> };
-    if (element.props) {
-      if (typeof element.type === "function" && expand.includes(element.type)) {
-        printedStrings(
-          (element.type as (p: unknown) => unknown)(element.props),
-          expand,
-          out,
-          depth + 1,
-        );
-        return out;
-      }
-      for (const value of Object.values(element.props)) {
-        printedStrings(value, expand, out, depth + 1);
-      }
-      return out;
-    }
-    for (const value of Object.values(node as Record<string, unknown>)) {
-      if (typeof value !== "function") printedStrings(value, expand, out, depth + 1);
-    }
-  }
-  return out;
-}
+// The walk is the shared deep one (tests/helpers/element-walk.ts). This file
+// used to carry an opt-in `expand` list of component functions that the walker
+// was allowed to INVOKE, because invoking a client component calls a hook
+// outside a renderer and throws; everything not on the list was read through
+// its props, so a badge nested in a page's table contributed nothing and every
+// label assertion over it passed for the wrong reason. The shared walker
+// renders every component and falls back to the props walk for the ones that
+// throw, so there is nothing left to opt in.
 
-const printed = (node: unknown, expand: readonly unknown[] = []): string =>
-  printedStrings(node, expand).join("\u0000");
+const printed = (node: unknown): string => deepPrintedStrings(node).join("\u0000");
 
 /**
  * The same strings as continuous prose. JSX splits a sentence containing an
@@ -248,8 +203,11 @@ const printed = (node: unknown, expand: readonly unknown[] = []): string =>
  * so a sentence assertion has to be made against the joined-up text. The NUL
  * separator `printed` uses is dropped and runs of whitespace collapse.
  */
-const prose = (node: unknown, expand: readonly unknown[] = []): string =>
-  printedStrings(node, expand).join("").replace(/\s+/g, " ").trim();
+const prose = (node: unknown): string =>
+  deepPrintedStrings(node).join("").replace(/\s+/g, " ").trim();
+
+/** A literal to match inside a built `RegExp`. */
+const forRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** A fake whose `payments` read returns `rows` and whose other tables are empty. */
 function clientWithPayments(rows: unknown[], extra: (t: string, op: Op) => QueryResult = () => ({})) {
@@ -264,13 +222,13 @@ function clientWithPayments(rows: unknown[], extra: (t: string, op: Op) => Query
 /** Invoke the Finance page over `rows` and return everything it would print. */
 async function financePrinted(rows: unknown[]): Promise<string> {
   active = clientWithPayments(rows);
-  return printed(await (AdminFinancePage as () => Promise<unknown>)(), [PaymentProvenanceBadge]);
+  return printed(await (AdminFinancePage as () => Promise<unknown>)());
 }
 
 /** The Finance page's text as continuous prose (see `prose`). */
 async function financeProse(rows: unknown[]): Promise<string> {
   active = clientWithPayments(rows);
-  return prose(await (AdminFinancePage as () => Promise<unknown>)(), [PaymentProvenanceBadge]);
+  return prose(await (AdminFinancePage as () => Promise<unknown>)());
 }
 
 /** Invoke the payment detail page over ONE row. */
@@ -280,7 +238,7 @@ async function detailPrinted(row: Record<string, unknown>): Promise<string> {
     return { data: null };
   });
   const page = AdminPaymentDetailPage as (p: { params: { id: string } }) => Promise<unknown>;
-  return printed(await page({ params: { id: String(row.id) } }), [PaymentProvenanceNotice]);
+  return printed(await page({ params: { id: String(row.id) } }));
 }
 
 const NA: NeedsAttention = {
@@ -516,8 +474,19 @@ describe("Admin → Finance shows a fabricated row and keeps it out of the money
 
   it("keeps it out of net revenue and says what it excluded", async () => {
     const out = await financeProse([demoRow(), realRow({ stripe_session_id: HISTORY_CHARGE })]);
-    // Net revenue is the real row alone — the tile's label and value, adjacent.
-    expect(out).toContain(`Net revenue (after $0.00 refunded)${REAL_MONEY}`);
+    // Net revenue is the real row alone, pinned to the tile it prints in: the
+    // tile puts the figure above its label, and `[^$]*` cannot run as far as
+    // another tile because every other figure on this page starts with "$". A
+    // right number under the wrong label still fails.
+    //
+    // This read `toContain("Net revenue (after $0.00 refunded)" + REAL_MONEY)`
+    // — label first, then figure, which no tile prints. That order was
+    // StatCard's PROPS in declaration order, walked by the props-only walker
+    // this file used to carry: the assertion pinned the prop order of an
+    // element nobody had rendered, not the figure staff read.
+    expect(out).toMatch(
+      new RegExp(`${forRegExp(REAL_MONEY)}[^$]*${forRegExp("Net revenue (after $0.00 refunded)")}`),
+    );
     expect(out).toContain("Excluded from this total:");
     expect(out).toContain(`${DEMO_MONEY_NOTE} across 1 seeded row`);
   });
@@ -667,16 +636,10 @@ describe("the admin mirror of a member's invoices states the asymmetry", () => {
   ];
 
   const panelPrinted = (payments: unknown[]) =>
-    printed(
-      MemberInvoicesPanel({ invoices: invoices as never, payments: payments as never }),
-      [PaymentProvenanceBadge],
-    );
+    printed(MemberInvoicesPanel({ invoices: invoices as never, payments: payments as never }));
 
   const panelProse = (payments: unknown[]) =>
-    prose(
-      MemberInvoicesPanel({ invoices: invoices as never, payments: payments as never }),
-      [PaymentProvenanceBadge],
-    );
+    prose(MemberInvoicesPanel({ invoices: invoices as never, payments: payments as never }));
 
   it("prints a real payment row (the harness is real)", () => {
     const out = panelPrinted([realRow({ stripe_session_id: HISTORY_CHARGE })]);

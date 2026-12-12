@@ -86,6 +86,7 @@ import path from "node:path";
 
 import { makeClient, type FakeClient, type Op, type QueryResult } from "./helpers/supabase-fake";
 import { blankComments } from "./helpers/supabase-queries";
+import { deepCollapsed } from "./helpers/element-walk";
 
 const MEMBER_ID = "00000000-0000-4000-8000-0000000000c1";
 
@@ -167,55 +168,12 @@ function printedStrings(node: unknown, out: string[] = [], depth = 0): string[] 
   return out;
 }
 
-/**
- * `printedStrings`, plus the one thing it cannot do: RENDER a child component.
- *
- * Whole-page assertions are the point of this file — a fix that corrects the
- * panel while some third printer on the page keeps the claim is the same bug
- * again — and they are worthless against a walker that stops at
- * `<MemberProgressPanel …/>` and reads its props. So an element whose `type`
- * is a function is CALLED and its output walked.
- *
- * Client components that use hooks throw when called outside a renderer; those
- * fall back to the props walk, which is what the shallow walker would have done
- * anyway, so the deep walker is never weaker than the shallow one. The panel
- * under test is a plain function with no hooks, and group 5a pins that the deep
- * walker really does reach inside it.
- */
-function deepPrintedStrings(node: unknown, out: string[] = [], depth = 0): string[] {
-  if (depth > 60 || node == null || typeof node === "boolean") return out;
-  if (typeof node === "string" || typeof node === "number") {
-    out.push(String(node));
-    return out;
-  }
-  if (Array.isArray(node)) {
-    for (const child of node) deepPrintedStrings(child, out, depth + 1);
-    return out;
-  }
-  if (typeof node !== "object") return out;
-
-  const element = node as { type?: unknown; props?: Record<string, unknown> };
-  if (element.props && typeof element.type === "function") {
-    try {
-      const rendered = (element.type as (p: unknown) => unknown)(element.props);
-      return deepPrintedStrings(rendered, out, depth + 1);
-    } catch {
-      // Hooks outside a renderer, or anything else: degrade to the props walk.
-      for (const value of Object.values(element.props)) {
-        deepPrintedStrings(value, out, depth + 1);
-      }
-      return out;
-    }
-  }
-  if (element.props) {
-    for (const value of Object.values(element.props)) deepPrintedStrings(value, out, depth + 1);
-    return out;
-  }
-  for (const value of Object.values(node as Record<string, unknown>)) {
-    if (typeof value !== "function") deepPrintedStrings(value, out, depth + 1);
-  }
-  return out;
-}
+// `deepPrintedStrings` — the walk that RENDERS a child component instead of
+// reading its props — now lives in tests/helpers/element-walk.ts, lifted from
+// the copy this file carried, and every page-level test in this suite uses it.
+// The shallow walker above stays, because group 5a below is what proves the
+// deep one is not vacuous: it pins that the shallow walk cannot see text the
+// panel prints, and that the deep walk can.
 
 /**
  * What a reader SEES: adjacent text nodes concatenated, then every run of
@@ -224,11 +182,6 @@ function deepPrintedStrings(node: unknown, out: string[] = [], depth = 0): strin
  */
 function collapsed(node: unknown): string {
   return printedStrings(node).join("").replace(/\s+/g, " ").trim();
-}
-
-/** `collapsed`, through the child-rendering walker. */
-function deepCollapsed(node: unknown): string {
-  return deepPrintedStrings(node).join("").replace(/\s+/g, " ").trim();
 }
 
 /** The separator-joined form, kept ONLY to prove it is blind to the split. */
