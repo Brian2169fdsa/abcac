@@ -21,9 +21,21 @@ function toDateInput(v: string | null | undefined): string {
 
 /**
  * Admin application review fields (parity gap B7). Per application, an admin can
- * edit `admin_notes` and `est_completion` (the ETA the member sees) —
- * complementing app-status-control.tsx, which only sets the status. Writes go
- * through a server action that re-checks admin rights server-side.
+ * edit `admin_notes` and `est_completion` — complementing app-status-control.tsx,
+ * which only sets the status. Writes go through a server action that re-checks
+ * admin rights server-side.
+ *
+ * BOTH FIELDS ARE MEMBER-FACING. `est_completion` always said so in its label.
+ * `admin_notes` did not: it was labelled "Admin notes" with the placeholder
+ * "Internal review notes", and it is the SAME column the member reads under the
+ * heading "Note from ABCAC" — on /account/applications and in the packet
+ * workspace. Staff wrote internal remarks into a field that publishes them.
+ *
+ * This is the convention the rest of the review surfaces already state
+ * outright: "it is member-facing text … the control renders a textarea and a
+ * preview of the notification the member would receive"
+ * (src/lib/review-decision.ts). The applications panel now has both the right
+ * label and that preview.
  */
 export function MemberApplicationReview({
   memberId,
@@ -85,15 +97,30 @@ function ApplicationRow({ memberId, application }: { memberId: string; applicati
       </div>
       <div className="grid gap-2 sm:grid-cols-[1fr_auto]">
         <label className="block">
-          <span className="mb-1 block text-xs font-semibold text-muted">Admin notes</span>
+          <span className="mb-1 block text-xs font-semibold text-muted">
+            Note to the member — they read this
+          </span>
           <textarea
             className={area}
             rows={2}
             value={notes}
             onChange={(e) => setNotes(e.target.value)}
             disabled={pending}
-            placeholder="Internal review notes"
+            placeholder="What you want this member to read about their application"
           />
+          {/* The preview, not a reassurance: it quotes the member's own heading
+              and their own text back, so nobody has to take the label's word
+              for where this goes. The two surfaces that render it are
+              /account/applications and the packet workspace, both under
+              "Note from ABCAC". */}
+          <span className="mt-2 block rounded-lg border border-line bg-bg p-2 text-xs">
+            <span className="block font-semibold text-ink">
+              The member sees, under &ldquo;Note from ABCAC&rdquo;:
+            </span>
+            <span className="mt-1 block whitespace-pre-wrap text-muted">
+              {notes.trim() || "— nothing, while this is empty —"}
+            </span>
+          </span>
         </label>
         <label className="block">
           <span className="mb-1 block text-xs font-semibold text-muted">Est. completion (member-visible)</span>
