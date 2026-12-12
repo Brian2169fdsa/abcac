@@ -2,7 +2,13 @@ import { optionalUserId } from "@/lib/auth/current-user";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { computeCompliance, requirementLabel, requirementsFromSchedule } from "@/lib/ceu-compliance";
+import {
+  computeCompliance,
+  requirementLabel,
+  requirementsFromSchedule,
+  REQUIREMENT_UNAVAILABLE_LABEL,
+  REQUIREMENT_UNAVAILABLE_STAFF_NOTE,
+} from "@/lib/ceu-compliance";
 import { CERT_SCHEDULE_SELECT, type CertSchedule, findScheduleFor, computeDueFromExpiration } from "@/lib/schedules";
 import { buildMemberPlan, type AccountStatus } from "@/lib/member-plan";
 import { ViewFileButton } from "@/components/view-file-button";
@@ -220,6 +226,22 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
   const schedules = schedulesRead.rows;
   /** The requirement table could not be READ — not "ABCAC has not set one". */
   const schedulesUnavailable = schedulesRead.readFailed;
+
+  /**
+   * The denominator for every CEU figure in the staff-facing card below.
+   *
+   * `requirementLabel(null)` prints "not set", which is an assertion about
+   * ABCAC's own configuration. When the read FAILED that assertion is
+   * unfounded — the schedule row may be there and correct — and it is the one
+   * staff can act on wrongly, by retyping a figure that already exists. So
+   * print an em dash instead: the numerator is the member's own approved
+   * hours, which read fine, and the dash says only that there is no figure
+   * here to divide them by. The badge and the sentence below carry the reason.
+   * Same choice the member's own dashboard already makes for its CEU tile
+   * (src/app/(portal)/account/page.tsx), rather than a second spelling of it.
+   */
+  const requirementDenominator = (value: number | null) =>
+    schedulesUnavailable ? "—" : requirementLabel(value);
 
   // CEU denominators come from the member's actual credential. Mirror the member
   // dashboard / CEU page: use the soonest-expiring active credential's schedule
@@ -548,7 +570,17 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
         <div className="mb-4 rounded-xl border border-line bg-surface p-5">
           <div className="flex items-center justify-between gap-4">
             <span className="font-semibold">Renewal compliance</span>
-            {compliance.status === "unknown" ? (
+            {/* A FAILED READ IS NOT AN ABSENT REQUIREMENT, AND IT IS CHECKED
+                FIRST. An unreadable `cert_schedules` is exactly what makes
+                `compliance.status` "unknown" and `requiredTotal` null, so the
+                "not set" branch below would otherwise swallow it — the same
+                precedence requirementClaim() gives "unavailable" over
+                "unpublished" in lib/ceu-compliance. Amber, because in this
+                repo a load fault is amber and an absence is slate or red
+                (src/app/(portal)/account/certification-sync/page.tsx). */}
+            {schedulesUnavailable ? (
+              <span className="inline-flex items-center rounded-full border border-amber-300 bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-900">{REQUIREMENT_UNAVAILABLE_LABEL}</span>
+            ) : compliance.status === "unknown" ? (
               <span className="inline-flex items-center rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-700" title={`Not set by ABCAC: ${compliance.unknownRequirements.join(", ")}`}>Requirement not set</span>
             ) : compliance.compliant ? (
               <span className="inline-flex items-center rounded-full bg-green-100 px-3 py-1 text-xs font-semibold text-green-800">Compliant{compliance.requirementsConfirmed ? "" : " (provisional)"}</span>
@@ -559,7 +591,7 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
           <div className="mt-4 grid gap-4 sm:grid-cols-4">
             <div>
               <div className="text-sm text-muted">Approved hours</div>
-              <div className="mt-1 text-2xl font-bold text-ink">{compliance.totalApproved} / {requirementLabel(compliance.requiredTotal)}</div>
+              <div className="mt-1 text-2xl font-bold text-ink">{compliance.totalApproved} / {requirementDenominator(compliance.requiredTotal)}</div>
             </div>
             <div>
               <div className="text-sm text-muted">Hours remaining</div>
@@ -567,22 +599,28 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
             </div>
             <div>
               <div className="text-sm text-muted">Ethics</div>
-              <div className="mt-1 text-2xl font-bold text-ink">{compliance.ethics} / {requirementLabel(compliance.requiredEthics)}</div>
+              <div className="mt-1 text-2xl font-bold text-ink">{compliance.ethics} / {requirementDenominator(compliance.requiredEthics)}</div>
             </div>
             <div>
               <div className="text-sm text-muted">Cultural Diversity</div>
-              <div className="mt-1 text-2xl font-bold text-ink">{compliance.cultural} / {requirementLabel(compliance.requiredCultural)}</div>
+              <div className="mt-1 text-2xl font-bold text-ink">{compliance.cultural} / {requirementDenominator(compliance.requiredCultural)}</div>
             </div>
           </div>
           {compliance.requiredClinicalSupervision !== 0 && (
             <div className="mt-4 border-t border-line pt-4">
               <div className="text-sm text-muted">Clinical Supervision</div>
               <div className="mt-1 text-2xl font-bold text-ink">
-                {compliance.clinicalSupervision} / {requirementLabel(compliance.requiredClinicalSupervision)}
+                {compliance.clinicalSupervision} / {requirementDenominator(compliance.requiredClinicalSupervision)}
               </div>
             </div>
           )}
-          {compliance.status === "unknown" ? (
+          {/* Same precedence as the badge. This branch deliberately does NOT
+              link /admin/schedules: the figures are probably already entered
+              there, and sending staff to retype them over a transient read
+              failure is how a correct schedule row gets overwritten. */}
+          {schedulesUnavailable ? (
+            <p className="mt-3 text-xs text-muted">{REQUIREMENT_UNAVAILABLE_STAFF_NOTE}</p>
+          ) : compliance.status === "unknown" ? (
             <p className="mt-3 text-xs text-muted">
               ABCAC has not published the {compliance.unknownRequirements.join(", ")} for this
               credential, so renewal readiness cannot be scored. Set the figures in{" "}
