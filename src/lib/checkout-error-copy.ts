@@ -38,6 +38,16 @@ const DEFAULT_ALREADY_PAID = "This has already been paid. Refresh the page to se
 const DEFAULT_FALLBACK = "Payment could not start. Please try again, or contact ABCAC.";
 
 /**
+ * `workflow_required` means the product has a dedicated portal form
+ * (certification sync, reciprocity transfer, exam pre-registration) and the
+ * member pressed Pay without one. The route returns the portal path alongside
+ * the code; the caller renders that as a link, so the sentence here stays
+ * path-free and testable.
+ */
+const WORKFLOW_REQUIRED =
+  "This item is not paid for from this page. It is part of a form in your member portal, and payment is the last step of that form.";
+
+/**
  * True for codes where pressing the button again cannot help, because the
  * record is settled or closed. Callers use this to suppress a retry hint.
  */
@@ -86,6 +96,25 @@ export function checkoutErrorMessage(
     // genuinely the right advice and it works within seconds.
     case "checkout_in_progress":
       return "A payment for this is already being opened. Give it a moment and try again.";
+    // The payer form on the public product page. Both of these name the form,
+    // because the member's next action is in it.
+    case "payment_form_required":
+      return "Please complete the payment details form before continuing.";
+    case "payment_form_save_failed":
+      return "We could not securely save your payment details. Please try again, or contact ABCAC.";
+    // The printed certificate copy is a copy of a credential the member must
+    // already hold.
+    case "certification_required":
+      return "This item is only available once you hold an ABCAC certification. Please contact ABCAC if you believe that is wrong.";
+    // These three are NOT "nothing the member can do". Each names a step taken
+    // somewhere else in the portal, and the generic "try again" leaves the
+    // member pressing a button that cannot ever work.
+    case "workflow_required":
+      return WORKFLOW_REQUIRED;
+    case "application_required":
+      return "This fee is paid as part of an application. Start the application in your member portal first — payment is the last step of that form.";
+    case "application_type_mismatch":
+      return "This fee does not match the application it was opened from. Open that application in your member portal and pay from there.";
     default:
       return options.fallback ?? DEFAULT_FALLBACK;
   }

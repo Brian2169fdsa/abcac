@@ -489,6 +489,74 @@ export function invoiceSettledThroughStripe(invoice: InvoiceFigureRow): boolean 
 }
 
 /**
+ * A paid invoice `memberTotalPaidCents` holds OUT of the total: one whose
+ * Stripe reference is a value no payment provider could have issued.
+ *
+ * ── Why this case is neither of the other two ────────────────────────────────
+ * The total has exactly two inputs and this row belongs to neither:
+ *
+ *   • `invoiceSettledThroughStripe` is false for it, because that predicate
+ *     asks "is there a `payments` row behind this invoice, so adding it would
+ *     double-count?" and a fabricated reference answers no;
+ *   • the hand-marked branch is for an invoice with NO reference at all — the
+ *     office cheque staff recorded by hand, real money with no `payments` row.
+ *
+ * Without this guard the fabricated row fell through to the SECOND branch and
+ * was added as though it were that cheque: money we cannot show arrived,
+ * counted as cash that came in the door, under a tile labelled "money
+ * received". So it is excluded from both branches instead.
+ *
+ * ── The rule is the existing one, not a new prefix list ──────────────────────
+ * `isFabricatedPayment` → `paymentProvenance`, read off whichever of the
+ * `STRIPE_ID_FIELDS` the row carries (`invoices` carries two of the four:
+ * `stripe_payment_intent` since migration 001, `stripe_session_id` since 068).
+ * It is the SAME rule `memberInvoiceReceiptRefused`
+ * (src/lib/member-invoice-receipt.ts) and `adminInvoiceReceiptRefusal`
+ * (src/lib/admin-payment-provenance.ts) already apply to an invoice, so one
+ * invoice cannot be refused a receipt on one half of a page and counted as
+ * received money on the other.
+ *
+ * A hand-rolled `cs_demo_`/`cs_live_` test here would be the mistake those
+ * modules document: an allowlist short of `REAL_STRIPE_ID_PREFIXES` refuses
+ * REAL money (the 183 imported charges are `ch_…`, subscription renewals are
+ * `in_…`), and that is the failure direction nobody notices.
+ *
+ * ── REACHABILITY, stated rather than dressed up ──────────────────────────────
+ * This is a GUARD, not a live correction. The 63 fabricated `cs_demo_…` rows
+ * the owner keeps are in `payments`, not `invoices`, and no write path stamps a
+ * reference onto an invoice that is not Stripe's own: /api/stripe/invoice-
+ * checkout writes `session.id`, src/lib/checkout-settle.ts writes the session
+ * id and payment intent, and the automation engine's `mark_invoice_paid`
+ * (src/lib/automation/registry.ts) copies a session id only from a row that
+ * passed `isRealPayment` first. Nothing today produces the state this refuses.
+ */
+function invoiceReferenceCannotBeReal(invoice: InvoiceFigureRow): boolean {
+  return isFabricatedPayment(invoice);
+}
+
+/**
+ * The paid invoices `memberTotalPaidCents` held back, so a surface can SAY it
+ * left money out instead of printing a total that merely got smaller.
+ *
+ * Derived from the same predicate and the same `status` test as the total
+ * itself, so the words beside the number and the number cannot drift.
+ */
+export function memberInvoicesHeldBack(invoices: InvoiceFigureRow[]): {
+  count: number;
+  cents: number;
+} {
+  let count = 0;
+  let total = 0;
+  for (const invoice of invoices) {
+    if (normalized(invoice.status) !== "paid") continue;
+    if (!invoiceReferenceCannotBeReal(invoice)) continue;
+    count += 1;
+    total += cents(invoice.amount_cents);
+  }
+  return { count, cents: total };
+}
+
+/**
  * ONE member's "total paid", in cents: the figure the member sees on
  * /account/invoices and staff see on the member-detail page.
  *
@@ -499,8 +567,11 @@ export function invoiceSettledThroughStripe(invoice: InvoiceFigureRow): boolean 
  * seeded demo money. So:
  *
  *   • payments contribute net of refunds, real rows only (`computeRevenue`);
- *   • invoices contribute ONLY when marked paid with no Stripe reference —
- *     the hand-marked ones, which have no `payments` row to double-count.
+ *   • invoices contribute ONLY when marked paid with NO Stripe reference —
+ *     the hand-marked ones, which have no `payments` row to double-count;
+ *   • a paid invoice whose reference no provider could have issued contributes
+ *     NOTHING — see `invoiceReferenceCannotBeReal`. It is not Stripe-settled
+ *     and it is not an office cheque; it is money we cannot show happened.
  *
  * An invoice paid off-platform and never recorded anywhere still cannot
  * appear; nothing in the data knows about it.
@@ -513,6 +584,9 @@ export function memberTotalPaidCents(args: {
   let fromHandMarkedInvoices = 0;
   for (const invoice of args.invoices) {
     if (normalized(invoice.status) !== "paid") continue;
+    // Counted as cash in the door only when there is no reference to doubt and
+    // no `payments` row to double-count. Both other shapes fall out here.
+    if (invoiceReferenceCannotBeReal(invoice)) continue;
     if (invoiceSettledThroughStripe(invoice)) continue;
     fromHandMarkedInvoices += cents(invoice.amount_cents);
   }

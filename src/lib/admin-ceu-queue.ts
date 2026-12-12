@@ -28,6 +28,7 @@
  * (a route module may not export arbitrary consts).
  */
 
+import type { AdminListWindow } from "@/lib/admin-list-window";
 import { logAndMask } from "@/lib/member-safe-error";
 
 /** Shown to staff when the queue itself could not be read. Never the empty state. */
@@ -112,6 +113,35 @@ export interface CeuQueueView {
   rows: CeuQueueRow[];
   pending: number;
   loadError: string | null;
+}
+
+/**
+ * The queue from its two bounded windows.
+ *
+ * ── Why the queue is read as two windows and not one ───────────────────────
+ * The page used to ask for every row of `ceu_records` and sort them here.
+ * PostgREST applies a row ceiling and answers an over-large request with a
+ * silent prefix of the table, so that read was returning an unknown subset —
+ * and because the only ordering available in the query is `submitted_at`, the
+ * subset it returned was the NEWEST records. Pending-first sorting afterwards
+ * cannot rescue that: the oldest pending submission, the one a member has been
+ * waiting on longest, is exactly the row that falls past the cut. It would sit
+ * there forever, on a page that reported a clear desk.
+ *
+ * So pending and decided are read separately: pending oldest-first, decided
+ * newest-first, each bounded to one page and each with the database's own exact
+ * count. `sortCeuQueue` still decides the order of what is shown, `pending` is
+ * now the true outstanding total rather than the length of a window, and a
+ * failure on either read is the load sentence, never an empty queue.
+ */
+export function ceuQueueWindows(
+  pendingWindow: AdminListWindow<CeuQueueRow>,
+  decidedWindow: AdminListWindow<CeuQueueRow>,
+): CeuQueueView {
+  const loadError = pendingWindow.loadError ?? decidedWindow.loadError;
+  if (loadError) return { rows: [], pending: 0, loadError };
+  const view = ceuQueueView({ data: [...pendingWindow.rows, ...decidedWindow.rows], error: null });
+  return { ...view, pending: pendingWindow.total };
 }
 
 export function ceuQueueView(result: { data: unknown; error: unknown }): CeuQueueView {

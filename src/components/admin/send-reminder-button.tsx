@@ -4,6 +4,7 @@ import { useState, useTransition } from "react";
 import { Bell } from "lucide-react";
 import { runMemberReminders } from "@/app/(admin)/admin/members/[id]/reminder-actions";
 import { ReadOnlyNotice, useCanWrite } from "@/components/admin/admin-capabilities";
+import { adminActionMessage } from "@/lib/admin-action-error";
 
 /**
  * "Run reminders now" — triggers the reminder engine for this member on demand.
@@ -31,7 +32,7 @@ function SendReminderButtonControl({ memberId }: { memberId: string }) {
         setMsg(res.note);
       } else {
         setIsError(true);
-        setMsg(`Couldn't run reminders: ${res.error}`);
+        setMsg(adminActionMessage(res.error));
       }
     });
   }

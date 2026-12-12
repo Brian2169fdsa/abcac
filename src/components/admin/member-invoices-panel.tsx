@@ -1,6 +1,11 @@
 import { InvoicesStatusChip } from "@/components/account/invoices-status-chip";
 import { formatDate as fmt } from "@/lib/format";
-import { computeRevenue, invoicesOutstandingCents, memberTotalPaidCents } from "@/lib/figures";
+import {
+  computeRevenue,
+  invoicesOutstandingCents,
+  memberInvoicesHeldBack,
+  memberTotalPaidCents,
+} from "@/lib/figures";
 import { adminExclusionNote, adminPaymentFlag } from "@/lib/admin-payment-provenance";
 import { PaymentProvenanceBadge } from "@/components/admin/payment-provenance-badge";
 
@@ -26,6 +31,18 @@ import { PaymentProvenanceBadge } from "@/components/admin/payment-provenance-ba
  * printed on the panel rather than left for someone to discover by comparing
  * two screens. THE rule is stated once in
  * src/lib/admin-payment-provenance.ts.
+ *
+ * SAME OBLIGATION, INVOICE SIDE. "Total paid" also holds out a paid invoice
+ * whose Stripe reference is one Stripe could not have issued: it is neither a
+ * portal payment (whose `payments` row is already counted) nor an office cheque
+ * (which carries no reference at all), so counting it would put money nothing
+ * shows arrived under a tile labelled "money received". The note beside the
+ * tiles says so, for the same reason it says what the payments side left out —
+ * a total that merely got smaller is the failure direction nobody notices. The
+ * count and the amount come from `memberInvoicesHeldBack`, the same rule and
+ * the same status test as the total itself. No current write path produces such
+ * an invoice (the fabricated rows the owner keeps are in `payments`), so this
+ * is a guard, not a live correction.
  */
 
 export interface MemberInvoice {
@@ -80,6 +97,14 @@ export function MemberInvoicesPanel({
   const hiddenFromMember = payments.filter(
     (p) => adminPaymentFlag(p)?.provenance === "fabricated",
   ).length;
+  // And what it left out on the INVOICES side. A paid invoice whose reference
+  // no provider could have issued is neither Stripe-settled nor an office
+  // cheque, so `memberTotalPaidCents` counts nothing for it — and a total that
+  // merely got smaller, with nothing said, is the failure direction nobody
+  // notices. Same predicate and same `status` test as the total, so the words
+  // and the number come from one rule. Nothing in production reaches this yet:
+  // the fabricated rows the owner keeps are in `payments`, not `invoices`.
+  const invoicesHeldBack = memberInvoicesHeldBack(invoices);
 
   return (
     <div className="space-y-6">
@@ -108,7 +133,7 @@ export function MemberInvoicesPanel({
 
       {/* Said here, beside the tiles, because "Total paid" is the number an
           admin quotes to a member on the phone. */}
-      {exclusionNote && (
+      {(exclusionNote || invoicesHeldBack.count > 0) && (
         <p className="rounded-xl border border-accent/30 bg-accent/[0.04] px-4 py-3 text-xs font-semibold leading-5 text-accent">
           {exclusionNote}
           {hiddenFromMember > 0 && (
@@ -117,6 +142,16 @@ export function MemberInvoicesPanel({
               {hiddenFromMember} of them {hiddenFromMember === 1 ? "is" : "are"}{" "}
               seeded and the member does not see {hiddenFromMember === 1 ? "it" : "them"} on
               their own Invoices page, so their row count is lower than the one above.
+            </>
+          )}
+          {invoicesHeldBack.count > 0 && (
+            <>
+              {" "}
+              {`Also held out of this total: ${money(invoicesHeldBack.cents)} across ` +
+                `${invoicesHeldBack.count} invoice${invoicesHeldBack.count === 1 ? "" : "s"} ` +
+                "marked paid whose Stripe reference is one Stripe could not have issued, so " +
+                "nothing shows the money arrived — neither a payment taken through the portal " +
+                "nor an office cheque. Find the payment in Stripe, or correct the invoice."}
             </>
           )}
         </p>

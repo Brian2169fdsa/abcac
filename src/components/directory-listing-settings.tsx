@@ -26,7 +26,16 @@ export function DirectoryListingSettings({ optOut }: { optOut: boolean }) {
       if (!res.ok) {
         // Roll back the optimistic toggle on failure.
         setListed(!nextListed);
-        setErr("Could not save your directory preference. Please try again.");
+        // The action's sentence, when it has one. It is already member-safe —
+        // updateDirectoryListing runs every database detail through logAndMask
+        // — and it distinguishes "try again" from "ABCAC has no profile row for
+        // this sign-in", which no amount of retrying will fix. The local
+        // fallback stays for the "unauthorized" case, which is a code, not copy.
+        setErr(
+          res.error && res.error !== "unauthorized"
+            ? res.error
+            : "Could not save your directory preference. Please try again.",
+        );
         return;
       }
       setMsg(

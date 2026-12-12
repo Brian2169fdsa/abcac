@@ -24,6 +24,7 @@ import {
   requirementsFromSchedule,
   standingNote,
   CeuLike,
+  REQUIREMENT_UNAVAILABLE_LABEL,
 } from "@/lib/ceu-compliance";
 import { countOutstandingRequiredDocuments, type ChecklistDocument } from "@/lib/document-checklist";
 import { CERT_SCHEDULE_SELECT, type CertSchedule, findScheduleFor, computeDueFromExpiration } from "@/lib/schedules";
@@ -389,6 +390,11 @@ export default async function AccountPage() {
     accountStatus: planAccountStatus,
     certifications: planCerts,
     ceuCompliance,
+    // The CEU step's own sentence, same rule as the "CEUs Completed" tile and
+    // the banner above it: a `cert_schedules` read that FAILED is not a
+    // requirement ABCAC has not published. Without this the rail still said so,
+    // under a banner admitting the page could not read it.
+    ceuRequirementReadable: !schedulesUnavailable,
     missingDocuments: openDocRequests,
     outstandingChecklistDocuments: outstandingRequiredDocs,
     formerHolder,
@@ -495,13 +501,24 @@ export default async function AccountPage() {
           />
           <KpiCard
             label="CEUs Completed"
-            value={`${ceuCompliance.totalApproved} / ${requirementLabel(ceuCompliance.requiredTotal)}`}
+            // "N / not set" is a score against nothing. With the requirement
+            // table unreadable there is no denominator to print at all.
+            value={
+              schedulesUnavailable
+                ? "—"
+                : `${ceuCompliance.totalApproved} / ${requirementLabel(ceuCompliance.requiredTotal)}`
+            }
             sub={
               ceuCompliance.remaining !== null
                 ? `${ceuCompliance.remaining} hour${ceuCompliance.remaining !== 1 ? "s" : ""} remaining`
-                : ceuStanding === "none"
-                  ? "No credential yet — nothing to renew"
-                  : "Requirement not yet set by ABCAC"
+                : // The banner above already says the requirement table could
+                  // not be read; this tile must not then blame ABCAC for not
+                  // publishing one. Same rule as /account/ceus.
+                  schedulesUnavailable
+                  ? REQUIREMENT_UNAVAILABLE_LABEL
+                  : ceuStanding === "none"
+                    ? "No credential yet — nothing to renew"
+                    : "Requirement not yet set by ABCAC"
             }
             progress={ceuCompliance.percent ?? undefined}
           />
@@ -535,7 +552,11 @@ export default async function AccountPage() {
       {agentWorkspaceEnabled && (
         <Section title="Your Certification Insights" compact>
           <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_320px]">
-            <MemberAgentPanel ceu={ceuCompliance} tasks={openMemberTasks} />
+            <MemberAgentPanel
+              ceu={ceuCompliance}
+              tasks={openMemberTasks}
+              requirementReadable={!schedulesUnavailable}
+            />
             <TaskRail
               tasks={openMemberTasks.map((t) => ({
                 id: t.id,

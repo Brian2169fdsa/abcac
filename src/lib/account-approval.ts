@@ -149,6 +149,32 @@ export interface AccountApprovalNotice {
   actionLabel: string;
 }
 
+/**
+ * Whether the portal shell shows the approval banner on `pathname`.
+ *
+ * The banner is the one piece of portal chrome that carries a LINK, so it is
+ * also the only way out of the restricted portal. It used to be suppressed on
+ * /account/onboarding outright — and that is the only page the gate lets a
+ * not-yet-approved account open, so the way out was hidden precisely where it
+ * was the only thing on offer. A member in `under_review` had nowhere to click
+ * at all: the sidebar's single link points at the page they are on, the portal
+ * renders no footer, /account/messages is behind the gate, and the
+ * change-request widget answers a member 403.
+ *
+ * The real rule is narrower than "not on onboarding": hide the banner only when
+ * its own action would send the member to the page they are already reading.
+ * That still skips it for `registration_incomplete` and `changes_requested` on
+ * /account/onboarding, where the form below IS the action it names, and it
+ * keeps it for every state whose action is /contact.
+ */
+export function showsApprovalBanner(
+  notice: AccountApprovalNotice | null,
+  pathname: string,
+): boolean {
+  if (!notice) return false;
+  return notice.actionHref !== pathname;
+}
+
 /** The member-facing copy for a state. `null` for an approved account — there is
  *  nothing to tell someone whose portal is already open. Never includes a
  *  database error or an internal status string. */
@@ -188,15 +214,22 @@ export function describeAccountApproval(
         actionLabel: "Finish registration",
       };
     case "under_review":
+      // The action is /contact, not /account/onboarding. A member waiting on
+      // review can reach exactly one portal page — onboarding — and the panel
+      // there replaces the form with a status message, so "Review what you
+      // submitted" pointed at the page they were already on and showed them
+      // none of it. /contact is public (the middleware gates only /account and
+      // /admin), so it is reachable while the account is closed, and it is the
+      // only way out of the wait that does not depend on staff acting first.
       return {
         state,
         label: "Awaiting ABCAC approval",
         headline: "Your account is awaiting ABCAC approval",
         detail:
-          "ABCAC staff are reviewing your registration and the certification numbers you reported. You will be emailed when your account is approved, and the full portal opens here.",
+          "ABCAC staff are reviewing your registration and the certification numbers you reported. You will be emailed when your account is approved, and the full portal opens here. If you need to reach someone in the meantime, contact ABCAC.",
         tone: "warning",
-        actionHref: "/account/onboarding",
-        actionLabel: "Review what you submitted",
+        actionHref: "/contact",
+        actionLabel: "Contact ABCAC",
       };
     case "changes_requested":
       return {

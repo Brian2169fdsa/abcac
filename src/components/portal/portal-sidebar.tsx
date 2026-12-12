@@ -11,12 +11,22 @@ import { paymentsEnabled } from "@/lib/feature-flags";
 const PAID_ONLY_HREFS = new Set(["/account/certification-sync", "/account/payments"]);
 
 /**
- * What a not-yet-approved member can reach while staff review the account.
+ * What a not-yet-approved member is OFFERED while staff review the account.
  *
  * Only /account/onboarding: the approval gate in middleware.ts (see
  * APPROVAL_GATE_EXEMPT_PATHS in @/lib/account-approval) redirects everything
  * else under /account straight back to it, so the "Home" and "Account Settings"
  * links this list used to carry were dead ends that bounced the member.
+ *
+ * THE GATE IS A CEILING, NOT A FLOOR. It also exempts /account/forms and
+ * /account/certification-sync, and this list deliberately does not offer them:
+ * both start work a member whose registration may yet be sent back should not
+ * be invited into — a certification packet, and a Certification Sync request
+ * that carries a fee (see CHECKOUT_ENFORCES_APPROVAL, which records that the
+ * Stripe route does not check account_status at all). A member who needs one of
+ * them before approval still has the link ABCAC sent them; nothing here blocks
+ * the path. tests/member-write-truth.test.ts pins this list to the single entry
+ * so widening it is a decision someone makes on purpose.
  */
 const RESTRICTED_NAV: PortalNavGroup[] = [
   { heading: "Getting started", items: [{ label: "Your Registration", href: "/account/onboarding" }] },

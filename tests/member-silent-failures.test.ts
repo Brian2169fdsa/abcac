@@ -49,6 +49,11 @@ import * as React from "react";
 
 import { makeClient, type FakeClient, type Op, type QueryResult } from "./helpers/supabase-fake";
 import { blankComments } from "./helpers/supabase-queries";
+import {
+  collapse,
+  resolveSourceAllowlist,
+  type SourceOccurrence,
+} from "./helpers/source-occurrence-allowlist";
 
 const ROOT = path.join(__dirname, "..");
 const read = (rel: string) => readFileSync(path.join(ROOT, rel), "utf8");
@@ -681,12 +686,15 @@ function memberFacingFiles(): string[] {
 
 /**
  * Every `const <destructuring> = <something with await>` in a file, as
- * { line, binding }. Comments are blanked first so a commented-out example
- * cannot register, and the scan is bracket-balanced so an array destructure
- * off `Promise.all([...])` and a ternary (`= x ? await a : b`) are both read.
+ * { line, binding, initializer }. Comments are blanked first so a commented-out
+ * example cannot register, and the scan is bracket-balanced so an array
+ * destructure off `Promise.all([...])` and a ternary (`= x ? await a : b`) are
+ * both read. The initializer comes back because the allowlist below is keyed on
+ * the statement's text rather than on its line number, and `{ data: x }` alone
+ * repeats within a file where `= await admin.from("applications")...` does not.
  */
-function awaitBindings(code: string): { line: number; binding: string }[] {
-  const out: { line: number; binding: string }[] = [];
+function awaitBindings(code: string): { line: number; binding: string; initializer: string }[] {
+  const out: { line: number; binding: string; initializer: string }[] = [];
   const OPEN = "([{";
   const CLOSE = ")]}";
   for (let i = 0; i < code.length; i += 1) {
@@ -725,7 +733,7 @@ function awaitBindings(code: string): { line: number; binding: string }[] {
     }
     const initializer = code.slice(k, stop);
     if (/\bawait\b/.test(initializer)) {
-      out.push({ line: code.slice(0, i).split("\n").length, binding });
+      out.push({ line: code.slice(0, i).split("\n").length, binding, initializer });
     }
   }
   return out;
@@ -736,29 +744,83 @@ function dataGroups(binding: string): string[] {
   return (binding.match(/\{[^{}]*\}/g) ?? []).filter((g) => /\bdata\b/.test(g));
 }
 
+/** One unguarded read: `text` is its whole statement, which is what pins it. */
+interface UnguardedRead extends SourceOccurrence {
+  /** The `{ data: x }` group that has no `error` beside it. */
+  group: string;
+}
+
+/**
+ * Every member-facing read that does not bind `error`, in scan order — the one
+ * enumeration the sweep and the allowlist are both read against, so they cannot
+ * disagree about what is live.
+ */
+function unguardedReads(): UnguardedRead[] {
+  const out: UnguardedRead[] = [];
+  for (const file of memberFacingFiles()) {
+    const code = blankComments(read(file));
+    const slashed = file.split(path.sep).join("/");
+    for (const { line, binding, initializer } of awaitBindings(code)) {
+      const statement = collapse(`const ${binding} ${initializer}`);
+      for (const group of dataGroups(binding)) {
+        if (/\berror\b/.test(group)) continue;
+        out.push({ file: slashed, line, text: statement, group: collapse(group) });
+      }
+    }
+  }
+  return out;
+}
+
 /**
  * Reads whose `error` is deliberately NOT destructured, each with the reason.
  * Anything not on this list must bind `error` beside `data` — which is what
  * makes a newly added unguarded read fail this test rather than ship.
+ *
+ * Keyed `<repository-relative file> :: <the whole const statement>`, whitespace
+ * collapsed, and `<file> #2 :: <statement>` for the second of two identical
+ * statements in one file. It used to be keyed `<file>:<line>`, and a four-line
+ * import addition moved the testing-registration-form read from :86 to :89,
+ * which failed twice over — the read looked unguarded and unlisted, and the
+ * entry looked stale — for an edit that touched neither. The statement text
+ * pins one read just as tightly, moves and re-wraps with it, and goes stale
+ * when the read itself is rewritten, which is exactly when the reason below has
+ * to be read again. The resolver, and the proof that an identical twin is not
+ * waved through, are in tests/helpers/source-occurrence-allowlist.ts and
+ * tests/admin-action-token-copy.test.ts.
  */
 const ALLOWED_UNGUARDED: Record<string, string> = {
-  "src/app/(portal)/account/certification-sync/save-certification-sync.ts:47":
-    "server ACTION, not a render: the member gets an explicit masked failure from logAndMask at :105, never an empty state.",
-  "src/app/(portal)/account/certification-sync/save-certification-sync.ts:79":
-    "server action pre-check; the same masked failure path as above.",
-  "src/app/(portal)/account/testing/testing-registration-form.tsx:86":
-    "client component reading its own auth user before checkout; failure surfaces inline on the form.",
-  "src/app/(portal)/account/forms/actions.ts:96":
-    "server action pre-check; every branch returns a masked sentence to the member.",
-  "src/app/(portal)/account/forms/actions.ts:219":
-    "server action pre-check; returns a masked sentence, never an empty state.",
-  "src/app/(portal)/account/forms/actions.ts:281":
-    "server action pre-check; returns a masked sentence, never an empty state.",
-  "src/app/(portal)/account/forms/actions.ts:301":
-    "server action pre-check; returns a masked sentence, never an empty state.",
-  "src/app/(portal)/account/forms/actions.ts:417":
-    "server action pre-check; returns a masked sentence, never an empty state.",
+  // The two certification-sync save reads that used to sit here are gone: both
+  // now bind `error`. Their reasons conceded the defect — "the refusal names
+  // the member's selection rather than the read, so the cause is wrong" and "a
+  // failed read is indistinguishable from a missing row" — which is a wrong
+  // sentence told to a member confidently, not an exemption. The certifications
+  // read answers a failure with "we could not check your certifications" and
+  // the lookup with "we could not open your saved ... request", neither of
+  // which asserts anything about the selection or the record; "select at least
+  // two" and "request not found" are still returned where they are true. See
+  // tests/cert-sync-refusal-cause.test.ts.
+  "src/app/(portal)/account/testing/testing-registration-form.tsx :: const { data: auth } = await supabase.auth.getUser()":
+    "client component reading its own auth user before checkout; a failed read yields no user and the next line throws MemberMessageError(\"Your session expired...\"), which the form shows inline — it cannot read as an empty state.",
+  'src/app/(portal)/account/forms/actions.ts :: const { data: testingRequest } = await admin.from("testing_requests").select("id").eq("id", input.testingRequestId).eq("member_id", memberId).maybeSingle()':
+    "server ACTION ownership pre-check: a failed read takes the `if (!testingRequest)` branch, which returns \"Select one of your own exam pre-registrations.\" — the member is refused in a sentence, never shown an empty list as the truth.",
+  'src/app/(portal)/account/forms/actions.ts :: const { data: application } = await admin.from("applications").select("id,status,member_notes").eq("id", input.applicationId).eq("member_id", memberId).maybeSingle()':
+    "server ACTION pre-check before inviting a signer: a failed read takes the `if (!application || ...)` branch, which returns \"Save the application before inviting a signer.\" — an explicit refusal, never an empty state.",
+  // The two signer-invitation reads that used to sit here (revoke and resend)
+  // now bind `error` and separate "we could not look it up" from "that
+  // invitation does not exist" — see src/lib/signer-invitation.ts.
+  'src/app/(portal)/account/forms/actions.ts :: const { data: application } = await admin.from("applications").select("id").eq("id", input.applicationId).eq("member_id", memberId).maybeSingle()':
+    "server ACTION pre-check before reading a paper upload into a packet: a failed read takes the `if (!application)` branch, which returns \"Save your packet before we read your upload into it.\" — an explicit refusal, never an empty state.",
 };
+
+/** Enumerated once: the resolver matches these objects, not copies of them. */
+const UNGUARDED = unguardedReads();
+
+const ALLOWED = resolveSourceAllowlist(UNGUARDED, ALLOWED_UNGUARDED, {
+  noun: "unguarded member-facing read",
+  fix: "Either the read now binds `error` and the entry should go, or it does not and the "
+    + "entry's reason has to be checked against the statement as it now reads before it is "
+    + "re-keyed to it. Do not re-key an entry without reading what it now exempts.",
+});
 
 describe("every member-facing read handles its own error", () => {
   const files = memberFacingFiles();
@@ -786,18 +848,8 @@ describe("every member-facing read handles its own error", () => {
   });
 
   it("no read in src/app/(portal) or src/app/api/account drops its error", () => {
-    const offenders: string[] = [];
-    for (const file of files) {
-      const code = blankComments(read(file));
-      for (const { line, binding } of awaitBindings(code)) {
-        for (const group of dataGroups(binding)) {
-          if (/\berror\b/.test(group)) continue;
-          const key = `${file.split(path.sep).join("/")}:${line}`;
-          if (ALLOWED_UNGUARDED[key]) continue;
-          offenders.push(`${key}  ${group.replace(/\s+/g, " ").trim()}`);
-        }
-      }
-    }
+    const offenders = UNGUARDED.filter((r) => !ALLOWED.isAllowed(r))
+      .map((r) => `${r.file}:${r.line}  ${r.group}  in  ${r.text}${ALLOWED.noteFor(r)}`);
     expect(
       offenders,
       "a member-facing read must destructure `error` and say so on the page, "
@@ -807,17 +859,36 @@ describe("every member-facing read handles its own error", () => {
   });
 
   it("the allowlist has no stale entries", () => {
-    const live = new Set<string>();
-    for (const file of files) {
-      const code = blankComments(read(file));
-      for (const { line, binding } of awaitBindings(code)) {
-        for (const group of dataGroups(binding)) {
-          if (!/\berror\b/.test(group)) live.add(`${file.split(path.sep).join("/")}:${line}`);
-        }
-      }
-    }
-    for (const key of Object.keys(ALLOWED_UNGUARDED)) {
-      expect(live.has(key), `${key} is allowlisted but no longer unguarded — drop the entry`).toBe(true);
+    expect(
+      ALLOWED.stale,
+      "An entry no longer names an unguarded read. Moving the read down its file does "
+        + "NOT do this, and nor does re-wrapping its query chain — the key is the "
+        + "statement's text, not its line number — so one of these reads now binds "
+        + "`error`, was deleted, or was rewritten into something its reason may no longer "
+        + "describe.",
+    ).toEqual([]);
+    // One entry, one read: nothing is exempt by accident.
+    expect(ALLOWED.resolvedCount).toBe(Object.keys(ALLOWED_UNGUARDED).length);
+  });
+
+  it("no allowlist entry is ambiguous or malformed", () => {
+    // Two identical statements in one file is the one case a text key cannot
+    // tell apart. An entry that does not say which one it means exempts
+    // NEITHER and is reported here, so a second unguarded read that happens to
+    // read exactly like an allowlisted one cannot slip through.
+    expect(ALLOWED.ambiguous, "An allowlist entry does not pin one read.").toEqual([]);
+    expect(
+      ALLOWED.malformed,
+      "An allowlist key is not `<file> :: <the const statement>` — a bare `<file>:<line>` "
+        + "among them.",
+    ).toEqual([]);
+  });
+
+  it("every allowlisted read carries a reason, not a shrug", () => {
+    for (const [entry, reason] of Object.entries(ALLOWED_UNGUARDED)) {
+      expect(reason.length, entry).toBeGreaterThan(80);
+      // The reason has to say what the member gets instead of an empty state.
+      expect(reason, entry).toMatch(/refus|throws|returns|explicit/i);
     }
   });
 

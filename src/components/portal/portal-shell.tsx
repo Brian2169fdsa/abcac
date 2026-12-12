@@ -6,7 +6,7 @@ import { PortalTopbar } from "@/components/portal/portal-topbar";
 import { PortalSidebar } from "@/components/portal/portal-sidebar";
 import { ApprovalStatusBanner } from "@/components/portal/approval-status-banner";
 import { cn } from "@/lib/utils";
-import type { AccountApprovalNotice } from "@/lib/account-approval";
+import { showsApprovalBanner, type AccountApprovalNotice } from "@/lib/account-approval";
 import type { Notification } from "@/lib/notifications";
 
 /**
@@ -96,9 +96,11 @@ export function PortalShell({
 
         {/* Main content */}
         <main id="main" className="min-w-0 flex-1 px-4 py-5 md:px-8 md:py-8 lg:ml-[280px]">
-          {/* Approval status, on every page a pending account can reach. Skipped
-              on /account/onboarding, which states it in full on the form itself. */}
-          {approval && pathname !== "/account/onboarding" ? <ApprovalStatusBanner notice={approval} /> : null}
+          {/* Approval status, on every page a not-yet-approved account can
+              reach. showsApprovalBanner (in @/lib/account-approval, where it is
+              unit-tested) is the rule: skip it only when its own action would
+              send the member to the page they are already reading. */}
+          {approval && showsApprovalBanner(approval, pathname) ? <ApprovalStatusBanner notice={approval} /> : null}
           {children}
         </main>
       </div>

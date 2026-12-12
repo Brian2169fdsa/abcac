@@ -3,6 +3,7 @@
 import { useState, useTransition } from "react";
 import { voidInvoice } from "./invoice-actions";
 import { ReadOnlyNotice, useCanWrite } from "@/components/admin/admin-capabilities";
+import { adminActionMessage } from "@/lib/admin-action-error";
 
 // Staff-facing void control on Admin → Invoices & Receipts.
 //
@@ -57,7 +58,7 @@ function VoidInvoiceButtonControl({ invoiceId }: { invoiceId: string }) {
             if (res.ok) {
               setDone(true);
             } else {
-              setError(ERROR_TEXT[res.error] ?? res.error);
+              setError(ERROR_TEXT[res.error] ?? adminActionMessage(res.error));
               setArmed(false);
             }
           })

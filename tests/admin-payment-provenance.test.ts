@@ -623,7 +623,14 @@ describe("issueRefund refuses a fabricated row early, before Stripe", () => {
   it("changes NOTHING for a real charge — it still refunds", async () => {
     setup(realRow({ stripe_payment_intent: "pi_3Zz9y8X7w6V5u4", stripe_charge_id: HISTORY_CHARGE }));
     const res = await issueRefund("pay-real", { amount: 321 });
-    expect(res).toEqual({ ok: true, refundId: "re_fixture", amountCents: 32100, full: true });
+    expect(res).toEqual({
+      ok: true,
+      refundId: "re_fixture",
+      amountCents: 32100,
+      full: true,
+      // A real charge refunds AND our own payments row takes the update.
+      recorded: true,
+    });
     expect(refundsCreate).toHaveBeenCalledTimes(1);
   });
 

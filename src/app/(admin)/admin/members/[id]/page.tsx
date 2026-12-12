@@ -2,7 +2,13 @@ import { optionalUserId } from "@/lib/auth/current-user";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { computeCompliance, requirementLabel, requirementsFromSchedule } from "@/lib/ceu-compliance";
+import {
+  computeCompliance,
+  requirementLabel,
+  requirementsFromSchedule,
+  REQUIREMENT_UNAVAILABLE_LABEL,
+  REQUIREMENT_UNAVAILABLE_STAFF_NOTE,
+} from "@/lib/ceu-compliance";
 import { CERT_SCHEDULE_SELECT, type CertSchedule, findScheduleFor, computeDueFromExpiration } from "@/lib/schedules";
 import { buildMemberPlan, type AccountStatus } from "@/lib/member-plan";
 import { ViewFileButton } from "@/components/view-file-button";
@@ -77,6 +83,33 @@ async function safeList<T = any>(p: PromiseLike<{ data: T[] | null; error: unkno
   }
 }
 
+/**
+ * `safeList`, plus the one bit it throws away: WHETHER the read failed.
+ *
+ * `safeList` returns [] for both "the table is empty" and "the query errored",
+ * which is fine for a list this page merely renders — an empty table reads as
+ * "No records" either way. It is not fine for `cert_schedules`, because an
+ * empty schedule list is what makes `computeCompliance` report "unknown", and
+ * "unknown" is printed as a sentence about what ABCAC has not published. Use
+ * this wherever the DIFFERENCE between empty and unreadable is stated in
+ * words rather than just left blank.
+ */
+async function safeListWithStatus<T = any>(
+  p: PromiseLike<{ data: T[] | null; error: unknown }>,
+): Promise<{ rows: T[]; readFailed: boolean }> {
+  try {
+    const { data, error } = await p;
+    if (error) {
+      console.error("[admin/members/[id]] safeListWithStatus query failed:", error);
+      return { rows: [], readFailed: true };
+    }
+    return { rows: data ?? [], readFailed: false };
+  } catch (err) {
+    console.error("[admin/members/[id]] safeListWithStatus threw:", err);
+    return { rows: [], readFailed: true };
+  }
+}
+
 async function safeOne<T = any>(p: PromiseLike<{ data: T | null; error: unknown }>): Promise<T | null> {
   try {
     const { data, error } = await p;
@@ -146,7 +179,7 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
     reciprocity,
     messages,
     invoices,
-    schedules,
+    schedulesRead,
     tasks,
   ] = await Promise.all([
     safeList(sb.from("employment_records").select("*").eq("member_id", memberId).order("start_date", { ascending: false })),
@@ -169,8 +202,11 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
     safeList(sb.from("messages").select("*").eq("member_id", memberId).order("created_at", { ascending: false })),
     safeList(sb.from("invoices").select("*").eq("member_id", memberId).order("created_at", { ascending: false })),
     // Per-credential renewal rules (cert_schedules, migration 016). Read-only;
-    // degrades to [] when the table/rows are absent → 40/3/3 default applies.
-    safeList(
+    // degrades to [] when the table/rows are absent → requirement "not set".
+    // Read WITH its failure status: the member's plan below states the
+    // difference between a requirement ABCAC has not published and one this
+    // page could not read, and [] alone cannot tell them apart.
+    safeListWithStatus(
       sb
         .from("cert_schedules")
         .select(CERT_SCHEDULE_SELECT),
@@ -186,6 +222,26 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
         .order("created_at", { ascending: false }),
     ),
   ]);
+
+  const schedules = schedulesRead.rows;
+  /** The requirement table could not be READ — not "ABCAC has not set one". */
+  const schedulesUnavailable = schedulesRead.readFailed;
+
+  /**
+   * The denominator for every CEU figure in the staff-facing card below.
+   *
+   * `requirementLabel(null)` prints "not set", which is an assertion about
+   * ABCAC's own configuration. When the read FAILED that assertion is
+   * unfounded — the schedule row may be there and correct — and it is the one
+   * staff can act on wrongly, by retyping a figure that already exists. So
+   * print an em dash instead: the numerator is the member's own approved
+   * hours, which read fine, and the dash says only that there is no figure
+   * here to divide them by. The badge and the sentence below carry the reason.
+   * Same choice the member's own dashboard already makes for its CEU tile
+   * (src/app/(portal)/account/page.tsx), rather than a second spelling of it.
+   */
+  const requirementDenominator = (value: number | null) =>
+    schedulesUnavailable ? "—" : requirementLabel(value);
 
   // CEU denominators come from the member's actual credential. Mirror the member
   // dashboard / CEU page: use the soonest-expiring active credential's schedule
@@ -260,6 +316,10 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
     accountStatus: planAccountStatus,
     certifications: planCerts,
     ceuCompliance: compliance,
+    // Same rule as the member's own dashboard: the step may not tell the
+    // member (or the staff member reading their plan) that ABCAC has not
+    // published a requirement this page failed to read.
+    ceuRequirementReadable: !schedulesUnavailable,
     missingDocuments: openDocRequests,
     // Same checklist the member's own dashboard and Documents page show.
     outstandingChecklistDocuments: countOutstandingRequiredDocuments(
@@ -362,7 +422,16 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
         description="Everything the owner used to track in ClickUp — this member's standing, what's due, and their documents — all from Supabase."
       >
         <div className="grid gap-6 lg:grid-cols-2">
-          <MemberProgressPanel certs={certs as any[]} compliance={compliance} applications={applications as any[]} />
+          {/* Same read-failure signal the CEU card below consumes. Without it
+              this panel's CEU tile read "0 / not set hrs" under "Requirement
+              not set by ABCAC", contradicting the card's own amber "Could not
+              be loaded" badge a few hundred pixels further down. */}
+          <MemberProgressPanel
+            certs={certs as any[]}
+            compliance={compliance}
+            applications={applications as any[]}
+            requirementReadable={!schedulesUnavailable}
+          />
           <MemberDuePanel
             certs={certs as any[]}
             docRequests={docRequests as any[]}
@@ -510,7 +579,17 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
         <div className="mb-4 rounded-xl border border-line bg-surface p-5">
           <div className="flex items-center justify-between gap-4">
             <span className="font-semibold">Renewal compliance</span>
-            {compliance.status === "unknown" ? (
+            {/* A FAILED READ IS NOT AN ABSENT REQUIREMENT, AND IT IS CHECKED
+                FIRST. An unreadable `cert_schedules` is exactly what makes
+                `compliance.status` "unknown" and `requiredTotal` null, so the
+                "not set" branch below would otherwise swallow it — the same
+                precedence requirementClaim() gives "unavailable" over
+                "unpublished" in lib/ceu-compliance. Amber, because in this
+                repo a load fault is amber and an absence is slate or red
+                (src/app/(portal)/account/certification-sync/page.tsx). */}
+            {schedulesUnavailable ? (
+              <span className="inline-flex items-center rounded-full border border-amber-300 bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-900">{REQUIREMENT_UNAVAILABLE_LABEL}</span>
+            ) : compliance.status === "unknown" ? (
               <span className="inline-flex items-center rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-700" title={`Not set by ABCAC: ${compliance.unknownRequirements.join(", ")}`}>Requirement not set</span>
             ) : compliance.compliant ? (
               <span className="inline-flex items-center rounded-full bg-green-100 px-3 py-1 text-xs font-semibold text-green-800">Compliant{compliance.requirementsConfirmed ? "" : " (provisional)"}</span>
@@ -521,7 +600,7 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
           <div className="mt-4 grid gap-4 sm:grid-cols-4">
             <div>
               <div className="text-sm text-muted">Approved hours</div>
-              <div className="mt-1 text-2xl font-bold text-ink">{compliance.totalApproved} / {requirementLabel(compliance.requiredTotal)}</div>
+              <div className="mt-1 text-2xl font-bold text-ink">{compliance.totalApproved} / {requirementDenominator(compliance.requiredTotal)}</div>
             </div>
             <div>
               <div className="text-sm text-muted">Hours remaining</div>
@@ -529,22 +608,28 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
             </div>
             <div>
               <div className="text-sm text-muted">Ethics</div>
-              <div className="mt-1 text-2xl font-bold text-ink">{compliance.ethics} / {requirementLabel(compliance.requiredEthics)}</div>
+              <div className="mt-1 text-2xl font-bold text-ink">{compliance.ethics} / {requirementDenominator(compliance.requiredEthics)}</div>
             </div>
             <div>
               <div className="text-sm text-muted">Cultural Diversity</div>
-              <div className="mt-1 text-2xl font-bold text-ink">{compliance.cultural} / {requirementLabel(compliance.requiredCultural)}</div>
+              <div className="mt-1 text-2xl font-bold text-ink">{compliance.cultural} / {requirementDenominator(compliance.requiredCultural)}</div>
             </div>
           </div>
           {compliance.requiredClinicalSupervision !== 0 && (
             <div className="mt-4 border-t border-line pt-4">
               <div className="text-sm text-muted">Clinical Supervision</div>
               <div className="mt-1 text-2xl font-bold text-ink">
-                {compliance.clinicalSupervision} / {requirementLabel(compliance.requiredClinicalSupervision)}
+                {compliance.clinicalSupervision} / {requirementDenominator(compliance.requiredClinicalSupervision)}
               </div>
             </div>
           )}
-          {compliance.status === "unknown" ? (
+          {/* Same precedence as the badge. This branch deliberately does NOT
+              link /admin/schedules: the figures are probably already entered
+              there, and sending staff to retype them over a transient read
+              failure is how a correct schedule row gets overwritten. */}
+          {schedulesUnavailable ? (
+            <p className="mt-3 text-xs text-muted">{REQUIREMENT_UNAVAILABLE_STAFF_NOTE}</p>
+          ) : compliance.status === "unknown" ? (
             <p className="mt-3 text-xs text-muted">
               ABCAC has not published the {compliance.unknownRequirements.join(", ")} for this
               credential, so renewal readiness cannot be scored. Set the figures in{" "}

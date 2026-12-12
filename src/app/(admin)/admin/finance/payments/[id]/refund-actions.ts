@@ -9,6 +9,7 @@ import {
   resolveRefundVoidRun,
   REFUND_VOID_RULE_VERSION,
   REFUND_VOID_WORKFLOW,
+  REFUND_GATE_UNRECORDED,
 } from "@/lib/automation/workflows/refund-void";
 import { adminRefundRefusal } from "@/lib/admin-payment-provenance";
 
@@ -28,7 +29,23 @@ import { adminRefundRefusal } from "@/lib/admin-payment-provenance";
 // admin_audit_log → revalidatePath. The client never carries authorization.
 
 export type RefundResult =
-  | { ok: true; refundId: string; amountCents: number; full: boolean }
+  | {
+      ok: true;
+      refundId: string;
+      amountCents: number;
+      full: boolean;
+      /**
+       * Whether OUR `payments` row was updated to match the refund Stripe
+       * accepted. False means the money moved but this database did not
+       * record it, so Finance still shows the old figure until Stripe's
+       * `charge.refunded` webhook lands. The refund is real either way, which
+       * is why this is a successful result and not an error — but staff are
+       * told, because an unqualified "Full refund issued" next to an unchanged
+       * Finance total is the kind of disagreement nobody chases until it is a
+       * reconciliation problem.
+       */
+      recorded: boolean;
+    }
   | { ok: false; error: string };
 
 const PAYMENT_PAGE = (id: string) => `/admin/finance/payments/${id}`;
@@ -171,6 +188,18 @@ export async function issueRefund(
     anomalies: full ? [] : ["partial_refund"],
   });
 
+  // The gate is only a gate if it was actually written. `recordRefundVoidIntent`
+  // returns null when that insert failed, and this is the one code path that
+  // moves money out of ABCAC's Stripe account — so it stops here rather than
+  // refunding with `automation_run_id: null` in the audit log and an empty
+  // `abcac_automation_run_id` in Stripe's own metadata. The header above and
+  // the panel's own sentence to staff ("the decision is recorded in the
+  // automation run history and the audit log") both promise this ordering;
+  // before this check they were promises the code did not keep.
+  //
+  // Refusing costs a retry. Proceeding costs a refund nobody can account for.
+  if (!runId) return { ok: false, error: REFUND_GATE_UNRECORDED };
+
   let refundId: string;
   try {
     const refund = await stripe.refunds.create(
@@ -229,8 +258,11 @@ export async function issueRefund(
       ...(full ? { status: "refunded" } : {}),
     })
     .eq("id", payment.id);
+  const recorded = !updateError;
   if (updateError) {
-    // The refund DID go through — never report failure, but make it loud.
+    // The refund DID go through — never report failure, but make it loud, and
+    // carry the fact back to the caller so staff see it too. Logging alone put
+    // this only where no admin looks.
     console.error("refund recorded at Stripe but payments update failed:", updateError.message);
   }
 
@@ -251,12 +283,20 @@ export async function issueRefund(
         reason,
         note,
         stripe_refund_id: refundId,
+        // Our own row did not take the update, so the entry says so rather
+        // than leaving payload_after asserting a state nothing wrote.
+        ...(recorded ? {} : { payments_row_updated: false }),
       },
       decision_tier: "escalate",
       rule_version: REFUND_VOID_RULE_VERSION,
       automation_run_id: runId,
       payload_before: { status: payment.status, amount_refunded_cents: alreadyRefunded },
-      payload_after: { status: full ? "refunded" : payment.status, amount_refunded_cents: refundedTotal },
+      // The state the row is actually in now. When the update above failed the
+      // row still holds the "before" values, and an audit trail that claims a
+      // change nothing made is worse than no entry at all.
+      payload_after: recorded
+        ? { status: full ? "refunded" : payment.status, amount_refunded_cents: refundedTotal }
+        : { status: payment.status, amount_refunded_cents: alreadyRefunded },
     });
   } catch {
     /* best-effort */
@@ -265,5 +305,5 @@ export async function issueRefund(
   revalidatePath(PAYMENT_PAGE(payment.id));
   revalidatePath(FINANCE_PAGE);
   if (payment.member_id) revalidatePath(`/admin/members/${payment.member_id}`);
-  return { ok: true, refundId, amountCents, full };
+  return { ok: true, refundId, amountCents, full, recorded };
 }

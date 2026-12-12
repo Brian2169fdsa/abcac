@@ -186,9 +186,14 @@ describe("the member cell", () => {
 describe("the page itself", () => {
   const source = read("src/app/(admin)/admin/ceus/page.tsx");
 
-  it("destructures the read's error instead of discarding it", () => {
-    expect(source).toMatch(/const \{ data, error \} = await sb/);
-    expect(source).toContain("ceuQueueView({ data, error })");
+  it("binds the error on both reads instead of discarding it", () => {
+    // The queue is now read as two bounded windows — pending oldest-first and
+    // decided newest-first — and `adminListWindow` binds each read's error
+    // before `ceuQueueWindows` turns the pair into the view. `ceuQueueView`
+    // below is still the classifier, sorter and counter it always was.
+    expect(source).toContain("ceuQueueWindows(pendingWindow, decidedWindow)");
+    expect(source).toContain('context: "admin/ceus:pending"');
+    expect(source).toContain('context: "admin/ceus:decided"');
     // The old shape, which is the whole defect.
     expect(source).not.toMatch(/const \{ data \} = await sb/);
   });

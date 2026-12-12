@@ -6,28 +6,61 @@ import {
   matchLegacyRecords,
   type LegacyMemberRecord,
 } from "@/lib/legacy-members";
+import { AdminListPager } from "@/components/admin/admin-list-pager";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { formatDate as fmt } from "@/lib/format";
+import {
+  adminListHref,
+  adminListPage,
+  adminListRange,
+  adminListWindow,
+} from "@/lib/admin-list-window";
 
 export const dynamic = "force-dynamic";
 
-export default async function AdminApprovals() {
+export default async function AdminApprovals({
+  searchParams,
+}: {
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const sp = (await searchParams) ?? {};
+  const page = adminListPage(sp.page);
+  const { from, to } = adminListRange(page);
+
   const sb = createSupabaseServerClient();
-  const { data } = await sb
+  // Bounded, counted, and its error bound. This read dropped the error, so a
+  // refused or failed read printed "No accounts awaiting approval." — which is
+  // exactly how a cleared queue looks — to the person whose job is to clear it.
+  // The bound is explicit for the same reason it is everywhere else in the
+  // console: PostgREST answers an over-large request with a silent prefix, and
+  // oldest-first ordering means the prefix it keeps is the longest-waiting
+  // signups, so the ones it drops are the newest. `id` is the tiebreaker so the
+  // window cannot shuffle between loads.
+  const result = await sb
     .from("profiles")
-    .select("*, certifications(cert_type,cert_number,status)")
+    .select("*, certifications(cert_type,cert_number,status)", { count: "exact" })
     .eq("account_status", "pending")
     .not("account_submitted_at", "is", null)
-    .order("account_submitted_at", { ascending: true });
-  const rows = data ?? [];
+    .order("account_submitted_at", { ascending: true })
+    .order("id", { ascending: true })
+    .range(from, to);
+  const list = adminListWindow<any>(result, { page, context: "admin/approvals:list" });
+  const rows = list.rows;
 
   // Legacy roster matching: does this signup correspond to a historical
   // ABCAC record? (Table may not exist until migration 042 runs — degrade.)
+  //
+  // This is reference data matched in memory rather than a list on the screen,
+  // so it stays whole. The explicit 5000-row bound is kept and now ordered, so
+  // that if the roster ever did exceed it the SAME 5000 records would be
+  // matched against on every load instead of an arbitrary set that changes
+  // between page views. The roster is far smaller than that today.
   let legacyRecords: LegacyMemberRecord[] = [];
   try {
     const { data: legacy } = await sb
       .from("legacy_members")
       .select("id,first_name,last_name,email,cert_type,cert_number,expiration_date,claimed_by")
+      .order("id", { ascending: true })
       .limit(5000);
     legacyRecords = (legacy ?? []) as LegacyMemberRecord[];
   } catch { /* migration 042 not applied yet */ }
@@ -46,7 +79,7 @@ export default async function AdminApprovals() {
           </thead>
           <tbody>
             {rows.length === 0 ? (
-              <tr><td colSpan={6} className="px-5 py-8 text-center text-muted">No accounts awaiting approval.</td></tr>
+              <tr><td colSpan={6} className="px-5 py-8 text-center text-muted">{list.loadError ?? "No accounts awaiting approval."}</td></tr>
             ) : rows.map((p: any) => {
               const certs = (p.certifications ?? []).filter((c: any) => c.status === "pending")
                 .map((c: any) => `${c.cert_type}${c.cert_number ? ` (${c.cert_number})` : ""}`).join(", ") || "—";
@@ -115,6 +148,15 @@ export default async function AdminApprovals() {
           </tbody>
         </table>
       </div>
+      {!list.loadError && (
+        <AdminListPager
+          list={list}
+          noun="account awaiting approval"
+          nounPlural="accounts awaiting approval"
+          prevHref={page > 1 ? adminListHref("/admin/approvals", sp, "page", page - 1) : null}
+          nextHref={page < list.lastPage ? adminListHref("/admin/approvals", sp, "page", page + 1) : null}
+        />
+      )}
     </>
   );
 }

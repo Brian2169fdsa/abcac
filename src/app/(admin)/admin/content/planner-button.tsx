@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { runPlannerNow } from "./actions";
 import type { PlanRunResult } from "@/lib/content/plan-runner";
 import { ReadOnlyNotice, useCanWrite } from "@/components/admin/admin-capabilities";
+import { adminActionMessage } from "@/lib/admin-action-error";
 
 function PlannerButtonControl() {
   const [pending, startTransition] = useTransition();
@@ -20,7 +21,7 @@ function PlannerButtonControl() {
     startTransition(async () => {
       const res = await runPlannerNow();
       if (res.ok) setResult(res.result);
-      else setError(res.error);
+      else setError(adminActionMessage(res.error));
     });
   }
 

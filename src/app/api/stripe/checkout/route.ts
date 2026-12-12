@@ -13,6 +13,7 @@ import {
   productRequiresHeldCertification,
 } from "@/lib/portal-routing";
 import { sessionStampTarget } from "@/lib/payment-linkage";
+import { reportStampFailure } from "@/lib/checkout-stamp-log";
 import {
   attachSessionToReservation,
   releaseCheckoutReservation,
@@ -495,7 +496,20 @@ export async function POST(req: Request) {
         expiresAt: reservationExpiryFromStripe(session.expires_at),
       });
     }
-    await admin.from("payment_submissions").update({ status: "checkout_created", stripe_session_id: session.id }).eq("id", paymentSubmission.id);
+    // Destructured, not discarded: supabase-js resolves a failed update, so
+    // `await` alone threw this error away. A lost `checkout_created` leaves the
+    // intake row looking as though the member never opened checkout, which is
+    // what the reconcile sweep reads.
+    const { error: submissionStampError } = await admin
+      .from("payment_submissions")
+      .update({ status: "checkout_created", stripe_session_id: session.id })
+      .eq("id", paymentSubmission.id);
+    if (submissionStampError) {
+      reportStampFailure(
+        { table: "payment_submissions", recordId: paymentSubmission.id, sessionId: session.id },
+        submissionStampError,
+      );
+    }
     // Stamp the Checkout session on the WORKFLOW record itself, not only on the
     // intake row, so the admin detail page for that record shows a session id
     // the moment checkout opens. Admin → Exam Pre-Registration used to read
@@ -517,9 +531,23 @@ export async function POST(req: Request) {
           .eq("id", stamp.id);
         if (stamp.scopeToMember) update = update.eq("member_id", memberId);
         if (stamp.requireStatus) update = update.eq("status", stamp.requireStatus);
-        await update;
-      } catch (stampError) {
-        console.error(`${stamp.table} session stamp skipped`, stampError);
+        // The `catch` below never fired: supabase-js RESOLVES a failed query.
+        // Until migration 068 is applied, `applications` and `invoices` have no
+        // `stripe_session_id` column at all, so every stamp on the two record
+        // types that take the most money failed here and logged nothing.
+        const { error: stampError } = await update;
+        if (stampError) {
+          reportStampFailure(
+            { table: stamp.table, recordId: stamp.id, sessionId: session.id },
+            stampError,
+          );
+        }
+      } catch (stampThrown) {
+        // Still reachable for a genuine transport failure, which does reject.
+        reportStampFailure(
+          { table: stamp.table, recordId: stamp.id, sessionId: session.id },
+          stampThrown,
+        );
       }
     }
     return NextResponse.json({ url: session.url });

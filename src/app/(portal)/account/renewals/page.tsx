@@ -12,7 +12,11 @@ import {
   requirementLabel,
   requirementsFromSchedule,
   standingNote,
+  requirementClaim,
+  CREDENTIALS_UNAVAILABLE_NOTE,
   REQUIREMENT_PROVISIONAL_NOTE,
+  REQUIREMENT_UNAVAILABLE_LABEL,
+  REQUIREMENT_UNAVAILABLE_NOTE,
 } from "@/lib/ceu-compliance";
 import {
   CERT_SCHEDULE_SELECT,
@@ -125,7 +129,20 @@ export default async function RenewalsPage() {
   const primaryCredential = governing?.cert_type ?? null;
   const primarySchedule = findScheduleFor(schedules, primaryCredential);
   const compliance = computeCompliance(ceuRecords, requirementsFromSchedule(primarySchedule));
-  const unknown = compliance.status === "unknown";
+  // WHICH of the four things this page may say. Both `standing` and
+  // `compliance.status` are computed from reads that may have failed: a failed
+  // certifications read leaves `allCerts` as [] and so reports standing "none"
+  // ("no credential to renew yet"), and a failed cert_schedules read leaves
+  // `schedules` as [] and so reports "unknown" ("requirement not yet set").
+  // Neither is knowable from an unreadable table, so the claim comes from
+  // `loadError` — the only signal that distinguishes empty from unreadable.
+  const claim = requirementClaim({
+    readFailed: loadError !== null,
+    standing,
+    status: compliance.status,
+  });
+  const unreadable = claim === "unavailable";
+  const unknown = claim === "unpublished";
   /** The one state where "ABCAC has not published it yet" is actually true. */
   const unsetForHolder = unknown && standing === "active";
 
@@ -153,7 +170,11 @@ export default async function RenewalsPage() {
         <div className="rounded-xl border border-line bg-surface p-6">
           <div className="flex items-center justify-between gap-4">
             <h2 className="font-display text-lg font-bold">CEU readiness for renewal</h2>
-            {standing === "none" ? (
+            {unreadable ? (
+              <span className="inline-flex items-center rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-700">
+                {REQUIREMENT_UNAVAILABLE_LABEL}
+              </span>
+            ) : standing === "none" ? (
               <span className="inline-flex items-center rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-700">
                 No credential to renew yet
               </span>
@@ -171,7 +192,9 @@ export default async function RenewalsPage() {
               </span>
             )}
           </div>
-          {unknown ? (
+          {unreadable ? (
+            <p className="mt-3 text-sm text-muted">{REQUIREMENT_UNAVAILABLE_NOTE}</p>
+          ) : unknown ? (
             <p className="mt-3 text-sm text-muted">
               {standingNote(standing)}
               {unsetForHolder ? (
@@ -188,6 +211,10 @@ export default async function RenewalsPage() {
           {!unknown && !compliance.requirementsConfirmed && (
             <p className="mt-3 text-sm text-muted">{REQUIREMENT_PROVISIONAL_NOTE}</p>
           )}
+          {/* NO SCORE WHERE THERE IS NOTHING TO SCORE AGAINST: each column
+              prints `hours / requirement`, which with an unreadable requirement
+              is "0 / not set" under a banner saying the page could not be read. */}
+          {unreadable ? null : (
           <div className="mt-4 grid gap-4 sm:grid-cols-3">
             <div>
               <div className="text-sm text-muted">Hours remaining</div>
@@ -221,11 +248,12 @@ export default async function RenewalsPage() {
               )}
             </div>
           </div>
+          )}
           {/* Clinical Supervision only applies to credentials whose schedule
               asks for it (CCS: 6 hours). Shown when the row says so, or when
               the row leaves it unset, never as a bare "0 / 0" and never to
               someone with no credential on file (same gate as /account/ceus). */}
-          {compliance.requiredClinicalSupervision !== 0 && standing !== "none" && (
+          {!unreadable && compliance.requiredClinicalSupervision !== 0 && standing !== "none" && (
             <div className="mt-4 border-t border-line pt-4">
               <div className="text-sm text-muted">Clinical Supervision</div>
               <div className="mt-1 font-display text-2xl font-bold text-ink">
@@ -254,6 +282,14 @@ export default async function RenewalsPage() {
           <h2 className="mb-3 font-display text-lg font-bold">Active certifications</h2>
           {certs.length === 0 ? (
             <div className="rounded-xl border border-line bg-surface p-8 text-center">
+              {/* An unreadable certifications table is not an empty one. Both
+                  branches below are claims about what the member holds, and
+                  one of them sends a CAC holder to file a NEW initial
+                  application. Neither may be printed on a failed read. */}
+              {unreadable ? (
+                <p className="text-muted">{CREDENTIALS_UNAVAILABLE_NOTE}</p>
+              ) : (
+                <>
               {/* A lapsed holder also has no ACTIVE certification, but telling
                   them to start an initial application contradicts
                   /account/certification, which pre-selects recertification to
@@ -288,6 +324,8 @@ export default async function RenewalsPage() {
                     </Link>
                     .
                   </p>
+                </>
+              )}
                 </>
               )}
             </div>

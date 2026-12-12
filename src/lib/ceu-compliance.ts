@@ -455,3 +455,153 @@ export function standingNote(standing: CredentialStanding): string {
   }
   return REQUIREMENT_UNSET_NOTE;
 }
+
+// ── The fourth state: the read itself did not answer ─────────────────────────
+//
+// The three sentences above are each TRUE of a member in one of the three
+// states, and every one of them is a claim — about what ABCAC has published,
+// or about what the member holds. None of them may be printed when the reads
+// that decide WHICH state this is never answered.
+//
+// supabase-js RESOLVES a failed query. A `cert_schedules` read that comes back
+// `{ data: null, error }` leaves the caller's schedule list `[]`, which is
+// byte-for-byte what "ABCAC has published no schedule" looks like, so
+// `computeCompliance` reports status "unknown" and the CEU surfaces printed
+// "ABCAC has not published the renewal requirement for your credential yet" —
+// directly above their own banner admitting the page could not be read. That
+// is not hypothetical: migration 066 adds three of the columns
+// CERT_SCHEDULE_SELECT asks for and is unapplied in production, so the read
+// fails and this is the sentence members read today.
+//
+// A failed `certifications` read does the same thing one step earlier:
+// `governingCredential([])` reports standing "none", and the page tells a CAC
+// holder they do not hold an ABCAC credential yet.
+//
+// So the failure is named here as a fourth claim, it OUTRANKS the other three,
+// and it asserts nothing. Callers derive it from whether their reads reported
+// an error — never from the emptiness of the data, which is exactly the signal
+// that cannot tell these states apart.
+
+/**
+ * Which claim about a member's CE requirement a surface is entitled to make.
+ *
+ * - "unavailable"   — a read failed. Assert nothing; print no score.
+ * - "no-credential" — nothing on file. Nothing to renew yet.
+ * - "unpublished"   — they hold a credential whose requirement ABCAC has not set.
+ * - "published"     — there is a real figure to measure against.
+ */
+export type RequirementClaim = "unavailable" | "no-credential" | "unpublished" | "published";
+
+export interface RequirementClaimInput {
+  /** True when ANY read the claim depends on reported an error. */
+  readFailed: boolean;
+  /** From governingCredential() — meaningless when `readFailed`. */
+  standing: CredentialStanding;
+  /** From computeCompliance() — meaningless when `readFailed`. */
+  status: ComplianceStatus;
+}
+
+export function requirementClaim(input: RequirementClaimInput): RequirementClaim {
+  // First, because `standing` and `status` are both derived from the reads that
+  // failed: an empty list is not evidence of anything.
+  if (input.readFailed) return "unavailable";
+  if (input.standing === "none") return "no-credential";
+  if (input.status === "unknown") return "unpublished";
+  return "published";
+}
+
+/** True only where a printed figure would be a real score rather than a 0. */
+export function claimIsScored(claim: RequirementClaim): boolean {
+  return claim === "published";
+}
+
+/**
+ * Printed in place of the requirement when the read failed.
+ *
+ * It names the two claims it is REFUSING to make, because the member has just
+ * been shown an empty-looking page and both of the false readings are the
+ * plausible ones. Compare /account/certifications: "This is not a statement
+ * that ABCAC has issued you none."
+ */
+export const REQUIREMENT_UNAVAILABLE_NOTE =
+  "We could not load your CEU requirement just now, so nothing on this page is scored. That is not a statement that ABCAC has published no requirement, or that you hold no credential — your logged hours are safe on your record. Refresh in a moment.";
+
+/** Printed where a list of the member's credentials could not be read. */
+export const CREDENTIALS_UNAVAILABLE_NOTE =
+  "We could not load your certifications just now, so none are listed here. That is not a statement that you hold none — refresh in a moment.";
+
+/** Short label for a figure or badge that has no readable value. */
+export const REQUIREMENT_UNAVAILABLE_LABEL = "Could not be loaded";
+
+/**
+ * Printed as the "Earn your CEUs" step's detail when the requirement could not
+ * be READ (src/lib/member-plan.ts), in place of the sentence that blames ABCAC
+ * for not publishing one.
+ *
+ * Why this is not REQUIREMENT_UNAVAILABLE_NOTE: that note is scoped to the page
+ * it sits on ("nothing on this page is scored", "refresh in a moment"), and the
+ * plan is read back in two places that have no page to refresh — the
+ * member-facing assistant speaks it aloud (lib/assistant/member-tools.ts) and
+ * the staff console mirrors it (admin/members/[id]). Same refusal, named the
+ * same way, surface-neutral. Still no figure in it: the step prints the
+ * member's OWN approved hours immediately before this, and nothing else.
+ */
+export const REQUIREMENT_UNAVAILABLE_PLAN_NOTE =
+  "ABCAC's renewal requirement for your credential could not be loaded just now, so your hours are recorded but not scored. That is not a statement that ABCAC has published no requirement — try again in a moment.";
+
+/**
+ * Spoken or printed where the member's OWN CEU records could not be read.
+ *
+ * `(ceus as CeuLike[]) ?? []` turns an unreadable `ceu_records` into an empty
+ * one, and every figure downstream of it then reads 0 — "you have 0 approved
+ * hours" said to a member holding dozens, which is the hours-side twin of
+ * CREDENTIALS_UNAVAILABLE_NOTE's false reading. Named here, beside the other
+ * three refusals, and worded surface-neutrally because the member-facing
+ * assistant says it aloud where there is no page to refresh.
+ */
+export const CEU_HOURS_UNAVAILABLE_NOTE =
+  "Your CEU records could not be loaded just now, so no hours are reported here. That is not a statement that you have logged none — try again in a moment.";
+
+/**
+ * The STAFF-facing refusal, for the admin planning tools
+ * (lib/assistant/planning-tools.ts), where the reader is ABCAC rather than the
+ * member.
+ *
+ * Why it is not one of the member notes above: those speak to the member about
+ * their own record ("your hours are recorded but not scored"). The planning
+ * step they replace speaks to staff about ABCAC's own configuration, and told
+ * them to go and set figures that are almost certainly already set — the
+ * unapplied migration 066 makes CERT_SCHEDULE_SELECT fail on rows that are
+ * fully populated. So this sentence refuses that instruction by name, the way
+ * REQUIREMENT_UNAVAILABLE_NOTE refuses its own two false readings, and it
+ * quotes no figure: nothing on a failed read is scored.
+ *
+ * Not REQUIREMENT_UNAVAILABLE_STAFF_NOTE either (#236, the staff console's CEU
+ * card): that one is this sentence's sibling and refuses the same two actions,
+ * but it is written for a SCREEN — "the hours above are shown unscored",
+ * "Reload in a moment" — and a plan has neither. Same refusal, named per
+ * surface, which is how the three member notes above are organised too.
+ */
+export const REQUIREMENT_UNAVAILABLE_PLANNING_NOTE =
+  "ABCAC's own CEU requirement for this credential could not be read just now, so renewal readiness is not scored in this plan. That is not a statement that the figures are missing from Admin → Cert Schedules — do not re-enter them on the strength of this step. Build the plan again in a moment.";
+
+/**
+ * Printed in the STAFF console's CEU card when the requirement read failed
+ * (src/app/(admin)/admin/members/[id]/page.tsx).
+ *
+ * Why none of the three notes above fits. All of them address the MEMBER in the
+ * second person — "your CEU requirement", "your credential", "your logged hours
+ * are safe on your record". Printed in the staff console they would read as a
+ * claim about the staff member's own credential, and REQUIREMENT_UNAVAILABLE_NOTE
+ * additionally promises "nothing on this page is scored", which is false on a
+ * page that also scores payments, documents and applications.
+ *
+ * What this one has to do that none of them does: staff can ACT on the false
+ * reading. The branch it replaces sent them to /admin/schedules to enter
+ * figures that are probably already there, so the two actions the fault invites
+ * — overwriting a correct schedule row, and telling a member their credential
+ * carries no requirement — are named and refused here. No figure appears in it;
+ * the card prints the member's own approved hours beside it, and those read fine.
+ */
+export const REQUIREMENT_UNAVAILABLE_STAFF_NOTE =
+  "This member's renewal requirement could not be loaded just now, so the hours above are shown unscored. That is not a statement that ABCAC has published no requirement for this credential — do not edit the schedule, and do not tell the member their credential has no requirement, on the strength of this screen. Reload in a moment.";

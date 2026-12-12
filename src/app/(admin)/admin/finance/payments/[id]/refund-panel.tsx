@@ -8,6 +8,11 @@ import {
   REFUND_REFUSED_FABRICATED,
   REFUND_REFUSED_FABRICATED_TEXT,
 } from "@/lib/admin-payment-provenance";
+import {
+  REFUND_GATE_UNRECORDED,
+  REFUND_GATE_UNRECORDED_TEXT,
+} from "@/lib/automation/workflows/refund-void";
+import { adminActionMessage } from "@/lib/admin-action-error";
 
 // Staff-facing refund control on the payment detail page. The amount box is
 // optional: left blank it refunds everything still outstanding on the charge,
@@ -36,6 +41,9 @@ const ERROR_TEXT: Record<string, string> = {
   // for the braces: a row re-classified between render and submit still reads
   // as staff-facing copy rather than a Stripe API message.
   [REFUND_REFUSED_FABRICATED]: REFUND_REFUSED_FABRICATED_TEXT,
+  // The run that records the human decision could not be written, so the
+  // action stopped before Stripe. Staff need to know nothing moved.
+  [REFUND_GATE_UNRECORDED]: REFUND_GATE_UNRECORDED_TEXT,
 };
 
 function dollars(cents: number) {
@@ -58,7 +66,9 @@ export function RefundPanel({
   const [note, setNote] = useState("");
   const [confirmed, setConfirmed] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [done, setDone] = useState<{ amountCents: number; full: boolean } | null>(null);
+  const [done, setDone] = useState<{ amountCents: number; full: boolean; recorded: boolean } | null>(
+    null,
+  );
   const [pending, startTransition] = useTransition();
 
   function submit() {
@@ -66,12 +76,12 @@ export function RefundPanel({
     startTransition(async () => {
       const res = await issueRefund(paymentId, { amount: amount.trim() || null, reason, note });
       if (res.ok) {
-        setDone({ amountCents: res.amountCents, full: res.full });
+        setDone({ amountCents: res.amountCents, full: res.full, recorded: res.recorded });
         setConfirmed(false);
         setAmount("");
         setNote("");
       } else {
-        setError(ERROR_TEXT[res.error] ?? res.error);
+        setError(ERROR_TEXT[res.error] ?? adminActionMessage(res.error));
       }
     });
   }
@@ -160,10 +170,22 @@ export function RefundPanel({
       )}
 
       {done ? (
-        <p className="mt-4 text-sm font-semibold text-brand">
-          {done.full ? "Full refund" : "Partial refund"} of {dollars(done.amountCents)}{" "}
-          {currency.toUpperCase()} sent to Stripe. Reload to see the confirmed state.
-        </p>
+        <>
+          <p className="mt-4 text-sm font-semibold text-brand">
+            {done.full ? "Full refund" : "Partial refund"} of {dollars(done.amountCents)}{" "}
+            {currency.toUpperCase()} sent to Stripe. Reload to see the confirmed state.
+          </p>
+          {done.recorded ? null : (
+            // The refund is real; our own row is not yet. Saying so here is the
+            // difference between staff reconciling now and someone finding the
+            // disagreement in Finance much later.
+            <p className="mt-2 text-sm font-semibold text-accent">
+              Stripe accepted the refund, but this payment record could not be updated, so Finance
+              still shows the earlier refunded total. It should correct itself when Stripe&apos;s
+              confirmation arrives — if it has not, reconcile this payment by hand.
+            </p>
+          )}
+        </>
       ) : null}
     </section>
   );

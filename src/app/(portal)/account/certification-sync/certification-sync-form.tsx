@@ -10,6 +10,8 @@ import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { buildCertSyncPlan, type SyncEligibleCertification } from "@/lib/cert-sync";
 import { saveCertificationSync, type CertificationSyncInput } from "./save-certification-sync";
 import { formatDate as fmtDate } from "@/lib/format";
+import { checkoutErrorMessage } from "@/lib/checkout-error-copy";
+import { certSyncSavedNotice } from "@/lib/cert-sync-refusal-copy";
 
 const field = "h-11 w-full rounded-lg border border-line bg-bg px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";
 
@@ -25,6 +27,9 @@ type Details = {
   fullName?: string;
   phone?: string;
   plan?: StoredPlan | null;
+  /** The ticked credential ids, saved beside the plan — and the only record of
+   *  them when the server could not read the certifications to build one. */
+  selectedCertificationIds?: string[] | null;
   paperDocumentPath?: string | null;
   paperFileName?: string | null;
 };
@@ -59,7 +64,13 @@ export function CertificationSyncForm({
   const [mode, setMode] = useState<"digital" | "paper">(saved.submissionMode ?? preferredMode);
   const [fullName, setFullName] = useState(saved.fullName ?? profile.fullName);
   const [phone, setPhone] = useState(saved.phone ?? profile.phone);
-  const [selectedIds, setSelectedIds] = useState<string[]>(saved.plan?.items.map((item) => item.id) ?? []);
+  // The plan first, because it is what the member last saw priced; the bare
+  // ids when there is no plan, which is how a draft saved during a failed
+  // certifications read comes back with its boxes still ticked instead of
+  // clear. Ids the account no longer holds simply render no checkbox.
+  const [selectedIds, setSelectedIds] = useState<string[]>(
+    saved.plan?.items.map((item) => item.id) ?? saved.selectedCertificationIds ?? [],
+  );
   const [signatureName, setSignatureName] = useState(request?.signature_name ?? "");
   const [paperDocumentPath, setPaperDocumentPath] = useState(saved.paperDocumentPath ?? null);
   const [paperFileName, setPaperFileName] = useState(saved.paperFileName ?? null);
@@ -67,9 +78,53 @@ export function CertificationSyncForm({
   const [attested, setAttested] = useState(false);
   const [busy, setBusy] = useState<"save" | "submit" | "pay" | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  // Whether `message` is a save that only PARTLY landed. The save action says
+  // so with `incomplete`; certSyncSavedNotice turns it into the sentence and
+  // this flag, and the form only prints them.
+  const [messageUnavailable, setMessageUnavailable] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Whether `error` is a FAULT (a read or write that did not happen) rather
+  // than a refusal the member can act on. The save action says which; see the
+  // `unavailable` flag on CertificationSyncResult.
+  const [errorUnavailable, setErrorUnavailable] = useState(false);
 
   const pending = requestStatus === "submitted" || requestStatus === "under_review";
+
+  /**
+   * A successful save's own line. Green where the save landed in full, and the
+   * page's amber "we could not" where part of it did not — the same split as
+   * errorNotice below, because the cause is the same kind of thing and there
+   * is nothing in it for the member to correct. The green line is the whole
+   * problem this replaces: it said "You can safely leave and return later."
+   * over a draft the server had only partly stored.
+   *
+   * Only the editable form calls it. `incomplete` is set on the draft path
+   * alone, and the `pending` view renders only for a request already submitted
+   * or under review, so its own message line can never be one of these.
+   */
+  function messageNotice(margin: "mt-5") {
+    if (!message) return null;
+    return messageUnavailable ? (
+      <p role="status" className={`${margin} rounded-xl border border-amber-300 bg-amber-50 px-5 py-4 text-sm text-amber-900`}>{message}</p>
+    ) : (
+      <p className={`${margin} rounded-lg border border-success/30 bg-success/5 p-3 text-sm text-muted`}>{message}</p>
+    );
+  }
+
+  /**
+   * ABCAC's own split, as used by the page's load banner in ./page.tsx: amber
+   * for "we could not", red for something the member is being asked to fix.
+   * Rendering both in the same red line left the new wording as the only thing
+   * separating a database outage from a form error.
+   */
+  function errorNotice(margin: "mt-4" | "mt-5") {
+    if (!error) return null;
+    return errorUnavailable ? (
+      <p role="status" className={`${margin} rounded-xl border border-amber-300 bg-amber-50 px-5 py-4 text-sm text-amber-900`}>{error}</p>
+    ) : (
+      <p role="alert" className={`${margin} text-sm text-red-600`}>{error}</p>
+    );
+  }
 
   // Live preview computed the same way the server will compute it authoritatively
   // on save — nothing here is trusted for the actual charge.
@@ -127,7 +182,9 @@ export function CertificationSyncForm({
 
   async function save(status: "draft" | "submitted") {
     setError(null);
+    setErrorUnavailable(false);
     setMessage(null);
+    setMessageUnavailable(false);
     if (status === "submitted" && mode === "digital" && !attested) {
       setError("Confirm the certification and signature statement before submitting.");
       return null;
@@ -136,14 +193,30 @@ export function CertificationSyncForm({
     try {
       const uploaded = mode === "paper" ? await uploadPaperFile() : undefined;
       const result = await saveCertificationSync(payload(status, uploaded));
-      if (!result.ok) throw new Error(result.error);
+      // Not `throw new Error(result.error)`: the throw flattened a fault and a
+      // refusal into one red line, so "we could not check your certifications"
+      // looked exactly like "select at least two" and the member could only
+      // tell them apart by reading closely.
+      if (!result.ok) {
+        setError(result.error);
+        setErrorUnavailable(result.unavailable === true);
+        return null;
+      }
       setRequestId(result.id);
       setRequestStatus(result.status);
       setSavedPlan(result.plan);
-      setMessage(status === "draft" ? "Draft saved. You can safely leave and return later." : "Request submitted. Continue to secure payment to complete the request.");
+      // Not `status === "draft" ? ... : ...` any more. The status says what the
+      // member ASKED for; only the server knows what it stored. A draft saved
+      // while the certifications read was failing holds no plan, and that
+      // sentence promised the member they could close the tab on it.
+      const notice = certSyncSavedNotice(result);
+      setMessage(notice.text);
+      setMessageUnavailable(notice.unavailable);
       return { id: result.id, plan: result.plan };
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Unable to save your request.");
+      setErrorUnavailable(false);
+      setMessageUnavailable(false);
       return null;
     } finally {
       setBusy(null);
@@ -155,6 +228,8 @@ export function CertificationSyncForm({
     const months = plan?.totalMonths ?? savedPlan?.totalMonths;
     if (!months) return;
     setError(null);
+    setErrorUnavailable(false);
+    setMessageUnavailable(false);
     setBusy("pay");
     try {
       const response = await fetch("/api/stripe/checkout", {
@@ -166,13 +241,23 @@ export function CertificationSyncForm({
           syncApplicationId: id,
         }),
       });
-      const data = await response.json();
+      // `.catch` because the thrown SyntaxError from a non-JSON answer would
+      // reach the member verbatim through `reason.message` below.
+      const data = (await response.json().catch(() => ({}))) as { url?: string; error?: unknown };
       if (!response.ok || !data.url) {
-        if (["payments_not_configured", "price_not_found", "payments_paused"].includes(data.error)) {
+        if (["payments_not_configured", "price_not_found", "payments_paused"].includes(String(data.error))) {
           setMessage("Your request is saved and visible to ABCAC. Online payment is coming soon; staff can follow up without you re-entering the form.");
           return;
         }
-        throw new Error("Secure checkout could not be started. Your request is still saved.");
+        // Shared mapping (src/lib/checkout-error-copy.ts). Without it a member
+        // whose sync is already paid was told checkout had failed.
+        throw new Error(
+          checkoutErrorMessage(data.error, {
+            alreadyPaid:
+              "This certification sync has already been paid. Refresh this page to see its status.",
+            fallback: "Secure checkout could not be started. Your request is still saved.",
+          }),
+        );
       }
       window.location.href = data.url;
     } catch (reason) {
@@ -240,7 +325,7 @@ export function CertificationSyncForm({
         </div>
         {!paymentsEnabled && <div className="mt-6"><PaymentsPausedNotice compact /></div>}
         {message && <p className="mt-4 rounded-lg border border-line bg-surface p-3 text-sm text-muted">{message}</p>}
-        {error && <p className="mt-4 text-sm text-red-600">{error}</p>}
+        {errorNotice("mt-4")}
       </div>
     );
   }
@@ -315,8 +400,8 @@ export function CertificationSyncForm({
         </div>
       )}
 
-      {message && <p className="mt-5 rounded-lg border border-success/30 bg-success/5 p-3 text-sm text-muted">{message}</p>}
-      {error && <p className="mt-5 text-sm text-red-600">{error}</p>}
+      {messageNotice("mt-5")}
+      {errorNotice("mt-5")}
       <div className="mt-6 flex flex-col gap-3 sm:flex-row">
         <Button type="button" variant="outline" size="lg" onClick={() => save("draft")} disabled={busy !== null}>{busy === "save" ? <Loader2 className="h-5 w-5 animate-spin" aria-hidden /> : "Save draft"}</Button>
         <Button type="button" size="lg" onClick={submitAndPay} disabled={busy !== null || (mode === "digital" && !preview)}>

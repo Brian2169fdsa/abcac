@@ -1,3 +1,4 @@
+import { adminReadError } from "@/lib/admin-list-window";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import {
   computeCompliance,
@@ -84,22 +85,47 @@ export default async function AdminCompliancePage() {
     sb.from("cert_schedules").select(CERT_SCHEDULE_SELECT),
   ]);
 
-  const certRows = (certsRes.data ?? []) as CertRow[];
-  const ceuRows = (ceusRes.data ?? []) as CeuRow[];
-  const schedules = (schedulesRes.data ?? []) as CertSchedule[];
+  // Every one of these three reads is load-bearing for EVERY row, and
+  // supabase-js resolves a failed query: `(ceusRes.data ?? [])` discarded the
+  // error and left an empty array, which is not "no hours" — it is "we could
+  // not read the hours", and the table scored every member against it and
+  // printed "Behind" for the entire roster. That is the worst shape this
+  // defect takes anywhere in the console: not a blank screen staff can see
+  // through, but a confident, fabricated non-compliance finding on members who
+  // have met their requirement, on the screen renewal decisions are made from.
+  // A failed `certifications` read empties the table instead, and a failed
+  // `cert_schedules` read marks every published requirement "not set".
+  //
+  // So the page refuses to score anybody over a read it did not get. All
+  // three are bound before one is chosen to show, rather than `??`-chained:
+  // `??` would short-circuit and leave the second and third failures out of
+  // the server log, which is the only place anybody can see what went wrong.
+  const loadError =
+    [
+      adminReadError(certsRes, "admin/compliance:certifications"),
+      adminReadError(ceusRes, "admin/compliance:ceus"),
+      adminReadError(schedulesRes, "admin/compliance:schedules"),
+    ].find((message) => message !== null) ?? null;
+
+  const certRows = (loadError ? [] : (certsRes.data ?? [])) as CertRow[];
+  const ceuRows = (loadError ? [] : (ceusRes.data ?? [])) as CeuRow[];
+  const schedules = (loadError ? [] : (schedulesRes.data ?? [])) as CertSchedule[];
 
   // Unique member IDs that have at least one active certification
   const activeMemberIds = Array.from(new Set(certRows.map((c) => c.member_id)));
 
   // Fetch profiles for those members only
   let profileRows: ProfileRow[] = [];
+  let profilesError: string | null = null;
   if (activeMemberIds.length > 0) {
-    const { data } = await sb
+    const profilesRes = await sb
       .from("profiles")
       .select("id, first_name, last_name, email")
       .in("id", activeMemberIds);
-    profileRows = (data ?? []) as ProfileRow[];
+    profilesError = adminReadError(profilesRes, "admin/compliance:profiles");
+    profileRows = (profilesError ? [] : (profilesRes.data ?? [])) as ProfileRow[];
   }
+  const readError = loadError ?? profilesError;
 
   // Group CEU records by member_id
   const ceuByMember = ceuRows.reduce<Record<string, CeuLike[]>>((acc, row) => {
@@ -165,6 +191,13 @@ export default async function AdminCompliancePage() {
         CEU tracker and renewals all follow.
       </p>
 
+      {readError && (
+        <div className="mb-4 rounded-xl border border-amber-300 bg-amber-50 px-5 py-4 text-sm text-amber-900">
+          <strong>Nobody has been scored.</strong> {readError} Nothing below is a
+          compliance finding about any member — do not act on this screen, and do not
+          quote it to a member, until it has loaded.
+        </div>
+      )}
       {unsetCredentials.length > 0 && (
         <div className="mb-4 rounded-xl border border-amber-300 bg-amber-50 px-5 py-4 text-sm text-amber-900">
           <strong>Awaiting an ABCAC decision.</strong> No published CE requirement for{" "}
@@ -198,7 +231,9 @@ export default async function AdminCompliancePage() {
             {rows.length === 0 ? (
               <tr>
                 <td colSpan={7} className="px-5 py-8 text-center text-muted">
-                  No members with active certifications found.
+                  {readError
+                    ? "Compliance could not be read, so nothing is listed. This is not a statement that no member holds an active certification."
+                    : "No members with active certifications found."}
                 </td>
               </tr>
             ) : (

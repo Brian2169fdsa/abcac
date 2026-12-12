@@ -12,6 +12,14 @@ import {
   type PortalRole,
 } from "@/lib/auth/roles";
 import { changeMemberRole } from "@/app/(admin)/admin/members/[id]/cockpit-actions";
+import { adminActionMessage } from "@/lib/admin-action-error";
+
+// Role-specific copy, kept local because "superadmin" is the one thing the
+// generic access sentence cannot say. Every other token this control can get
+// back goes through adminActionMessage.
+const ROLE_ERRORS: Record<string, string> = {
+  forbidden: "Only a superadmin can change roles. Ask one to make this change.",
+};
 
 const field =
   "h-11 w-full rounded-lg border border-line bg-bg px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";
@@ -62,17 +70,7 @@ export function RoleManager({
         setFeedback({ ok: true, text: `Role updated to ${roleLabel(role)}.` });
         return;
       }
-      const text =
-        res.error === "cannot_change_self"
-          ? "You cannot change your own role."
-          : res.error === "forbidden"
-            ? "Only a superadmin can change roles."
-            : res.error === "confirmation_required"
-              ? "That change needs to be confirmed first."
-              : res.error === "not_found"
-                ? "That member no longer exists."
-                : "The role could not be updated. Please try again, and contact ABCAC if it keeps happening.";
-      setFeedback({ ok: false, text });
+      setFeedback({ ok: false, text: ROLE_ERRORS[res.error] ?? adminActionMessage(res.error) });
     });
   }
 
