@@ -17,6 +17,16 @@ function fmt(d: string | null) {
   return d ? new Date(d).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" }) : "—";
 }
 
+/**
+ * True when a credential has been pulled. Both halves are checked: `status` is
+ * plain text on this table and the revocation stamp (migration 059) is the
+ * durable record, so either one on its own is enough to treat the credential
+ * as revoked here.
+ */
+function isRevokedCert(c: { status?: string | null; revoked_at?: string | null }): boolean {
+  return c.status === "revoked" || Boolean(c.revoked_at);
+}
+
 /** Label/value pair used by the stacked mobile card layout. */
 function CertStatusPill({ status }: { status: string | null }) {
   if (status === "active")
@@ -26,15 +36,35 @@ function CertStatusPill({ status }: { status: string | null }) {
   return <span className="rounded-full bg-bg px-2.5 py-1 text-xs font-semibold text-muted">Expired</span>;
 }
 
-/** The uploaded certificate rendered beside its credential: image inline, PDF embedded, or a clear "none yet" frame. */
-function CertificatePreview({ url, kind, label }: { url: string | null; kind: "image" | "pdf" | "file" | "none"; label: string }) {
+/**
+ * The certificate document on file for a credential: the certificate ABCAC
+ * generated when it issued the credential, or the scan of a paper certificate
+ * if staff uploaded one. Rendered inline (image or PDF), with a clear frame
+ * when there is no document and an explicit frame for a revoked credential —
+ * a revoked credential never shows its certificate, because the document would
+ * read as a valid credential.
+ */
+function CertificatePreview({ url, kind, label }: { url: string | null; kind: "image" | "pdf" | "file" | "none" | "revoked"; label: string }) {
   const frame = "relative overflow-hidden rounded-lg border border-line bg-bg";
+  if (kind === "revoked") {
+    return (
+      <div className={`${frame} flex aspect-[11/8.5] w-full max-w-full items-center justify-center p-4 text-center`}>
+        <div>
+          <p className="text-sm font-semibold text-ink">This credential has been revoked</p>
+          <p className="mt-1 text-xs text-muted">
+            Its certificate and wallet card are no longer available, and it does not appear in the public
+            directory or verification lookup. Contact ABCAC with any questions.
+          </p>
+        </div>
+      </div>
+    );
+  }
   if (!url || kind === "none") {
     return (
       <div className={`${frame} flex aspect-[11/8.5] w-full max-w-full items-center justify-center p-4 text-center`}>
         <div>
-          <p className="text-sm font-semibold text-ink">No scanned certificate on file yet</p>
-          <p className="mt-1 text-xs text-muted">ABCAC will attach it here when issued. Your generated PDF certificate is available under Downloads.</p>
+          <p className="text-sm font-semibold text-ink">No certificate document on file for this credential</p>
+          <p className="mt-1 text-xs text-muted">You can download your certificate and wallet card as PDFs under Downloads.</p>
         </div>
       </div>
     );
@@ -83,15 +113,22 @@ export default async function CertificationsPage() {
   const rows = certs ?? [];
   const external = otherCerts ?? [];
 
-  // Short-lived signed URLs for the scanned certificate ABCAC uploaded for each
-  // credential (stored under the member's own folder, so the member's RLS-scoped
-  // client may sign it). Rendered inline next to the credential text.
+  // Short-lived signed URLs for the certificate document on file for each
+  // credential: the scan ABCAC uploaded if there is one, otherwise the
+  // certificate generated when the credential was issued. Both live under the
+  // member's own folder in the private member-documents bucket, so the
+  // member's RLS-scoped client may sign them. Rendered inline next to the
+  // credential text.
+  //
+  // A REVOKED credential is skipped entirely — no signed URL is minted for it,
+  // so the certificate document cannot be fetched from this page at all.
   const previews: Record<string, { url: string; kind: "image" | "pdf" | "file" }> = {};
   await Promise.all(
     rows
-      .filter((c) => typeof c.certificate_url === "string" && c.certificate_url)
-      .map(async (c) => {
-        const path = c.certificate_url as string;
+      .filter((c) => !isRevokedCert(c))
+      .map((c) => ({ c, path: (c.certificate_url || c.generated_certificate_path) as string | null }))
+      .filter((entry): entry is { c: typeof rows[number]; path: string } => typeof entry.path === "string" && entry.path.length > 0)
+      .map(async ({ c, path }) => {
         const { data } = await supabase.storage.from("member-documents").createSignedUrl(path, 3600);
         if (!data?.signedUrl) return;
         const ext = path.split(".").pop()?.toLowerCase() ?? "";
@@ -99,7 +136,7 @@ export default async function CertificationsPage() {
         previews[c.id] = { url: data.signedUrl, kind };
       }),
   );
-  const hasActive = rows.some((c) => c.status === "active");
+  const hasActive = rows.some((c) => c.status === "active" && !isRevokedCert(c));
 
   return (
     <>
@@ -130,13 +167,15 @@ export default async function CertificationsPage() {
             </p>
           ) : (
             <ul className="mt-3 divide-y divide-line">
-              {rows.map((c) => (
+              {rows.map((c) => {
+                const revoked = isRevokedCert(c);
+                return (
                 <li key={c.id} className="grid gap-5 px-4 py-5 sm:px-5 md:grid-cols-[minmax(0,1fr)_minmax(260px,360px)]">
                   {/* Text: what the credential is */}
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <h3 className="text-lg font-semibold text-ink">{c.cert_type ?? "Credential"}</h3>
-                      <CertStatusPill status={c.status} />
+                      <CertStatusPill status={revoked ? "revoked" : c.status} />
                     </div>
                     <dl className="mt-3 grid grid-cols-2 gap-x-6 gap-y-3 sm:grid-cols-4 md:grid-cols-2">
                       <Field label="Number">{c.cert_number ?? "—"}</Field>
@@ -147,14 +186,21 @@ export default async function CertificationsPage() {
                     <div className="mt-4 border-t border-line pt-3">
                       <div className="text-xs font-semibold uppercase tracking-wide text-muted">Downloads</div>
                       <div className="mt-2">
-                        {c.status === "active" ? <CertificateActions cert={c} memberName={memberName} /> : <span className="text-sm text-muted">Downloads are available for active credentials.</span>}
+                        {c.status === "active" && !revoked
+                          ? <CertificateActions cert={c} memberName={memberName} />
+                          : <span className="text-sm text-muted">{revoked ? "This credential has been revoked, so its certificate and wallet card are no longer available." : "Downloads are available for active credentials."}</span>}
                       </div>
                     </div>
                   </div>
                   {/* The certificate itself, right beside the text */}
-                  <CertificatePreview url={previews[c.id]?.url ?? null} kind={previews[c.id]?.kind ?? "none"} label={`${c.cert_type ?? "Credential"} certificate`} />
+                  <CertificatePreview
+                    url={previews[c.id]?.url ?? null}
+                    kind={revoked ? "revoked" : previews[c.id]?.kind ?? "none"}
+                    label={`${c.cert_type ?? "Credential"} certificate`}
+                  />
                 </li>
-              ))}
+                );
+              })}
             </ul>
           )}
         </div>
