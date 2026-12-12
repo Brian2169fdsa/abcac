@@ -2,6 +2,7 @@ import { CreateInvoiceForm } from "@/components/admin/create-invoice-form";
 import { ReceiptDownload } from "@/components/receipt-download";
 import type { MemberOption } from "@/components/admin/send-message-form";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { memberPickerOptions } from "@/lib/member-picker";
 import { formatDate as fmt } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
@@ -27,10 +28,9 @@ async function loadData() {
   const profiles = (profs as ProfileRow[]) ?? [];
   const invoices = (invs as Invoice[]) ?? [];
   const byId = new Map(profiles.map((p) => [p.id, p]));
-  const members: MemberOption[] = profiles.map((p) => ({
-    id: p.id,
-    label: memberLabel(p) + (p.email ? ` (${p.email})` : ""),
-  }));
+  // One label rule for every admin member picker (@/lib/member-picker): the
+  // email always shows, and two same-named accounts never read alike.
+  const members: MemberOption[] = memberPickerOptions(profiles);
   return { invoices, byId, members };
 }
 

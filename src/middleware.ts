@@ -2,6 +2,7 @@ import { type NextRequest, NextResponse } from "next/server";
 import { createServerClient } from "@supabase/ssr";
 import { isStaffRole } from "@/lib/auth/roles";
 import { safeInternalPath } from "@/lib/portal-routing";
+import { approvalRequired, isApprovalGateExempt } from "@/lib/account-approval";
 
 // Single source of auth truth for the portal/admin areas.
 //
@@ -20,8 +21,6 @@ import { safeInternalPath } from "@/lib/portal-routing";
 export async function middleware(request: NextRequest) {
   const path = request.nextUrl.pathname;
   const requestedPath = safeInternalPath(`${path}${request.nextUrl.search}`);
-
-  const isPublicPortalFeature = path === "/account/certification-sync" || path === "/account/forms";
 
   const requestHeaders = new Headers(request.headers);
   // Strip any client-supplied spoof of our trusted header — on EVERY route, so a
@@ -89,12 +88,13 @@ export async function middleware(request: NextRequest) {
   // Default ON: new public signups go through onboarding + staff approval.
   // Pre-provisioned members are already approved and never see the gate.
   // Set PORTAL_ACCOUNT_APPROVAL_REQUIRED=false for fully open self-service.
+  // The exempt list lives in @/lib/account-approval (APPROVAL_GATE_EXEMPT_PATHS)
+  // so the gate and the member-facing status copy cannot drift apart.
   if (
-    process.env.PORTAL_ACCOUNT_APPROVAL_REQUIRED !== "false" &&
+    approvalRequired(process.env.PORTAL_ACCOUNT_APPROVAL_REQUIRED) &&
     user &&
     path.startsWith("/account") &&
-    path !== "/account/onboarding" &&
-    !isPublicPortalFeature
+    !isApprovalGateExempt(path)
   ) {
     const { data: profile } = await supabase
       .from("profiles")

@@ -1,4 +1,5 @@
 import { IssueCertForm } from "@/components/admin/issue-cert-form";
+import { memberPickerOptions } from "@/lib/member-picker";
 import { MemberListFilters } from "@/components/admin/member-list-filters";
 import { MemberListTable, type MemberRow } from "@/components/admin/member-list-table";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
@@ -52,15 +53,8 @@ export default async function AdminMembers({
     .select("id,first_name,last_name,email")
     .order("created_at", { ascending: false });
 
-  const memberOptions = (allProfiles ?? []).map((p: any) => ({
-    id: p.id as string,
-    label: [
-      [p.first_name, p.last_name].filter(Boolean).join(" ") || null,
-      p.email ? `(${p.email})` : null,
-    ]
-      .filter(Boolean)
-      .join(" "),
-  }));
+  // One label rule for every admin member picker (@/lib/member-picker).
+  const memberOptions = memberPickerOptions((allProfiles ?? []) as any[]);
 
   return (
     <>
