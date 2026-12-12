@@ -1,10 +1,14 @@
 "use client";
 
+import { useCanWrite, ReadOnlyNotice } from "@/components/admin/admin-capabilities";
 import { useEffect, useMemo, useState, useCallback } from "react";
 import { Loader2 } from "lucide-react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
+import { logAndMask } from "@/lib/member-safe-error";
 import { formatDateTime } from "@/lib/format";
+
+const REPLY_FAILED = "That reply could not be sent. Please try again, and contact ABCAC if it keeps happening.";
 
 export interface AdminMessage {
   id: string;
@@ -37,7 +41,7 @@ function fmt(d: string | null) {
   return formatDateTime(d, "");
 }
 
-export function AdminMessaging({
+function AdminMessagingControl({
   initialMessages,
   members,
 }: {
@@ -143,7 +147,8 @@ export function AdminMessaging({
       f.reset();
       setNotice("Reply sent.");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not send reply.");
+      // `insErr` above is a Postgres error object; never render its text.
+      setError(logAndMask("admin-messaging-reply", err, REPLY_FAILED));
     } finally {
       setSending(false);
     }
@@ -256,4 +261,17 @@ export function AdminMessaging({
       </div>
     </div>
   );
+}
+
+/**
+ * Write gate. Calls the one hook unconditionally and then mounts the control or
+ * the notice, so AdminMessagingControl's own hook order is untouched. The limited-staff
+ * tier holds SELECT-only RLS policies: its writes here would fail, and an
+ * UPDATE would fail SILENTLY (no rows matched, no error), so the control is not
+ * drawn for it at all.
+ */
+export function AdminMessaging(props: React.ComponentProps<typeof AdminMessagingControl>) {
+  const canWrite = useCanWrite();
+  if (!canWrite) return <ReadOnlyNotice action="Sending messages" />;
+  return <AdminMessagingControl {...props} />;
 }

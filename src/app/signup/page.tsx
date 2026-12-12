@@ -6,6 +6,7 @@ import Link from "next/link";
 import { Loader2, CheckCircle2 } from "lucide-react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
+import { AuthPageHeader } from "@/components/auth-page-header";
 import { siteConfig } from "@/lib/site-config";
 import { safeInternalPath } from "@/lib/portal-routing";
 
@@ -188,8 +189,11 @@ function SignupForm() {
 
 export default function SignupPage() {
   return (
-    <Suspense fallback={<div className="px-5 py-20 text-center text-muted">Loading…</div>}>
-      <SignupForm />
-    </Suspense>
+    <>
+      <AuthPageHeader />
+      <Suspense fallback={<div className="px-5 py-20 text-center text-muted">Loading…</div>}>
+        <SignupForm />
+      </Suspense>
+    </>
   );
 }

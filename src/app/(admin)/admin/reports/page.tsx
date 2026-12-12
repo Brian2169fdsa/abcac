@@ -26,9 +26,14 @@ async function countOf(sb: Sb, table: string, build?: (q: any) => any) {
 async function loadReportsData(): Promise<ReportsData> {
   const sb = createSupabaseServerClient();
 
-  const [certsRes, paymentsRes, totalMembers, approvedMembers, pendingApprovals, pendingCeus] = await Promise.all([
+  const [certsRes, paymentsRes, totalProfiles, activeMembers, pendingApprovals, pendingCeus] = await Promise.all([
     sb.from("certifications").select("issued_date,cert_type,status").limit(20000),
-    sb.from("payments").select("created_at,amount_cents,slug,product_name,status").limit(20000),
+    // amount_refunded_cents + stripe_session_id are needed by the shared revenue
+    // definition: net of refunds, fabricated `cs_demo_` rows excluded.
+    sb
+      .from("payments")
+      .select("created_at,amount_cents,amount_refunded_cents,slug,product_name,status,stripe_session_id")
+      .limit(20000),
     countOf(sb, "profiles"),
     countOf(sb, "profiles", (q) => q.eq("account_status", "approved")),
     countOf(sb, "profiles", (q) => q.eq("account_status", "pending").not("account_submitted_at", "is", null)),
@@ -39,7 +44,7 @@ async function loadReportsData(): Promise<ReportsData> {
     certs: (certsRes.data ?? []) as CertRow[],
     payments: (paymentsRes.data ?? []) as PaymentRow[],
     products: getProducts(),
-    counts: { totalMembers, approvedMembers, pendingApprovals, pendingCeus },
+    counts: { totalProfiles, activeMembers, pendingApprovals, pendingCeus },
   });
 }
 

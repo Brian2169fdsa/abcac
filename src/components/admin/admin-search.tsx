@@ -1,8 +1,16 @@
 "use client";
 
 import { useState, useRef } from "react";
+import Link from "next/link";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
+import {
+  buildMemberSearchFilter,
+  memberDisplayName,
+  memberHref,
+  SEARCH_LIMIT,
+} from "@/lib/member-search";
+import { logAndMask } from "@/lib/member-safe-error";
 
 interface Result {
   id: string;
@@ -23,8 +31,11 @@ export function AdminSearch() {
   const inputRef = useRef<HTMLInputElement>(null);
 
   async function runSearch(q: string) {
-    const trimmed = q.trim();
-    if (!trimmed) {
+    // One shared builder with the AI Agent's find_member tool, so both find the
+    // same people: words are matched across first/last/email AND as a full name,
+    // and the query is sanitized before it reaches PostgREST's filter grammar.
+    const filter = buildMemberSearchFilter(q);
+    if (!filter) {
       inputRef.current?.focus();
       return;
     }
@@ -37,14 +48,20 @@ export function AdminSearch() {
     const { data, error } = await supabase
       .from("profiles")
       .select("id,first_name,last_name,email,account_status,portal_role")
-      .or(
-        `first_name.ilike.%${trimmed}%,last_name.ilike.%${trimmed}%,email.ilike.%${trimmed}%`
-      )
-      .limit(25);
+      .or(filter)
+      .limit(SEARCH_LIMIT);
 
     if (error) {
       setState("error");
-      setErrorMsg(error.message ?? "An unexpected error occurred.");
+      // The real Postgres detail goes to the console; the operator gets a plain
+      // sentence instead of a raw database error.
+      setErrorMsg(
+        logAndMask(
+          "admin-search",
+          error,
+          "We could not run that search just now. Please try again, and contact ABCAC if it keeps happening.",
+        ),
+      );
       return;
     }
 
@@ -67,10 +84,6 @@ export function AdminSearch() {
     }
   }
 
-  function displayName(r: Result): string {
-    return [r.first_name, r.last_name].filter(Boolean).join(" ") || "—";
-  }
-
   return (
     <div>
       {/* Search bar */}
@@ -81,7 +94,7 @@ export function AdminSearch() {
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder="Search by name or email…"
+          placeholder="Search by full name or email…"
           className="flex-1 rounded-lg border border-line bg-surface px-4 py-2 text-sm outline-none focus:ring-2 focus:ring-brand"
         />
         <Button
@@ -100,7 +113,7 @@ export function AdminSearch() {
       {/* Pre-search hint */}
       {state === "idle" && (
         <p className="text-sm text-muted">
-          Enter a name or email address above to find a member.
+          Enter a full name or email address above to find a member.
         </p>
       )}
 
@@ -119,18 +132,39 @@ export function AdminSearch() {
                 <th className="px-5 py-3">Email</th>
                 <th className="px-5 py-3">Account Status</th>
                 <th className="px-5 py-3">Role</th>
+                <th className="px-5 py-3"><span className="sr-only">Open</span></th>
               </tr>
             </thead>
             <tbody>
               {results.map((r) => (
-                <tr key={r.id} className="border-b border-line last:border-0">
-                  <td className="px-5 py-3 font-semibold">{displayName(r)}</td>
+                <tr
+                  key={r.id}
+                  className="border-b border-line last:border-0 hover:bg-brand/[0.04]"
+                >
+                  <td className="px-5 py-3 font-semibold">
+                    {/* The name is the link: a result is only useful if it opens
+                        the member it found. */}
+                    <Link
+                      href={memberHref(r.id)}
+                      className="text-brand hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                    >
+                      {memberDisplayName(r)}
+                    </Link>
+                  </td>
                   <td className="px-5 py-3 text-muted">{r.email ?? "—"}</td>
                   <td className="px-5 py-3 capitalize text-muted">
                     {(r.account_status ?? "—").replace(/_/g, " ")}
                   </td>
                   <td className="px-5 py-3 capitalize text-muted">
                     {(r.portal_role ?? "—").replace(/_/g, " ")}
+                  </td>
+                  <td className="px-5 py-3 text-right">
+                    <Link
+                      href={memberHref(r.id)}
+                      className="font-semibold text-brand hover:underline"
+                    >
+                      Open →
+                    </Link>
                   </td>
                 </tr>
               ))}

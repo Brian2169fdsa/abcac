@@ -3,7 +3,8 @@ import { AdminSidebar } from "@/components/admin/admin-sidebar";
 import type { AdminCounts } from "@/components/admin/admin-nav";
 import { ChatWidget } from "@/components/assistant/chat-widget";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { isAdminRole } from "@/lib/auth/roles";
+import { isStaffRole, isAdminRole } from "@/lib/auth/roles";
+import { AdminCapabilitiesProvider } from "@/components/admin/admin-capabilities";
 import { requireUserId } from "@/lib/auth/current-user";
 
 export const metadata = { title: "ABCAC Admin Console" };
@@ -44,7 +45,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
   const supabase = createSupabaseServerClient();
   const { data: profile } = await supabase.from("profiles").select("portal_role,first_name,last_name").eq("id", userId).maybeSingle();
 
-  if (!profile || !isAdminRole(profile.portal_role)) {
+  if (!profile || !isStaffRole(profile.portal_role)) {
     return (
       <div className="mx-auto max-w-md px-5 py-24 text-center">
         <h1>Not authorized</h1>
@@ -57,9 +58,21 @@ export default async function AdminLayout({ children }: { children: React.ReactN
   const name = [profile.first_name, profile.last_name].filter(Boolean).join(" ") || "Admin";
   const counts = await queueCounts(supabase);
 
+  // The limited-staff tier reads the console but holds SELECT-only RLS policies,
+  // so the write controls are not drawn for it. The database is the boundary;
+  // this stops the UI offering actions that would quietly do nothing.
+  const canWrite = isAdminRole(profile.portal_role);
+
   return (
     <AdminSidebar name={name} counts={counts}>
-      {children}
+      <AdminCapabilitiesProvider canWrite={canWrite}>
+        {!canWrite && (
+          <div className="mb-6 rounded-xl border border-info/30 bg-info/5 px-5 py-3 text-sm text-ink">
+            <span className="font-semibold">Read-only access.</span> You can review everything here, but not change it. Ask an administrator if you need to act on something.
+          </div>
+        )}
+        {children}
+      </AdminCapabilitiesProvider>
       <ChatWidget surface="admin" />
     </AdminSidebar>
   );

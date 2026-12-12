@@ -3,6 +3,7 @@ import { requireUserId } from "@/lib/auth/current-user";
 import { appTypeAliases, choosePacket, packetCandidates } from "@/lib/digital-packet-rows";
 import { getFormWorkflow, getWorkflowForms } from "@/lib/form-library";
 import { describeError } from "@/lib/member-safe-error";
+import { latestPaperExtractionJob, toPaperExtractionJobView } from "@/lib/paper-extraction-jobs";
 import { createSupabaseAdminClient } from "@/lib/supabase/server";
 import { DigitalApplicationWorkspace } from "@/components/digital-application-workspace";
 import { PageHero } from "@/components/page-hero";
@@ -60,6 +61,17 @@ export default async function FormsPage({ searchParams }: { searchParams: { cred
       ])
     : [{ data: [] }, { data: [] }];
   const feePaid = (paidSubmissions ?? []).length > 0;
+
+  // The member's most recent reading of an uploaded paper packet, so the page
+  // comes back showing where it got to (and the lines they still have to
+  // check) instead of offering to start again. Read failures degrade to "no
+  // reading yet" — the job row and the uploaded file are untouched either way.
+  const extractionRow = await latestPaperExtractionJob(admin, {
+    memberId,
+    applicationId: application?.id ?? null,
+    workflowKey: workflow.key,
+  });
+  const extractionJob = extractionRow ? toPaperExtractionJobView(extractionRow) : null;
   const packet = getWorkflowForms(workflow);
   const canStartNew = !inFlight && Boolean(application) && application?.status !== "draft";
 
@@ -102,6 +114,7 @@ export default async function FormsPage({ searchParams }: { searchParams: { cred
           canStartNew={canStartNew}
           savedAt={details?.savedAt ?? null}
           loadFailed={Boolean(rowsError)}
+          extractionJob={extractionJob}
           otherPackets={packets.filter((row) => row.id !== application?.id).map((row) => ({ id: row.id, status: row.status ?? "draft", submittedAt: row.submitted_at ?? null }))}
           testingRequests={testingRequests}
           initialTestingRequestId={initialTestingRequestId}

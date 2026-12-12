@@ -96,7 +96,7 @@ function buildLenses(data: ReportsData): Lens[] {
         { label: "Certs issued (12 mo)", value: int(certYtd), sub: `Across ${certsByType.length} credential type${certsByType.length === 1 ? "" : "s"}`, trend: trendOf(certsByMonth) },
         { label: "Best month", value: int(certPeak.value), sub: `${certPeak.label} — peak issuance`, trend: "up" },
         { label: "Avg / month", value: int(Math.round(certYtd / (certsByMonth.length || 1))), sub: "Trailing 12 months", trend: "flat" },
-        { label: "Active members", value: int(counts.approvedMembers), sub: `${int(counts.totalMembers)} total profiles`, delta: counts.pendingApprovals > 0 ? `${int(counts.pendingApprovals)} awaiting approval` : undefined, trend: "flat" },
+        { label: "Active members", value: int(counts.activeMembers), sub: `${int(counts.totalProfiles)} total profiles`, delta: counts.pendingApprovals > 0 ? `${int(counts.pendingApprovals)} awaiting approval` : undefined, trend: "flat" },
       ],
       data: certsByMonth,
       format: int,

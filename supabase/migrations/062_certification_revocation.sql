@@ -1,5 +1,5 @@
 -- ───────────────────────────────────────────────────────────
--- 059_certification_revocation.sql
+-- 062_certification_revocation.sql
 --
 -- ABCAC — make revocation an auditable, reversible-by-record fact, and give
 -- the certificate/wallet-card PDFs generated at issue a place to live.

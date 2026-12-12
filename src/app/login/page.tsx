@@ -6,6 +6,7 @@ import Link from "next/link";
 import { Loader2 } from "lucide-react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
+import { AuthPageHeader } from "@/components/auth-page-header";
 import { siteConfig } from "@/lib/site-config";
 import { safeInternalPath } from "@/lib/portal-routing";
 
@@ -83,8 +84,11 @@ function LoginInner() {
 
 export default function LoginPage() {
   return (
-    <Suspense fallback={<div className="px-5 py-20 text-center text-muted">Loading…</div>}>
-      <LoginInner />
-    </Suspense>
+    <>
+      <AuthPageHeader />
+      <Suspense fallback={<div className="px-5 py-20 text-center text-muted">Loading…</div>}>
+        <LoginInner />
+      </Suspense>
+    </>
   );
 }
