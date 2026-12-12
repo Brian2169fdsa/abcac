@@ -206,3 +206,76 @@ describe("the IC&RC transfer fee has a resume path", () => {
     expect(rendered).not.toMatch(/\$\d/);
   });
 });
+
+// ── 5. /account/renewals tells a lapsed holder the same story as every ─────
+//      other CEU surface.
+
+describe("/account/renewals reads the one credential interpreter", () => {
+  // The canonical list of CEU surfaces lives in
+  // tests/member-credential-standing.test.ts. /account/renewals is asserted
+  // here as well because it is a money page: it is where a lapsed member lands
+  // to pay to reinstate, and roughly 144 of the 260 live certifications are
+  // recorded expired, so the lapsed case is the common one for the roster
+  // about to be invited.
+  const page = source("src/app/(portal)/account/renewals/page.tsx");
+
+  it("imports governingCredential and standingNote instead of choosing a credential itself", () => {
+    expect(page).toContain("governingCredential");
+    expect(page).toContain("standingNote");
+    expect(page).toContain("requirementsFromSchedule");
+  });
+
+  it("scores against ALL certifications, not only the active ones", () => {
+    // The old query filtered the certifications read to status = "active", so
+    // an expired CAC holder was measured against no schedule at all and told
+    // the requirement was unpublished.
+    expect(page).not.toMatch(/\.eq\(\s*"status"\s*,\s*"active"\s*\)/);
+    expect(page).toContain("governingCredential(allCerts)");
+  });
+
+  it("only blames an unpublished requirement when the holder's credential is active", () => {
+    expect(page).toContain('unknown && standing === "active"');
+    // REQUIREMENT_UNSET_NOTE is no longer printed unconditionally; the
+    // per-state copy comes from standingNote().
+    expect(page).not.toContain("REQUIREMENT_UNSET_NOTE");
+  });
+
+  it("sends a lapsed holder to recertification, not to a new initial application", () => {
+    // /account/certification pre-selects recertification for this member and
+    // says they do not need an initial application. The empty state here used
+    // to say the opposite to the same person.
+    expect(page).toContain('standing === "expired"');
+    expect(page).toContain('href="/account/certification"');
+  });
+});
+
+// ── 6. A failed payment is explained in the page, not in a browser alert ───
+
+describe("the member pay buttons do not raise browser dialogs", () => {
+  const FILES = [
+    "src/components/pay-invoice-button.tsx",
+    "src/components/receipt-download.tsx",
+    "src/components/account/reciprocity-pay-button.tsx",
+    "src/app/(portal)/account/testing/checkout/testing-checkout-button.tsx",
+  ];
+
+  it("has no alert() call left in any of them", () => {
+    for (const file of FILES) {
+      const src = source(file);
+      // Comments mentioning alert() are fine; a call is not.
+      const calls = src
+        .split("\n")
+        .filter((line) => !line.trimStart().startsWith("*") && !line.trimStart().startsWith("//"))
+        .filter((line) => /(^|[^.\w])alert\s*\(/.test(line));
+      expect(calls, file).toEqual([]);
+    }
+  });
+
+  it("renders the failure next to the button instead", () => {
+    for (const file of FILES) {
+      const src = source(file);
+      expect(src, file).toMatch(/useState/);
+    }
+    expect(source("src/components/pay-invoice-button.tsx")).toContain("checkoutErrorMessage");
+  });
+});
