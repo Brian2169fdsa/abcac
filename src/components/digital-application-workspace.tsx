@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowRight, CheckCircle2, Circle, FileDown, Loader2, Send, Upload } from "lucide-react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
@@ -10,6 +10,17 @@ import type { PaperExtractionJobView } from "@/lib/paper-extraction-jobs";
 import type { FormDefinition } from "@/lib/form-library";
 import { hasCompletedEntry, isDigitalFormComplete, isDigitalPacketComplete, isPacketReadyToSubmit } from "@/lib/digital-form-progress";
 import { getWorkflowFees } from "@/lib/form-library";
+import {
+  AUTOSAVE_EDITABLE_STATUSES,
+  AUTOSAVE_FAILED,
+  AUTOSAVE_IDLE_MS,
+  AUTOSAVE_SAVED,
+  AUTOSAVE_SAVING,
+  AUTOSAVE_UNSAVED_WARNING,
+  autosaveDecision,
+  autosaveDelayMs,
+  packetSnapshot,
+} from "@/lib/packet-autosave";
 import { paymentsEnabled } from "@/lib/feature-flags";
 import { PaymentsPausedNotice } from "@/components/payments-paused-notice";
 import { getNativeFormSchema, getSignerInviteFields, missingRequiredNativeFields } from "@/lib/native-form-schemas";
@@ -116,6 +127,106 @@ export function DigitalApplicationWorkspace({
   const [testingRequestId, setTestingRequestId] = useState(initialTestingRequestId ?? "");
   const [signerActionBusyId, setSignerActionBusyId] = useState<string | null>(null);
   const [lastSavedAt, setLastSavedAt] = useState<string | null>(savedAt);
+
+  // ── Autosave ───────────────────────────────────────────────────────────
+  //
+  // Until this existed, nothing a member typed into a 93-to-195-field packet
+  // was written anywhere until they pressed Save draft. A closed laptop threw
+  // the lot away and the page never warned them.
+  //
+  // EVERY RULE about whether a save is due lives in @/lib/packet-autosave,
+  // where it is a pure function with tests. What is here is plumbing only:
+  // a timer, a snapshot of what was last saved, and two refs that stop two
+  // saves racing. The one rule worth repeating at the call site is that the
+  // status written below is the LITERAL "draft" — reusing the `status` state
+  // would let an autosave re-write a submitted packet as a draft.
+  const [autosave, setAutosave] = useState<"idle" | "saving" | "saved" | "failed">("idle");
+  const savedSnapshotRef = useRef(packetSnapshot(documents));
+  const lastAttemptRef = useRef(0);
+  const inFlightRef = useRef(false);
+  // The timer fires later than it was set, so it must read the CURRENT values
+  // rather than the ones it closed over. A ref updated on every render is the
+  // smallest way to do that without making the effect depend on all of them.
+  const latestRef = useRef({ applicationId, mode, documents, paperPath, paperName, testingRequestId, status, busy });
+  latestRef.current = { applicationId, mode, documents, paperPath, paperName, testingRequestId, status, busy };
+
+  async function autosaveNow() {
+    const current = latestRef.current;
+    // Taken BEFORE the await: if the member types during the save, the next
+    // decision must see the newer answers as unsaved.
+    const snapshot = packetSnapshot(current.documents);
+    inFlightRef.current = true;
+    lastAttemptRef.current = Date.now();
+    setAutosave("saving");
+    const result = await saveDigitalApplication({
+      id: current.applicationId,
+      workflowKey,
+      submissionMode: current.mode,
+      status: "draft",
+      documents: current.documents,
+      paperDocumentPath: current.paperPath,
+      paperFileName: current.paperName,
+      testingRequestId: isTestingAccommodations ? (current.testingRequestId || null) : undefined,
+    });
+    inFlightRef.current = false;
+    if (!result.ok) {
+      // Deliberately NOT setError: the member may be mid-sentence in a field,
+      // and nothing they typed is lost — it is all still in React state, and
+      // Save draft still works. The quiet line in the sticky bar says so.
+      setAutosave("failed");
+      return;
+    }
+    savedSnapshotRef.current = snapshot;
+    setApplicationId(result.id);
+    if (result.savedAt) setLastSavedAt(result.savedAt);
+    setAutosave("saved");
+  }
+
+  useEffect(() => {
+    let handle: ReturnType<typeof setTimeout> | null = null;
+    const tick = () => {
+      const current = latestRef.current;
+      const decision = autosaveDecision({
+        status: current.status,
+        documents: current.documents,
+        savedSnapshot: savedSnapshotRef.current,
+        busy: current.busy !== null,
+        inFlight: inFlightRef.current,
+        now: Date.now(),
+        lastAttemptAt: lastAttemptRef.current,
+      });
+      if (decision.save) {
+        void autosaveNow();
+        return;
+      }
+      // "Too soon" is the only refusal that becomes a yes on its own. Coming
+      // back when the floor has passed is what stops a member who types
+      // steadily from never being saved at all.
+      if (decision.because === "too-soon") {
+        handle = setTimeout(tick, autosaveDelayMs(decision, Date.now() - lastAttemptRef.current));
+      }
+    };
+    handle = setTimeout(tick, AUTOSAVE_IDLE_MS);
+    return () => {
+      if (handle) clearTimeout(handle);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [documents, status, busy, paperPath, paperName]);
+
+  // The last line of defence: a member who navigates away with answers that
+  // have not reached the server gets the browser's own warning. It fires only
+  // when there is something unsaved AND the packet is still theirs to edit.
+  useEffect(() => {
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      const current = latestRef.current;
+      if (!AUTOSAVE_EDITABLE_STATUSES.includes(current.status)) return;
+      if (packetSnapshot(current.documents) === savedSnapshotRef.current) return;
+      event.preventDefault();
+      event.returnValue = AUTOSAVE_UNSAVED_WARNING;
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, []);
   // Anything past "draft" is read-only for the member. "submitted" still awaits
   // the fee; under_review / approved / rejected are ABCAC's stages.
   const locked = status !== null && status !== "draft";
@@ -237,6 +348,10 @@ export function DigitalApplicationWorkspace({
     else {
       setApplicationId(result.id);
       setStatus(status);
+      // The explicit save is a save: the autosave's baseline moves with it, or
+      // the next tick would write the same answers again.
+      savedSnapshotRef.current = packetSnapshot(documents);
+      setAutosave("saved");
       if (result.savedAt) setLastSavedAt(result.savedAt);
       const savedTime = formatSavedTime(result.savedAt);
       setMessage(status === "draft"
@@ -437,7 +552,7 @@ export function DigitalApplicationWorkspace({
           </div>
         </div>
       )}
-      {locked ? <div className={`sticky bottom-4 z-20 rounded-2xl border p-4 text-center text-sm font-semibold shadow-lg backdrop-blur ${status === "rejected" ? "border-red-200 bg-red-600/95 text-white" : "border-success/20 bg-success/95 text-white"}`}>{status === "submitted" ? (feePaid ? "Submitted and fee received — ABCAC will begin review shortly." : "This packet has been submitted and is locked for ABCAC review. Outside signers may still complete invited sections.") : status === "under_review" ? "ABCAC is reviewing this packet. It is read-only." : status === "approved" ? "This application was approved." : "This application was not approved. See the note above."}</div> : <div className="sticky bottom-4 z-20 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line bg-surface/95 p-4 shadow-lg backdrop-blur"><div className="text-sm"><p className="font-semibold">{readyToSubmit ? "Your packet is ready to submit." : mode === "paper" ? "Upload your completed paper packet to submit." : `${completedForms} of ${packet.length} required forms confirmed`}</p>{mode === "digital" && !digitalPacketComplete && <p className="mt-1 text-xs text-muted">Complete and confirm every form before submitting.</p>}{mode === "paper" && !readyToSubmit && <p className="mt-1 text-xs text-muted">Complete the packet above and upload the finished documents before submitting. You can save a draft meanwhile.</p>}{lastSavedAt && <p className="mt-1 text-xs text-muted">Draft saved at {formatSavedTime(lastSavedAt)}</p>}</div><div className="flex flex-wrap gap-3"><Button type="button" variant="outline" size="lg" onClick={() => save("draft")} disabled={busy !== null}>{busy === "save" ? <Loader2 className="h-5 w-5 animate-spin" /> : "Save draft"}</Button><Button type="button" size="lg" onClick={() => save("submitted")} disabled={busy !== null || !readyToSubmit}>{busy === "submit" ? <Loader2 className="h-5 w-5 animate-spin" /> : "Submit complete packet"}</Button></div></div>}
+      {locked ? <div className={`sticky bottom-4 z-20 rounded-2xl border p-4 text-center text-sm font-semibold shadow-lg backdrop-blur ${status === "rejected" ? "border-red-200 bg-red-600/95 text-white" : "border-success/20 bg-success/95 text-white"}`}>{status === "submitted" ? (feePaid ? "Submitted and fee received — ABCAC will begin review shortly." : "This packet has been submitted and is locked for ABCAC review. Outside signers may still complete invited sections.") : status === "under_review" ? "ABCAC is reviewing this packet. It is read-only." : status === "approved" ? "This application was approved." : "This application was not approved. See the note above."}</div> : <div className="sticky bottom-4 z-20 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line bg-surface/95 p-4 shadow-lg backdrop-blur"><div className="text-sm"><p className="font-semibold">{readyToSubmit ? "Your packet is ready to submit." : mode === "paper" ? "Upload your completed paper packet to submit." : `${completedForms} of ${packet.length} required forms confirmed`}</p>{mode === "digital" && !digitalPacketComplete && <p className="mt-1 text-xs text-muted">Complete and confirm every form before submitting.</p>}{mode === "paper" && !readyToSubmit && <p className="mt-1 text-xs text-muted">Complete the packet above and upload the finished documents before submitting. You can save a draft meanwhile.</p>}{lastSavedAt && <p className="mt-1 text-xs text-muted">Draft saved at {formatSavedTime(lastSavedAt)}</p>}{autosave !== "idle" && <p role="status" className={`mt-1 text-xs ${autosave === "failed" ? "font-semibold text-amber-700" : "text-muted"}`}>{autosave === "saving" ? AUTOSAVE_SAVING : autosave === "saved" ? AUTOSAVE_SAVED : AUTOSAVE_FAILED}</p>}</div><div className="flex flex-wrap gap-3"><Button type="button" variant="outline" size="lg" onClick={() => save("draft")} disabled={busy !== null}>{busy === "save" ? <Loader2 className="h-5 w-5 animate-spin" /> : "Save draft"}</Button><Button type="button" size="lg" onClick={() => save("submitted")} disabled={busy !== null || !readyToSubmit}>{busy === "submit" ? <Loader2 className="h-5 w-5 animate-spin" /> : "Submit complete packet"}</Button></div></div>}
     </div>
   );
 }
