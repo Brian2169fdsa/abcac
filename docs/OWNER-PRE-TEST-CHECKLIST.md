@@ -6,7 +6,7 @@ be, because they are not in the repository and are not visible through the
 PostgREST API with the keys this session holds. They are listed here with the
 exact read-only SQL or the exact settings page to look at.
 
-Nothing on this page changes any data except the four migrations in §5, which
+Nothing on this page changes any data except the five migrations in §5, which
 are yours to run (CLAUDE.md: *"Never apply a migration to the production
 database — the owner runs them."*).
 
@@ -155,7 +155,7 @@ because migration 021's `handle_new_user` sets it.
 
 ---
 
-## 5. The four migrations to run, in this order
+## 5. The five migrations to run, in this order
 
 | # | File | Note |
 | --- | --- | --- |
@@ -163,10 +163,17 @@ because migration 021's `handle_new_user` sets it.
 | 2 | `supabase/migrations/075_checkout_reservations.sql` | Guarded DDL, safe to re-run. Turns the duplicate-Checkout guard on. |
 | 3 | `supabase/migrations/076_application_threads.sql` | Guarded DDL, safe to re-run. Turns the per-application message thread on. |
 | 4 | `supabase/migrations/077_testing_registration_drafts.sql` | Guarded DDL over a table that does not exist yet, so it cannot fail on existing data and is safe to re-run. Touches nothing that already exists — no column, constraint or policy on `testing_requests`, and no payment table. Turns exam registration drafts on. |
+| 5 | `supabase/migrations/078_handle_new_user_search_path.sql` | `CREATE OR REPLACE` on one function, no data touched, safe to re-run. Pins `search_path` on `handle_new_user()` — the `SECURITY DEFINER` trigger that runs on **every** new account and creates the member's `profiles` and `notification_preferences` rows. It is the only `SECURITY DEFINER` function in the directory that never set one, so an unqualified name in its body resolves against whatever path the signing-up session happens to carry. Lowest risk of the five and the one with a security reason to run it. |
 
 `APPLY-PENDING-MIGRATIONS.sql` in the repository root carries all eighteen
 migrations from 058 onward in order, each annotated with its measured live
-status, if you would rather paste one script than four files.
+status, if you would rather paste one script than five files.
+
+**If you only run one of the five, run 076.** It is what the per-application
+message thread needs to exist at all — the feature where a member asks ABCAC a
+question about their own application from inside the portal. Until it is applied,
+that thread stores nothing, and the Applications badge in the admin navigation
+counts unread thread messages, so it shows a permanent dash.
 
 ---
 
@@ -183,21 +190,28 @@ status, if you would rather paste one script than four files.
 
 ---
 
-## 7. Two sentences the application flow currently tells people that are false
+## 7. Three things that WERE false here, and are now fixed
 
-Both verified against the code today, and both are copy, not plumbing:
+This section said, when it was written, that two sentences in the flow were
+false and that a staff field was quietly member-facing. **All three have since
+been fixed and merged.** The section is kept rather than deleted because the
+instruction it ended with — "until it lands, treat that field as member-facing"
+— would now make staff distrust a field that tells them the truth.
 
-- **`/admin/applications`** says *"Members are emailed on changes."* Nothing
-  emails an application status change. `ensureNotification` writes a row in
-  `notifications` and nothing else, and migration 005's trigger calls
-  `notify_events()`, which no-ops while the Vault secrets are unset.
-- **The member's workspace** says *"You will be notified here and by email when
-  there is a decision."* The in-app half is true; the email half is not.
+Verified against `main` by grep, not from memory:
 
-A third, worth knowing before staff use the console tomorrow: the admin field
-labelled **"Admin notes"**, with the placeholder **"Internal review notes"**, is
-the same column the member reads under the heading **"Note from ABCAC"**. Anything
-typed there is published to them verbatim.
+| What it said | Now |
+| --- | --- |
+| `/admin/applications`: *"Members are emailed on changes."* | **Gone from the code.** Nothing emails an application status change; the sentence no longer claims it does. |
+| The member's workspace: *"You will be notified here and by email when there is a decision."* | **Gone from the code.** The in-app half was true and the email half was not, so the email half went. |
+| The admin field labelled **"Admin notes"**, placeholder **"Internal review notes"**, was the same column the member reads under **"Note from ABCAC"** | **Labelled for what it is.** The review control now states, above the field, *"The member sees, under 'Note from ABCAC':"*, and the status control repeats it where a decision is recorded. |
 
-I am fixing all three in a follow-up PR. Until it lands, treat that field as
-member-facing.
+So a staff member typing in that field tomorrow is told, on screen, that the
+member will read it. Nothing on this page needs to be worked around.
+
+**Still true, and not a copy problem:** no email goes out on an application
+decision at all. Migration 005's trigger calls `notify_events()`, which no-ops
+while the Vault secrets are unset, and `ensureNotification` writes a row in
+`notifications` and nothing else. A member who is approved or denied sees it in
+the portal when they next look, and is not told by email. That is §6's
+SMTP/Resend row and the Vault secrets, not a sentence to reword.
