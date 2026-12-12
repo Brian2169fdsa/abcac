@@ -6,6 +6,7 @@ import { ArrowRight, CheckCircle2, Circle, FileDown, Loader2, Send, Upload } fro
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { MEMBER_LOAD_ERROR, logAndMask } from "@/lib/member-safe-error";
 import type { DigitalFormDocument, FormAnnotation, SmartFormField } from "@/lib/digital-form-types";
+import type { PaperExtractionJobView } from "@/lib/paper-extraction-jobs";
 import type { FormDefinition } from "@/lib/form-library";
 import { hasCompletedEntry, isDigitalFormComplete, isDigitalPacketComplete, isPacketReadyToSubmit } from "@/lib/digital-form-progress";
 import { getWorkflowFees } from "@/lib/form-library";
@@ -14,6 +15,7 @@ import { PaymentsPausedNotice } from "@/components/payments-paused-notice";
 import { getNativeFormSchema, getSignerInviteFields, missingRequiredNativeFields } from "@/lib/native-form-schemas";
 import { DigitalPdfEditor } from "@/components/digital-pdf-editor";
 import { NativeFormEditor } from "@/components/native-form-editor";
+import { PaperExtractionPanel } from "@/components/paper-extraction-panel";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { inviteApplicationSigner, resendApplicationSigner, revokeApplicationSigner, saveDigitalApplication } from "@/app/(portal)/account/forms/actions";
 import { formatDate, formatTime } from "@/lib/format";
@@ -46,6 +48,7 @@ export function DigitalApplicationWorkspace({
   initialTestingRequestId = null,
   savedAt = null,
   loadFailed = false,
+  extractionJob = null,
 }: {
   workflowKey: string;
   workflowTitle: string;
@@ -74,6 +77,12 @@ export function DigitalApplicationWorkspace({
   savedAt?: string | null;
   /** The page could not read this member's packets. Never pass a blank workspace off as "nothing saved". */
   loadFailed?: boolean;
+  /**
+   * The member's most recent reading of an uploaded paper packet, if any (see
+   * src/components/paper-extraction-panel.tsx). Null when they have never asked
+   * for one.
+   */
+  extractionJob?: PaperExtractionJobView | null;
 }) {
   const [applicationId, setApplicationId] = useState(initialApplicationId);
   const [status, setStatus] = useState(initialStatus);
@@ -167,6 +176,20 @@ export function DigitalApplicationWorkspace({
     const completed = !isDigitalFormComplete(activeDocument);
     setDocuments((current) => current.map((document) => document.formKey === activeFormKey ? { ...document, completed, completedAt: completed ? new Date().toISOString() : null } : document));
     if (completed && activeFormIndex >= 0 && activeFormIndex < packet.length - 1) setActiveFormKey(packet[activeFormIndex + 1].key);
+  }
+
+  /**
+   * The member asked us to read their uploaded paper packet and we did: the
+   * answers are already saved to their draft server-side, so adopt them into
+   * the open page and move them to the digital forms to check and submit.
+   */
+  function adoptExtractedDocuments(next: DigitalFormDocument[], savedApplicationId: string) {
+    setDocuments(packet.map((form) => next.find((document) => document.formKey === form.key) ?? { formKey: form.key, annotations: [] }));
+    // The reading was saved to this packet row; keep editing that one.
+    setApplicationId(savedApplicationId);
+    setMode("digital");
+    setActiveFormKey(packet[0]?.key ?? "");
+    setMessage("Your answers are in the digital forms below. Check them, then submit your packet.");
   }
 
   async function uploadPaper() {
@@ -330,6 +353,16 @@ export function DigitalApplicationWorkspace({
           </ul>
         </details>
       )}
+
+      <PaperExtractionPanel
+        workflowKey={workflowKey}
+        applicationId={applicationId}
+        paperPath={paperPath}
+        paperName={paperName}
+        initialJob={extractionJob}
+        locked={locked}
+        onApplied={adoptExtractedDocuments}
+      />
 
       {mode === "digital" ? (
         <>
