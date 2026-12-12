@@ -112,6 +112,23 @@ export async function POST(req: Request) {
       cancel_url: `${siteUrl}/account/invoices`,
     });
     await admin.from("payment_submissions").update({ status: "checkout_created", stripe_session_id: session.id }).eq("id", paymentSubmission.id);
+    // Stamp the Checkout session on the invoice itself (migration 068) so
+    // Admin → Invoices can show staff which Stripe session a member opened for
+    // it, from the moment they click Pay rather than only once the money lands.
+    // Best effort: a failed stamp must never stop the member paying, and the
+    // webhook re-writes the same value when it marks the invoice paid.
+    //
+    // Scoped by member_id and restricted to a still-payable status, so it can
+    // never touch an invoice staff have voided or closed out in the meantime.
+    try {
+      await admin.from("invoices")
+        .update({ stripe_session_id: session.id })
+        .eq("id", invoice.id)
+        .eq("member_id", user.id)
+        .eq("status", invoice.status);
+    } catch (stampError) {
+      console.error("invoice session stamp skipped", stampError);
+    }
     return NextResponse.json({ url: session.url });
   } catch (err) {
     console.error("invoice checkout error", err);

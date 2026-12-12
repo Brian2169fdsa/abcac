@@ -85,6 +85,12 @@ export function CheckoutForm({ slug, category, examMode, unitPrice = 0, initialQ
                 ? "Please complete the payment details form before continuing."
                 : data.error === "payment_form_save_failed"
                   ? "We could not securely save your payment form. Please try again or contact ABCAC."
+                  : data.error === "certification_required"
+                    // The printed certificate copy is a copy of a credential
+                    // the member must already hold.
+                    ? "This item is only available once you hold an ABCAC certification. Please contact ABCAC if you believe this is a mistake."
+                    : data.error === "already_paid"
+                      ? "This fee has already been paid. Please contact ABCAC if you think that is wrong."
               : "Could not start checkout. Please try again.",
         );
         setLoading(false);

@@ -31,9 +31,16 @@ export default async function AdminPaymentDetailPage({ params }: { params: { id:
   const { data: payment } = await supabase.from("payments").select("*").eq("id", params.id).maybeSingle();
   if (!payment) notFound();
 
+  // The intake form attached to this charge: by id first, then by Checkout
+  // session id. The session fallback recovers the form for a payment written
+  // before `payment_submission_id` existed (migration 039) or one whose link
+  // was lost, which is the difference between staff reading the payer's own
+  // submitted form and staff reading "no payment form is linked".
   const { data: submission } = payment.payment_submission_id
     ? await supabase.from("payment_submissions").select("*").eq("id", payment.payment_submission_id).maybeSingle()
-    : { data: null };
+    : payment.stripe_session_id
+      ? await supabase.from("payment_submissions").select("*").eq("stripe_session_id", payment.stripe_session_id).maybeSingle()
+      : { data: null };
 
   // Money events (refunds, disputes, failures) the Stripe webhook recorded
   // against this payment. Null when migration 056 has not been applied yet.
