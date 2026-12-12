@@ -1045,11 +1045,20 @@ describe("7 — the admin page's reads, as written", () => {
 
   it("keeps the draft filter and adds NO app_type filter", () => {
     // The list deliberately hides drafts and deliberately shows cert-sync rows.
+    // The spelling of the draft filter moved: `.neq("status", "draft")` is NULL,
+    // not TRUE, for a row whose status is unset, so PostgREST dropped that row
+    // from the staff list while the member portal treated the same row as
+    // submitted. The filter is now the shared `.or(…)` expression — see
+    // APPLICATIONS_NOT_DRAFT_OR in src/lib/application-stages.ts. The invariant
+    // this test guards is unchanged: drafts stay hidden, and no app_type filter
+    // is ever added.
     const chains = extractQueries(path.join(ROOT, ADMIN_PAGE_FILE), source(ADMIN_PAGE_FILE)).filter(
       (q) => q.table === "applications",
     );
     expect(chains).toHaveLength(1);
-    expect(chains[0].text).toMatch(/\.neq\(\s*"status"\s*,\s*"draft"\s*\)/);
+    expect(chains[0].text).toMatch(/\.or\(\s*APPLICATIONS_NOT_DRAFT_OR\s*\)/);
+    // And it must still be a draft filter, not a filter that lost its subject.
+    expect(source(ADMIN_PAGE_FILE)).toContain("APPLICATIONS_NOT_DRAFT_OR");
     expect(chains[0].text).not.toMatch(/\.(eq|in|neq)\(\s*"app_type"/);
   });
 

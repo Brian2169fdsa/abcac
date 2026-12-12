@@ -14,6 +14,7 @@ import { requireUserId } from "@/lib/auth/current-user";
 import { isAdminRole } from "@/lib/auth/roles";
 import { AUDIT_LOG_SELECT } from "@/lib/audit-log";
 import {
+  APPLICATIONS_NOT_DRAFT_OR,
   APPLICATION_AUDIT_TARGET_TABLE,
   APPLICATION_STATUS_AUDIT_ACTION,
   applicationHistoryTruncatedNote,
@@ -82,7 +83,9 @@ export default async function AdminApplications({
   const result = await sb
     .from("applications")
     .select("*, profiles(first_name,last_name,email)", { count: "exact" })
-    .neq("status", "draft")
+    // Not a draft — INCLUDING a row whose status is null, which `.neq` drops.
+    // See APPLICATIONS_NOT_DRAFT_OR in src/lib/application-stages.ts.
+    .or(APPLICATIONS_NOT_DRAFT_OR)
     .order("submitted_at", { ascending: false })
     .order("id", { ascending: false })
     .range(from, to);

@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { APPLICATIONS_NOT_DRAFT_OR } from "@/lib/application-stages";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { formatCents, formatDateTimeWithYear } from "@/lib/format";
 import {
@@ -105,7 +106,9 @@ export default async function AdminRenewalsPage({
     .from("applications")
     .select("id,member_id,submitted_at,stripe_session_id")
     .eq("app_type", "renewal")
-    .neq("status", "draft")
+    // Not a draft — INCLUDING a row whose status is null, which `.neq` drops.
+    // See APPLICATIONS_NOT_DRAFT_OR in src/lib/application-stages.ts.
+    .or(APPLICATIONS_NOT_DRAFT_OR)
     .order("submitted_at", { ascending: false });
   const renewalApplications = (renewalApplicationsData ?? []) as Array<{
     id: string; member_id: string | null; submitted_at: string | null; stripe_session_id: string | null;

@@ -267,3 +267,37 @@ export const APPLICATION_STATUS_AUDIT_ACTION = "application_status";
 
 /** The `target_table` value every application audit row carries. */
 export const APPLICATION_AUDIT_TARGET_TABLE = "applications";
+
+// ─────────────────────────────────────────────────────────────────────────────
+// "EVERY APPLICATION THAT IS NOT A DRAFT" — as a PostgREST filter
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// `applications.status` is `TEXT DEFAULT 'submitted'` (migration 001:105) —
+// NULLABLE. And in SQL, `status <> 'draft'` evaluates to NULL, not TRUE, when
+// `status IS NULL`, so PostgREST drops that row. A `.neq("status", "draft")`
+// filter therefore means "not a draft AND the status is known", which is not
+// what either staff list asking for it wanted.
+//
+// THE ASYMMETRY IS THE PROBLEM. Every reader in the member portal treats an
+// unset status as submitted — `status ?? "submitted"` in
+// applications-status-chip.tsx, account/page.tsx and payments/page.tsx, and an
+// explicit `a.status === null || a.status === "submitted"` on the pay block at
+// account/applications/page.tsx:215. So a NULL-status row shows the member a
+// submitted application with a Pay button, and showed staff nothing at all:
+// a member could pay a fee for an application no queue listed.
+//
+// HOW LIVE IS THIS TODAY? Honestly: latent. `status` has a default, so an
+// INSERT that omits the column gets 'submitted', and both application writers
+// (`account/forms/actions.ts:174`, `account/certification-sync/
+// save-certification-sync.ts`) set it explicitly. A NULL needs an explicit
+// `status: null` or a row written outside the app — a legacy import, or a hand
+// edit in the Supabase table editor, which is how the owner has corrected rows
+// before. The fix costs one filter, and the alternative is trusting that
+// nobody ever writes one.
+//
+// Expressed as one exported constant rather than typed at each call site,
+// because the failure is invisible in a code review: both spellings look
+// correct, and only the SQL three-valued logic tells them apart.
+// `tests/admin-application-visibility.test.ts` pins every staff list on
+// `applications` to this constant.
+export const APPLICATIONS_NOT_DRAFT_OR = "status.is.null,status.neq.draft";
