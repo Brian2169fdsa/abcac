@@ -41,17 +41,32 @@ function setup(opts: {
   user?: { id: string } | null;
   callerRole?: string | null;
   payment?: Record<string, unknown> | null;
+  /** The id the escalated run insert comes back with; null means it wrote nothing. */
+  gateRunId?: string | null;
+  /** An error from that insert, which supabase-js RESOLVES rather than throwing. */
+  gateInsertError?: { message: string } | null;
+  /** An error from the optimistic `payments` update after Stripe accepted. */
+  paymentsUpdateError?: { message: string } | null;
 }) {
   const user = opts.user === undefined ? { id: "admin1" } : opts.user;
   const role = opts.callerRole === undefined ? "admin" : opts.callerRole;
   const payment = opts.payment === undefined ? PAYMENT : opts.payment;
+  const gateRunId = opts.gateRunId === undefined ? "run-1" : opts.gateRunId;
+  const gateInsertError = opts.gateInsertError ?? null;
+  const paymentsUpdateError = opts.paymentsUpdateError ?? null;
 
   serverRef.current = makeClient(user, (table) =>
     table === "profiles" ? { data: { portal_role: role } } : { data: null },
   );
   const adminResult: ResultFor = (table, op): QueryResult => {
     if (table === "payments" && op === "select") return { data: payment };
-    if (table === "automation_runs" && op === "insert") return { data: { id: "run-1" } };
+    if (table === "payments" && op === "update" && paymentsUpdateError) {
+      return { error: paymentsUpdateError };
+    }
+    if (table === "automation_runs" && op === "insert") {
+      if (gateInsertError) return { error: gateInsertError };
+      return { data: gateRunId ? { id: gateRunId } : null };
+    }
     return { data: null };
   };
   adminRef.current = makeClient(user, adminResult);
@@ -122,7 +137,7 @@ describe("issueRefund — full refund", () => {
   it("refunds the remaining amount, records the human gate and audits", async () => {
     setup({});
     const res = await issueRefund("pay-1", { reason: "duplicate", note: "  charged twice  " });
-    expect(res).toEqual({ ok: true, refundId: "re_1", amountCents: 25000, full: true });
+    expect(res).toEqual({ ok: true, refundId: "re_1", amountCents: 25000, full: true, recorded: true });
 
     // Stripe call: full remaining amount, idempotency key keyed on the row.
     expect(refundsCreate).toHaveBeenCalledTimes(1);
@@ -191,7 +206,7 @@ describe("issueRefund — partial refund", () => {
   it("records a partial refund and never marks the payment refunded", async () => {
     setup({});
     const res = await issueRefund("pay-1", { amount: 50 });
-    expect(res).toEqual({ ok: true, refundId: "re_1", amountCents: 5000, full: false });
+    expect(res).toEqual({ ok: true, refundId: "re_1", amountCents: 5000, full: false, recorded: true });
 
     const [body] = refundsCreate.mock.calls[0] as [Record<string, unknown>];
     expect(body.amount).toBe(5000);
@@ -207,7 +222,7 @@ describe("issueRefund — partial refund", () => {
   it("adds to an existing refunded total and completes it when it reaches the charge", async () => {
     setup({ payment: { ...PAYMENT, amount_refunded_cents: 20000 } });
     const res = await issueRefund("pay-1", { amount: 50 });
-    expect(res).toEqual({ ok: true, refundId: "re_1", amountCents: 5000, full: true });
+    expect(res).toEqual({ ok: true, refundId: "re_1", amountCents: 5000, full: true, recorded: true });
     const [, options] = refundsCreate.mock.calls[0] as [unknown, Record<string, unknown>];
     expect(options.idempotencyKey).toBe("abcac-refund:pay-1:20000:5000");
     const upd = adminRef.current!.callsFor("payments", "update")[0];
@@ -231,5 +246,92 @@ describe("issueRefund — Stripe failure", () => {
       details: { error: "charge_already_refunded" },
     });
     expect(revalidatePath).not.toHaveBeenCalled();
+  });
+});
+
+describe("issueRefund — the human gate must exist before the money moves", () => {
+  // This is the only code path that moves money out of ABCAC's Stripe account.
+  // The action's own header, and the sentence the panel shows staff, both say
+  // the decision is written to the run history BEFORE the Stripe call. These
+  // tests are what makes that true rather than merely documented.
+
+  it("issues no refund when the escalated run wrote nothing", async () => {
+    setup({ gateRunId: null });
+
+    expect(await issueRefund("pay-1")).toEqual({ ok: false, error: "refund_gate_unrecorded" });
+
+    // The money must not have moved.
+    expect(refundsCreate).not.toHaveBeenCalled();
+    expect(adminRef.current!.callsFor("payments", "update")).toHaveLength(0);
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it("issues no refund when that insert came back with an error", async () => {
+    // supabase-js RESOLVES a failed insert, so this is a distinct path from the
+    // one above: `error` is set and `data` never arrives.
+    setup({ gateInsertError: { message: "permission denied for table automation_runs" } });
+
+    expect(await issueRefund("pay-1")).toEqual({ ok: false, error: "refund_gate_unrecorded" });
+    expect(refundsCreate).not.toHaveBeenCalled();
+  });
+
+  it("leaks no database text into the code staff see", async () => {
+    setup({ gateInsertError: { message: 'permission denied for table "automation_runs"' } });
+    const res = await issueRefund("pay-1");
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.error).not.toMatch(/permission denied/i);
+      expect(res.error).not.toMatch(/automation_runs/);
+    }
+  });
+});
+
+describe("issueRefund — when Stripe refunds but our own row does not update", () => {
+  // The refund is real, so this is a SUCCESSFUL result: reporting failure would
+  // invite a staff member to try again. But it is a qualified success, because
+  // Finance still shows the old refunded total until Stripe's webhook lands.
+
+  const updateFailed = { message: 'could not serialize access to table "payments"' };
+
+  it("still reports success, since the money really did move", async () => {
+    setup({ paymentsUpdateError: updateFailed });
+    const res = await issueRefund("pay-1");
+    expect(res).toMatchObject({ ok: true, refundId: "re_1", amountCents: 25000, full: true });
+  });
+
+  it("tells the caller our record did not land", async () => {
+    setup({ paymentsUpdateError: updateFailed });
+    const res = await issueRefund("pay-1");
+    expect(res).toMatchObject({ recorded: false });
+  });
+
+  it("does not let the audit entry claim a change the row never took", async () => {
+    setup({ paymentsUpdateError: updateFailed });
+    await issueRefund("pay-1");
+
+    const audit = adminRef.current!.callsFor("admin_audit_log", "insert")[0];
+    const payload = audit.payload as {
+      payload_before: { status: string; amount_refunded_cents: number };
+      payload_after: { status: string; amount_refunded_cents: number };
+      details: Record<string, unknown>;
+    };
+    // The row still holds its "before" values, so "after" must match them.
+    expect(payload.payload_after).toEqual(payload.payload_before);
+    expect(payload.payload_after.amount_refunded_cents).toBe(0);
+    expect(payload.payload_after.status).toBe("paid");
+    expect(payload.details).toMatchObject({ payments_row_updated: false });
+  });
+
+  it("records the true after-state on the ordinary path, and says nothing about a failed row", async () => {
+    setup({});
+    await issueRefund("pay-1");
+
+    const audit = adminRef.current!.callsFor("admin_audit_log", "insert")[0];
+    const payload = audit.payload as {
+      payload_after: { status: string; amount_refunded_cents: number };
+      details: Record<string, unknown>;
+    };
+    expect(payload.payload_after).toEqual({ status: "refunded", amount_refunded_cents: 25000 });
+    expect(payload.details).not.toHaveProperty("payments_row_updated");
   });
 });
