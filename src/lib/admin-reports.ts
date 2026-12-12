@@ -8,6 +8,7 @@
 
 import type { Product } from "@/lib/catalog";
 import { formatUsd } from "@/lib/format";
+import { computeRevenue, countsTowardRevenue, type PaymentFigureRow } from "@/lib/figures";
 
 // ── Row + output types ───────────────────────────────────────────────────────
 
@@ -20,9 +21,11 @@ export interface CertRow {
 export interface PaymentRow {
   created_at: string | null;
   amount_cents: number | null;
+  amount_refunded_cents?: number | null;
   slug: string | null;
   product_name: string | null;
   status: string | null;
+  stripe_session_id?: string | null;
 }
 
 /** One bar / legend entry (same shape the charts kit consumes). */
@@ -33,9 +36,10 @@ export interface ReportsPoint {
 }
 
 export interface ReportsCounts {
-  totalMembers: number;
-  /** Profiles with an approved account. */
-  approvedMembers: number;
+  /** Every profile row, approved or not. A table size, not a member count. */
+  totalProfiles: number;
+  /** THE member count — profiles with an approved account (src/lib/figures.ts). */
+  activeMembers: number;
   /** Submitted accounts awaiting admin approval. */
   pendingApprovals: number;
   /** CEU submissions awaiting review. */
@@ -68,9 +72,7 @@ export interface ReportsData {
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
 const monthKey = (iso: string): string => iso.slice(0, 7);
-const isPaid = (status: string | null): boolean => status === "paid";
 
 /** Whole-percent share, guarded against zero/empty totals. */
 export function pctOf(part: number, total: number): number {
@@ -133,9 +135,11 @@ export function revenueByStream(payments: PaymentRow[], products: Product[]): Re
   const categoryBySlug = new Map(products.map((p) => [p.slug, p.category]));
   const totals = new Map<string, number>();
   for (const p of payments) {
-    if (!isPaid(p.status)) continue;
+    // Shared revenue test: paid, not a fabricated `cs_demo_` row, net of refunds.
+    if (!countsTowardRevenue(p as PaymentFigureRow)) continue;
     const category = (p.slug && categoryBySlug.get(p.slug)) || "Other";
-    totals.set(category, (totals.get(category) ?? 0) + num(p.amount_cents) / 100);
+    const net = computeRevenue([p as PaymentFigureRow]).netCents / 100;
+    totals.set(category, (totals.get(category) ?? 0) + net);
   }
   return Array.from(totals.entries())
     .map(([label, value]) => ({ label, value: Math.round(value) }))
@@ -208,13 +212,17 @@ export function buildReportsData(args: {
   now?: Date;
 }): ReportsData {
   const months = lastMonths(12, args.now ?? new Date());
-  const paid = args.payments.filter((p) => isPaid(p.status));
+  // One shared revenue definition (src/lib/figures.ts): the payments ledger,
+  // net of refunds, fabricated `cs_demo_` rows excluded. Reports previously
+  // summed gross `amount_cents` of every 'paid' row, so partial refunds and the
+  // seeded demo money both inflated every bar on this chart.
+  const counted = args.payments.filter((p) => countsTowardRevenue(p as PaymentFigureRow));
 
   const certsByMonth = bucketByMonth(args.certs, (c) => c.issued_date, () => 1, months);
   const revenueByMonthSeries = bucketByMonth(
-    paid,
+    counted,
     (p) => p.created_at,
-    (p) => num(p.amount_cents) / 100,
+    (p) => computeRevenue([p as PaymentFigureRow]).netCents / 100,
     months,
   ).map((p) => ({ ...p, value: Math.round(p.value) }));
   const mix = certsByType(args.certs);

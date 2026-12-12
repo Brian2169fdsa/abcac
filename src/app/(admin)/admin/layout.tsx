@@ -3,7 +3,7 @@ import { AdminSidebar } from "@/components/admin/admin-sidebar";
 import type { AdminCounts } from "@/components/admin/admin-nav";
 import { ChatWidget } from "@/components/assistant/chat-widget";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { isAdminRole } from "@/lib/auth/roles";
+import { isStaffRole } from "@/lib/auth/roles";
 import { requireUserId } from "@/lib/auth/current-user";
 
 export const metadata = { title: "ABCAC Admin Console" };
@@ -44,7 +44,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
   const supabase = createSupabaseServerClient();
   const { data: profile } = await supabase.from("profiles").select("portal_role,first_name,last_name").eq("id", userId).maybeSingle();
 
-  if (!profile || !isAdminRole(profile.portal_role)) {
+  if (!profile || !isStaffRole(profile.portal_role)) {
     return (
       <div className="mx-auto max-w-md px-5 py-24 text-center">
         <h1>Not authorized</h1>

@@ -406,7 +406,7 @@ function TrendsPanel({ analytics }: { analytics: AdminAnalytics }): ReactNode {
       {/* KPI row (real) */}
       <StatCardRow>
         <StatCard label="Certs issued (YTD)" value={String(a.kpis.certsYtd)} sub={`${a.kpis.certTypeCount} credential types`} />
-        <StatCard label="Members" value={String(a.kpis.totalMembers)} sub={`${a.kpis.goodStanding} in good standing`} />
+        <StatCard label="Active members" value={String(a.kpis.activeMembers)} sub={`${a.kpis.credentialHolders} hold an active credential`} />
         <StatCard label="Revenue (YTD)" value={formatUsd(a.kpis.revenueYtdCents / 100)} sub={`${formatUsd(a.kpis.revenueMtdCents / 100)} MTD`} trend="up" />
         <StatCard label="Open work items" value={String(a.kpis.openItems)} sub="Across all staff queues" />
       </StatCardRow>
@@ -636,7 +636,7 @@ export function AdminAgentWorkspace({ analytics, members, tasks }: WorkspaceData
   const revDelta = momDelta(revenueSeries(analytics.trends));
   const kpiCards = [
     { label: "Certs issued (YTD)", value: String(k.certsYtd), sub: `Across ${k.certTypeCount} credential type${k.certTypeCount === 1 ? "" : "s"}`, trend: "up" as const },
-    { label: "Active members", value: String(k.goodStanding), sub: `${k.totalMembers} total members`, trend: "flat" as const },
+    { label: "Active members", value: String(k.activeMembers), sub: `${k.credentialHolders} hold an active credential`, trend: "flat" as const },
     { label: "Revenue (MTD)", value: formatUsd(k.revenueMtdCents / 100), sub: `${formatUsd(k.revenueYtdCents / 100)} YTD`, delta: revDelta.delta, trend: revDelta.trend },
     { label: "Open work items", value: String(k.openItems), sub: "Across all staff queues", trend: "flat" as const },
   ];
