@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { Loader2, Plus, Trash2, Clock, XCircle } from "lucide-react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
+import { logAndMask } from "@/lib/member-safe-error";
 
 const field = "h-11 w-full rounded-lg border border-line bg-bg px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";
 const labelCls = "mb-1.5 block text-sm font-semibold";
@@ -81,7 +82,7 @@ export function OnboardingFlow({ profile }: { profile: OnboardingProfile }) {
       // credentials go to profiles.submitted_cert_numbers (migration 021) —
       // members cannot write the certifications table (013, member SELECT-only);
       // ABCAC staff verify the numbers and issue the official rows on approval.
-      const { error: pErr } = await supabase.from("profiles").update({
+      const details = {
         first_name: g("first"), last_name: g("last"), phone: g("phone") || null,
         date_of_birth: g("dob") || null, address_line1: g("address") || null,
         city: g("city") || null, state: g("state") || null, zip_code: g("zip") || null,
@@ -91,15 +92,36 @@ export function OnboardingFlow({ profile }: { profile: OnboardingProfile }) {
         account_status: "pending",
         account_submitted_at: new Date().toISOString(),
         account_review_notes: null,
-      }).eq("id", user.id);
+      };
+      // Ask for the row back: an UPDATE that matches nothing is NOT an error in
+      // PostgREST, so without this a member whose profiles row never got created
+      // (the handle_new_user trigger did not land) would submit this form over
+      // and over and be told nothing was wrong.
+      const { data: updated, error: pErr } = await supabase
+        .from("profiles")
+        .update(details)
+        .eq("id", user.id)
+        .select("id")
+        .maybeSingle();
       if (pErr) throw pErr;
+      if (!updated) {
+        // No profile row for this account. Create the member's own row (RLS
+        // allows only id = auth.uid()) so registration can actually be
+        // completed instead of dead-ending here.
+        const { error: iErr } = await supabase
+          .from("profiles")
+          .insert({ id: user.id, email: user.email, ...details });
+        if (iErr) throw iErr;
+      }
 
       router.refresh();
       // Re-enable the form in case the refreshed view still renders it
       // (e.g. the status did not advance), so it never gets stuck spinning.
       setLoading(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not submit. Please try again.");
+      // Members never read Postgres text (CLAUDE.md); the detail goes to the
+      // browser console via logAndMask.
+      setError(logAndMask("onboarding submit", err));
       setLoading(false);
     }
   }

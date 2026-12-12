@@ -1,14 +1,22 @@
 "use client";
 
 import { Suspense, useState } from "react";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
-import { Loader2, CheckCircle2 } from "lucide-react";
+import { Loader2, CheckCircle2, KeyRound } from "lucide-react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { AuthPageHeader } from "@/components/auth-page-header";
+import { cn } from "@/lib/utils";
 import { siteConfig } from "@/lib/site-config";
 import { safeInternalPath } from "@/lib/portal-routing";
+import { logAndMask } from "@/lib/member-safe-error";
+import {
+  ACCOUNT_EXISTS_DETAIL,
+  ACCOUNT_EXISTS_HEADLINE,
+  SIGNUP_GENERIC_ERROR,
+  classifySignUp,
+} from "@/lib/auth-feedback";
 
 const field = "h-11 w-full rounded-lg border border-line bg-bg px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";
 const labelCls = "mb-1.5 block text-sm font-semibold";
@@ -26,11 +34,16 @@ const NEEDS_CERT_NUMBERS = new Set(["active_holder", "reciprocity_transfer"]);
 type CertEntry = { number: string; type: string };
 
 function SignupForm() {
+  const router = useRouter();
   const params = useSearchParams();
   const nextPath = safeInternalPath(params.get("next"));
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState(false);
+  // Set when the email already has an account (the 312 pre-created roster
+  // accounts, or anyone who signed up before and forgot). Holds the address so
+  // the reset page can be pre-filled.
+  const [existingEmail, setExistingEmail] = useState<string | null>(null);
   const [certStatus, setCertStatus] = useState("applying");
   const [certEntries, setCertEntries] = useState<CertEntry[]>([{ number: "", type: "" }]);
 
@@ -75,7 +88,7 @@ function SignupForm() {
     setLoading(true);
     try {
       const supabase = createSupabaseBrowserClient();
-      const { error } = await supabase.auth.signUp({
+      const { data, error } = await supabase.auth.signUp({
         email,
         password: pw,
         options: {
@@ -89,12 +102,54 @@ function SignupForm() {
           emailRedirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(nextPath)}`,
         },
       });
-      if (error) { setError(error.message); setLoading(false); return; }
+
+      // Supabase answers a duplicate signup two different ways depending on the
+      // project's "Confirm email" setting, and one of them looks like success.
+      // classifySignUp() reads both — see src/lib/auth-feedback.ts.
+      const outcome = classifySignUp({ error, user: data?.user ?? null, session: data?.session ?? null });
+      if (outcome.kind === "account_exists") {
+        setExistingEmail(email);
+        setLoading(false);
+        return;
+      }
+      if (outcome.kind === "error") {
+        setError(logAndMask("signup", error ?? "signUp returned no user and no session", outcome.message));
+        setLoading(false);
+        return;
+      }
+      if (outcome.kind === "signed_in") {
+        // Email confirmation is off for this project: the account is live and
+        // the session is already in the browser. Go straight to the portal
+        // instead of pointing at an inbox nothing was sent to.
+        router.push(nextPath);
+        router.refresh();
+        return;
+      }
       setDone(true);
-    } catch {
-      setError("Something went wrong. Please try again.");
+    } catch (err) {
+      setError(logAndMask("signup", err, SIGNUP_GENERIC_ERROR));
       setLoading(false);
     }
+  }
+
+  if (existingEmail) {
+    const resetHref = `/forgot?email=${encodeURIComponent(existingEmail)}`;
+    return (
+      <div className="mx-auto w-full max-w-md px-5 py-20 text-center">
+        <KeyRound className="mx-auto h-12 w-12 text-brand" aria-hidden />
+        <h1 className="mt-6">{ACCOUNT_EXISTS_HEADLINE}</h1>
+        <p className="mt-3 text-left text-muted">{ACCOUNT_EXISTS_DETAIL}</p>
+        <Link href={resetHref} className={cn(buttonVariants({ size: "lg" }), "mt-6 w-full")}>
+          Set my password
+        </Link>
+        <p className="mt-4 text-sm text-muted">
+          Already know your password? <Link href={`/login?next=${encodeURIComponent(nextPath)}`} className="font-semibold text-brand">Sign in</Link>
+        </p>
+        <p className="mt-2 text-sm text-muted">
+          Wrong email, or no longer have access to it? <Link href="/contact" className="font-semibold text-brand">Contact ABCAC</Link>
+        </p>
+      </div>
+    );
   }
 
   if (done) {
@@ -102,7 +157,8 @@ function SignupForm() {
       <div className="mx-auto w-full max-w-md px-5 py-20 text-center">
         <CheckCircle2 className="mx-auto h-12 w-12 text-success" aria-hidden />
         <h1 className="mt-6">Check your email</h1>
-        <p className="mt-3 text-muted">We sent a confirmation link to verify your address. Click it to activate your account, then sign in.</p>
+        <p className="mt-3 text-muted">We sent a confirmation link to verify your address. Open it on this device to activate your account, then finish your registration.</p>
+        <p className="mt-3 text-sm text-muted">No email after a few minutes? Check your spam folder, or <Link href="/forgot" className="font-semibold text-brand">set a password from the sign-in page</Link>. <Link href="/contact" className="font-semibold text-brand">Contact ABCAC</Link> if neither works.</p>
         <Link href={`/login?next=${encodeURIComponent(nextPath)}`} className="mt-6 inline-block font-semibold text-brand hover:text-brand-600">Go to sign in →</Link>
       </div>
     );

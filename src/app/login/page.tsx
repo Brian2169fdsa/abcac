@@ -9,6 +9,8 @@ import { Button } from "@/components/ui/button";
 import { AuthPageHeader } from "@/components/auth-page-header";
 import { siteConfig } from "@/lib/site-config";
 import { safeInternalPath } from "@/lib/portal-routing";
+import { logAndMask } from "@/lib/member-safe-error";
+import { SIGNIN_GENERIC_ERROR, authErrorMessage, authLinkMessage } from "@/lib/auth-feedback";
 
 const field = "h-11 w-full rounded-lg border border-line bg-bg px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";
 
@@ -19,14 +21,9 @@ function LoginInner() {
   const [loading, setLoading] = useState(false);
   // /auth/callback redirects here with ?error=… when an email link could not be
   // exchanged for a session (expired, already used, or opened on another device).
-  const linkError = params.get("error");
-  const linkMessage =
-    linkError === "link_invalid"
-      ? "That sign-in link is invalid, has expired, or was opened in a different browser than the one you signed up in. Sign in below, or request a new link."
-      : linkError === "auth"
-        ? "We couldn't complete that sign-in link. Please sign in with your email and password."
-        : null;
-  const [error, setError] = useState<string | null>(linkMessage);
+  // The copy for each reason lives in @/lib/auth-feedback, shared with the route
+  // that sets it.
+  const [error, setError] = useState<string | null>(authLinkMessage(params.get("error")));
 
   async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -39,14 +36,16 @@ function LoginInner() {
       const supabase = createSupabaseBrowserClient();
       const { error } = await supabase.auth.signInWithPassword({ email, password });
       if (error) {
-        setError(error.message);
+        // Never echo the provider's own text at the member (CLAUDE.md); the
+        // real failure goes to the browser console for support.
+        setError(logAndMask("login", error, authErrorMessage(error)));
         setLoading(false);
         return;
       }
       router.push(next);
       router.refresh();
-    } catch {
-      setError("Something went wrong. Please try again.");
+    } catch (err) {
+      setError(logAndMask("login", err, SIGNIN_GENERIC_ERROR));
       setLoading(false);
     }
   }
