@@ -1,6 +1,62 @@
+/**
+ * CEU REQUIREMENTS + COMPLIANCE — the single place a credential's continuing
+ * education requirement is interpreted.
+ *
+ * WORKSTREAM I. The portal used to hard-code 40 total / 3 Ethics / 3 Cultural
+ * Diversity in four places (the admin Compliance screen, the member CEU
+ * tracker, the renewals page, the reminder engine). Those numbers are the
+ * COUNSELOR schedule; CPRS, CPRS-A and CCS are not counselors, and ABCAC has
+ * not settled every figure. So the numbers now come from one row of
+ * public.cert_schedules (migration 016, widened by 066) and every screen reads
+ * them through this file.
+ *
+ * The important part is what happens when ABCAC has NOT set a number. A
+ * requirement nobody has fixed is `null` here — never 0, never 40 — and
+ * `status` comes back "unknown". An unknown requirement can never be met, so
+ * `compliant` is false and no screen may print a figure for it; print
+ * `requirementLabel(...)` ("not set") instead. The difference between "you
+ * still owe 4 hours" and "ABCAC has not published this requirement" is the
+ * difference between a member acting on real information and a member acting
+ * on a number this repo invented.
+ *
+ * `confirmed` is the softer case: the row HAS numbers but they are a
+ * placeholder this repo chose (migration 016 seeded CPRS at 20/2/2 with
+ * "confirm against real schedule" in its own comment). Such a row still shows
+ * its numbers — a live member is not helped by a blank screen — but labelled
+ * provisional, so neither staff nor the member quotes it as final.
+ */
+
+/** The counselor schedule. Still the right answer for CAC / CADAC / AADC / CCJP / CPS. */
 export const REQUIRED_TOTAL = 40;
 export const REQUIRED_ETHICS = 3;
 export const REQUIRED_CULTURAL = 3;
+
+/**
+ * Every CE category a member may file a record in. One list, used by the
+ * member's submit form, the member's edit form and the assistant tool schema,
+ * so adding a category is one line here.
+ *
+ * "Clinical Supervision" and "In-Service" were added for workstream I: a CCS
+ * must document clinical-supervision CE specifically, and in-service training
+ * is capped rather than unlimited for some credentials, so neither can be
+ * filed as plain "General" and still be measured.
+ */
+export const CEU_CATEGORIES = [
+  "General",
+  "Ethics",
+  "Cultural Diversity",
+  "HIV/AIDS",
+  "Clinical Supervision",
+  "In-Service",
+] as const;
+
+export type CeuCategory = (typeof CEU_CATEGORIES)[number];
+
+/** Category labels this module measures separately. */
+export const CATEGORY_ETHICS = "Ethics";
+export const CATEGORY_CULTURAL = "Cultural Diversity";
+export const CATEGORY_CLINICAL_SUPERVISION = "Clinical Supervision";
+export const CATEGORY_IN_SERVICE = "In-Service";
 
 export interface CeuLike {
   hours: number | null;
@@ -9,105 +65,247 @@ export interface CeuLike {
 }
 
 /**
- * Per-credential CEU requirements. Shape is a subset of a cert_schedules row
- * (see migration 016 / src/lib/schedules.ts CertSchedule). When omitted, the
- * ABCAC defaults of 40 total / 3 ethics / 3 cultural apply so existing callers
- * and tests keep their behavior.
+ * A credential's CEU requirement. `null` on any hours field means ABCAC has
+ * not set that requirement — NOT that zero hours are needed.
  */
 export interface CeuRequirements {
-  total: number;
-  ethics: number;
-  cultural: number;
+  /** Total CE hours per renewal cycle. */
+  total: number | null;
+  /** Ethics hours within the total. */
+  ethics: number | null;
+  /** Cultural Diversity hours within the total. */
+  cultural: number | null;
+  /** Clinical Supervision hours within the total. 0 = genuinely not required. */
+  clinicalSupervision: number | null;
+  /** Ceiling on in-service hours that may count toward the total; null = no ceiling. */
+  inServiceMax: number | null;
+  /** False while these numbers are a placeholder rather than an ABCAC figure. */
+  confirmed: boolean;
 }
 
+/**
+ * The counselor schedule, used when a caller measures against ABCAC's general
+ * rule rather than one credential's row (and by the existing default-argument
+ * callers). A credential with no schedule row does NOT get this — it gets
+ * UNSET_REQUIREMENTS, because guessing is the bug this file exists to fix.
+ */
 export const DEFAULT_REQUIREMENTS: CeuRequirements = {
   total: REQUIRED_TOTAL,
   ethics: REQUIRED_ETHICS,
   cultural: REQUIRED_CULTURAL,
+  clinicalSupervision: 0,
+  inServiceMax: null,
+  confirmed: true,
 };
 
+/** Nothing is known about this credential's CE requirement. */
+export const UNSET_REQUIREMENTS: CeuRequirements = {
+  total: null,
+  ethics: null,
+  cultural: null,
+  clinicalSupervision: null,
+  inServiceMax: null,
+  confirmed: false,
+};
+
+/** What to print where a requirement has no number yet. */
+export const REQUIREMENT_UNSET_LABEL = "not set";
+
 /**
- * Build a CeuRequirements from a cert_schedules-like row (the column names used
- * by migration 016). Falls back to the ABCAC defaults for any missing field.
+ * Print a requirement for a human. Use this everywhere instead of rendering
+ * the field directly: `{requirements.total}` prints nothing for an unset
+ * requirement, which reads as a broken page, and `?? 0` reads as "no hours
+ * required" — the two failures this workstream exists to stop.
+ */
+export function requirementLabel(value: number | null): string {
+  return value === null ? REQUIREMENT_UNSET_LABEL : String(value);
+}
+
+/** Shown in place of a progress figure when the requirement is unknown. */
+export const REQUIREMENT_UNSET_NOTE =
+  "ABCAC has not published this requirement yet, so your progress cannot be scored. Nothing is wrong with your record.";
+
+/** Shown where a requirement exists but is a placeholder awaiting ABCAC. */
+export const REQUIREMENT_PROVISIONAL_NOTE =
+  "These hours are provisional pending ABCAC confirmation for this credential.";
+
+/**
+ * Shape of the public.cert_schedules columns this module reads. Every field is
+ * optional because a caller may have selected only the columns 016 shipped:
+ * a key that is ABSENT means "this query did not ask for the column" and keeps
+ * the pre-066 behaviour, while a key that is present and `null` means "ABCAC
+ * has not set this". Those two are deliberately not the same thing.
+ */
+export interface CeuScheduleColumns {
+  ceu_total_required?: number | null;
+  ceu_ethics_required?: number | null;
+  ceu_cultural_required?: number | null;
+  ceu_clinical_supervision_required?: number | null;
+  ceu_in_service_max?: number | null;
+  ceu_requirements_confirmed?: boolean | null;
+}
+
+/**
+ * Build the requirement from a cert_schedules row.
+ *
+ * No row (the credential has no schedule) → nothing is known. Before 066 this
+ * silently returned 40/3/3, which is how a CPRS-A holder came to be measured
+ * against the counselor schedule.
  */
 export function requirementsFromSchedule(
-  schedule:
-    | {
-        ceu_total_required?: number | null;
-        ceu_ethics_required?: number | null;
-        ceu_cultural_required?: number | null;
-      }
-    | null
-    | undefined,
+  schedule: CeuScheduleColumns | null | undefined,
 ): CeuRequirements {
-  if (!schedule) return DEFAULT_REQUIREMENTS;
+  if (!schedule) return UNSET_REQUIREMENTS;
   return {
-    total: schedule.ceu_total_required ?? REQUIRED_TOTAL,
-    ethics: schedule.ceu_ethics_required ?? REQUIRED_ETHICS,
-    cultural: schedule.ceu_cultural_required ?? REQUIRED_CULTURAL,
+    total: schedule.ceu_total_required ?? null,
+    ethics: schedule.ceu_ethics_required ?? null,
+    cultural: schedule.ceu_cultural_required ?? null,
+    // Absent column (pre-066 select) → no supervisory requirement, as before.
+    clinicalSupervision:
+      schedule.ceu_clinical_supervision_required === undefined
+        ? 0
+        : schedule.ceu_clinical_supervision_required,
+    inServiceMax: schedule.ceu_in_service_max ?? null,
+    // Absent column → treat as confirmed, so a pre-066 select does not label
+    // every credential provisional.
+    confirmed:
+      schedule.ceu_requirements_confirmed === undefined
+        ? true
+        : schedule.ceu_requirements_confirmed === true,
   };
 }
 
+/** Compliance verdict. "unknown" means a requirement has no number yet. */
+export type ComplianceStatus = "compliant" | "behind" | "unknown";
+
 export interface ComplianceResult {
+  /** Approved hours counting toward the total (in-service hours over the cap excluded). */
   totalApproved: number;
+  /** Approved hours in each measured category. */
   ethics: number;
   cultural: number;
-  remaining: number;
-  ethicsRemaining: number;
-  culturalRemaining: number;
-  percent: number;
+  clinicalSupervision: number;
+  inService: number;
+  /** In-service hours that exceeded `inServiceMax` and therefore do not count. */
+  inServiceExcluded: number;
+  /** Hours still owed, or null when the requirement has no number yet. */
+  remaining: number | null;
+  ethicsRemaining: number | null;
+  culturalRemaining: number | null;
+  clinicalSupervisionRemaining: number | null;
+  /** Progress toward the total, or null when the total is unknown. */
+  percent: number | null;
+  /** True only when every requirement has a number AND every one is met. */
   compliant: boolean;
+  /** "unknown" wins over "behind": we cannot score what ABCAC has not set. */
+  status: ComplianceStatus;
+  /** False when these numbers are a placeholder awaiting ABCAC. */
+  requirementsConfirmed: boolean;
+  /** Human names of the requirements with no number yet; empty when all known. */
+  unknownRequirements: string[];
   /** The requirements this result was computed against (echoed for the UI). */
-  requiredTotal: number;
-  requiredEthics: number;
-  requiredCultural: number;
+  requiredTotal: number | null;
+  requiredEthics: number | null;
+  requiredCultural: number | null;
+  requiredClinicalSupervision: number | null;
+  inServiceMax: number | null;
+}
+
+function sumHours(records: CeuLike[], category: string): number {
+  return records
+    .filter((r) => r.category === category)
+    .reduce((s, r) => s + Number(r.hours ?? 0), 0);
+}
+
+/** null requirement → null remaining. "Unknown" is not "none left to do". */
+function remainingFor(required: number | null, earned: number): number | null {
+  return required === null ? null : Math.max(0, required - earned);
 }
 
 /**
  * Compute CEU renewal compliance.
  *
- * @param records   the member's CEU records (only `status === "approved"` count).
- * @param requirements optional per-credential requirements (from cert_schedules).
- *                  Defaults to 40 / 3 / 3 when omitted — keeps existing callers
- *                  and tests passing.
+ * @param records       the member's CEU records (only `status === "approved"` count).
+ * @param requirements  the credential's requirement, from
+ *                      requirementsFromSchedule(findScheduleFor(...)). Defaults
+ *                      to the counselor schedule so existing callers that
+ *                      measure against ABCAC's general rule are unchanged.
  */
 export function computeCompliance(
   records: CeuLike[],
   requirements: CeuRequirements = DEFAULT_REQUIREMENTS,
 ): ComplianceResult {
-  const reqTotal = requirements.total;
-  const reqEthics = requirements.ethics;
-  const reqCultural = requirements.cultural;
-
   const approved = records.filter((r) => r.status === "approved");
 
-  const totalApproved = approved.reduce((s, r) => s + Number(r.hours ?? 0), 0);
-  const ethics = approved
-    .filter((r) => r.category === "Ethics")
-    .reduce((s, r) => s + Number(r.hours ?? 0), 0);
-  const cultural = approved
-    .filter((r) => r.category === "Cultural Diversity")
-    .reduce((s, r) => s + Number(r.hours ?? 0), 0);
+  const rawTotal = approved.reduce((s, r) => s + Number(r.hours ?? 0), 0);
+  const ethics = sumHours(approved, CATEGORY_ETHICS);
+  const cultural = sumHours(approved, CATEGORY_CULTURAL);
+  const clinicalSupervision = sumHours(approved, CATEGORY_CLINICAL_SUPERVISION);
+  const inService = sumHours(approved, CATEGORY_IN_SERVICE);
 
-  const remaining = Math.max(0, reqTotal - totalApproved);
-  const ethicsRemaining = Math.max(0, reqEthics - ethics);
-  const culturalRemaining = Math.max(0, reqCultural - cultural);
+  // A credential may cap how much in-service training counts (CPS: 20 of 40).
+  // Hours over the cap stay on the member's record — they simply do not count
+  // toward the total, so the tracker cannot overstate their progress.
+  const inServiceExcluded =
+    requirements.inServiceMax === null
+      ? 0
+      : Math.max(0, inService - requirements.inServiceMax);
+  const totalApproved = rawTotal - inServiceExcluded;
+
+  const unknownRequirements: string[] = [];
+  if (requirements.total === null) unknownRequirements.push("total hours");
+  if (requirements.ethics === null) unknownRequirements.push("Ethics hours");
+  if (requirements.cultural === null) unknownRequirements.push("Cultural Diversity hours");
+  if (requirements.clinicalSupervision === null)
+    unknownRequirements.push("Clinical Supervision hours");
+
+  const remaining = remainingFor(requirements.total, totalApproved);
+  const ethicsRemaining = remainingFor(requirements.ethics, ethics);
+  const culturalRemaining = remainingFor(requirements.cultural, cultural);
+  const clinicalSupervisionRemaining = remainingFor(
+    requirements.clinicalSupervision,
+    clinicalSupervision,
+  );
+
   const percent =
-    reqTotal > 0 ? Math.min(100, Math.round((totalApproved / reqTotal) * 100)) : 100;
+    requirements.total === null
+      ? null
+      : requirements.total > 0
+        ? Math.min(100, Math.round((totalApproved / requirements.total) * 100))
+        : 100;
+
+  // Unknown is never compliant: a requirement ABCAC has not published cannot
+  // have been met, so the member is told "not yet set", never "Compliant".
   const compliant =
-    totalApproved >= reqTotal && ethics >= reqEthics && cultural >= reqCultural;
+    unknownRequirements.length === 0 &&
+    remaining === 0 &&
+    ethicsRemaining === 0 &&
+    culturalRemaining === 0 &&
+    clinicalSupervisionRemaining === 0;
+
+  const status: ComplianceStatus =
+    unknownRequirements.length > 0 ? "unknown" : compliant ? "compliant" : "behind";
 
   return {
     totalApproved,
     ethics,
     cultural,
+    clinicalSupervision,
+    inService,
+    inServiceExcluded,
     remaining,
     ethicsRemaining,
     culturalRemaining,
+    clinicalSupervisionRemaining,
     percent,
     compliant,
-    requiredTotal: reqTotal,
-    requiredEthics: reqEthics,
-    requiredCultural: reqCultural,
+    status,
+    requirementsConfirmed: requirements.confirmed,
+    unknownRequirements,
+    requiredTotal: requirements.total,
+    requiredEthics: requirements.ethics,
+    requiredCultural: requirements.cultural,
+    requiredClinicalSupervision: requirements.clinicalSupervision,
+    inServiceMax: requirements.inServiceMax,
   };
 }

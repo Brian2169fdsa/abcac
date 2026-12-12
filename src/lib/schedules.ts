@@ -13,16 +13,39 @@
  * they compile under the Next typecheck and are unit-testable.
  */
 
-/** Shape of a public.cert_schedules row (see migration 016). */
+/**
+ * Shape of a public.cert_schedules row (migration 016, widened by 066).
+ *
+ * The CEU requirement columns are nullable: `null` means ABCAC has not set
+ * that requirement for this credential. Interpret them through
+ * requirementsFromSchedule() in src/lib/ceu-compliance.ts rather than reading
+ * them directly — that is the one place that knows "unset" is not "zero".
+ */
 export interface CertSchedule {
   credential_type: string;
   renewal_cycle_months: number;
-  ceu_total_required: number;
-  ceu_ethics_required: number;
-  ceu_cultural_required: number;
+  ceu_total_required: number | null;
+  ceu_ethics_required: number | null;
+  ceu_cultural_required: number | null;
+  /** Hours of Clinical Supervision CE required (CCS: 6). 0 = not required. */
+  ceu_clinical_supervision_required?: number | null;
+  /** Ceiling on in-service hours that may count toward the total; null = none. */
+  ceu_in_service_max?: number | null;
+  /** False while this row's CEU numbers are a placeholder awaiting ABCAC. */
+  ceu_requirements_confirmed?: boolean | null;
   grace_period_days: number;
   notes?: string | null;
 }
+
+/**
+ * The column list every cert_schedules read should select, so a screen cannot
+ * quietly miss a requirement column and fall back to older behaviour. Keep in
+ * step with CertSchedule above.
+ */
+// Kept on one line and `as const` so Supabase's select() can still infer the
+// row type from the literal.
+export const CERT_SCHEDULE_SELECT =
+  "credential_type, renewal_cycle_months, ceu_total_required, ceu_ethics_required, ceu_cultural_required, ceu_clinical_supervision_required, ceu_in_service_max, ceu_requirements_confirmed, grace_period_days, notes" as const;
 
 /**
  * Pick the cert_schedules row matching a member's credential type from a list

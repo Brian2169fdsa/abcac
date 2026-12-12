@@ -64,8 +64,9 @@ export function CertificationHub() {
           <RefreshCcw className="h-9 w-9 text-brand" aria-hidden />
           <h2 className="mt-3 text-xl font-bold text-ink">Recertification</h2>
           <p className="mt-1.5 text-sm leading-relaxed text-muted">
-            Renewing an active credential. Every ABCAC certification renews every two years with 40 CE hours
-            (3 Ethics + 3 Cultural Diversity) and the $150 renewal fee.
+            Renewing an active credential. Every ABCAC certification renews every two years with the
+            $150 renewal fee. CE hours differ by credential &mdash; your CEU Tracker shows the hours
+            required for yours.
           </p>
         </button>
       </div>
