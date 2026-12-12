@@ -1,6 +1,11 @@
 # Certification application flow — code audit and test script
 
 **Audited:** 2026-12-12, against `main` at `ded1ceb`.
+**Corrected:** 2026-12-12, against `main` at `76128ff`. PR #215 merged after this
+was written and fixed the silent-write half of **D1**, which had been the most
+severe finding; D1 now records the fix and what survives it, and **D2 is the
+worst live defect**. #215 changed no file cited by D2–D13, so the rest stands as
+audited — see the note at the head of §2.
 **Method:** code reading only. Nothing was run against production, no migration was
 applied, no member record was read or written. Where a statement depends on
 production state (an applied migration, a Vercel environment variable) it is
@@ -386,21 +391,24 @@ calls `notFound()` when `member_notes` does not parse as a digital packet
 imported application 404s here. (A paper packet that went through this workspace
 *does* parse — `submissionMode: "paper"` is still a digital packet blob — and
 renders the secure file link at `:45`.)
-**There is no field for a reviewer note on this page.** See defect **D1**.
+**There is no field for a reviewer note on this page.** Still true after #215 —
+see the surviving half of defect **D1**.
 
 ### Step 15 — Admin: set the status
 **What to do:** choose `under_review`, or `approved`, or `rejected`, press
 **Save**.
 **Expect:** the page refreshes and the dropdown holds the new status.
-**Status:** **BREAKS** — defect **D1** (a decision reported as saved without
-proof, and the member notified first) and **D4** (`under_review` without a
-payment makes the member's own page contradict itself).
-**What actually happens:** `app-status-control.tsx:43-46` runs
-`update({ status, reviewed_at })` with **no `.select()`**, then — whatever the
-row count — writes the member's notification, writes the audit row and refreshes.
-`ensureNotification`'s result is discarded (`:47-51`). The only emails in this
-whole flow are the signer invitation and the Stripe receipt; nothing emails a
-status change (verified: every `sendEmail` call site in `src/`).
+**Status:** **PASS** on the write itself, since #215 — **BREAKS** only via
+**D4** (`under_review` without a payment makes the member's own page contradict
+itself).
+**What actually happens:** `app-status-control.tsx:44-51` now runs the UPDATE
+with `.select("id")` and checks the row count **before** the notification and the
+audit row; a zero-row match shows "Nothing was saved — that record could not be
+found, or it had already changed." So a decision reported as saved is now
+genuinely saved. Two leftovers: `ensureNotification`'s result is still discarded
+(`:52-56`), and nothing emails a status change at all — the only emails in this
+flow are the signer invitation and the Stripe receipt (verified: every `sendEmail`
+call site in `src/`). See **D13**.
 
 ### Step 16 — Admin: write the reviewer note the member is told to read
 **URL:** `/admin/members/<memberId>` → "Application review" panel
@@ -432,43 +440,61 @@ hold, so you get a genuinely empty workspace and the next Save inserts a new row
 
 ## 2. Defect list, most severe first
 
-### D1 — An admin decision is reported as saved without proof, and the member is notified first
-`src/components/admin/app-status-control.tsx:43-46`
+**Severity order, with one correction since this audit was written.** The audit
+was authored against `main` at `ded1ceb`. PR **#215** ("Stop admin writes
+reporting success, and auditing changes, that never happened", `76128ff`) merged
+afterwards and **fixed the silent-write half of D1**, which had been the most
+severe finding. D1 is kept at its original number so the walkthrough's references
+to it still resolve, but it is no longer the worst thing here: read **D2** first.
+Everything from D2 down is unaffected — #215 changed none of the files they cite.
+
+### D1 — ~~An admin decision is reported as saved without proof~~ — FIXED in #215; a smaller reviewer-note gap survives
+`src/components/admin/app-status-control.tsx:44-51`, `src/app/(admin)/admin/members/[id]/billing-actions.ts:229-238`
+
+**Status: the code defect is fixed.** As originally written, the status UPDATE
+ran `.eq("id", id)` with no `.select()`. A PostgREST UPDATE matching zero rows
+returns **no error at all**, so `if (error)` could not fire and the code went on
+to notify the member, write the audit row and refresh — telling a member their
+application was approved or rejected for a decision that may never have landed.
+
+`#215` fixed exactly that, in both places this entry cited:
 
 ```js
-const { error } = await supabase.from("applications")
+const { data: changed, error } = await supabase.from("applications")
   .update({ status: value, reviewed_at: new Date().toISOString() })
-  .eq("id", id);
-if (error) { alert(logAndMask(...)); return; }
+  .eq("id", id)
+  .select("id");                                   // ← added
+if (error) { alert(logAndMask("admin-app-status", error, UPDATE_FAILED)); return; }
+// Checked before the notification and the audit row.
+if (!writeLanded(changed)) { alert(ADMIN_WRITE_MISSED); return; }   // ← added
 ```
 
-**What the member experiences:** a notification saying their application was
-approved or not approved, for a decision that may not be in the database.
+The row count is now read **before** the notification and the audit row, and a
+zero-row match gets its own branch — neither success nor a database-error mask.
+The admin sees: "Nothing was saved — that record could not be found, or it had
+already changed. Reload the page to see where it stands, then try again."
+(`src/lib/scoped-write.ts:41-42`). `setApplicationReview` got the same treatment
+and now returns `missedWrite(...)` instead of `ok: true`
+(`billing-actions.ts:236-238`).
 
-**Why:** a PostgREST UPDATE that matches zero rows returns **no error at all**.
-Without `.select()` there is nothing to count, so `if (error)` cannot fire and the
-code proceeds to `ensureNotification`, the audit row and `router.refresh()`
-regardless. `ensureNotification`'s own result is discarded too (`:47-51`), so a
-failed notification insert is equally silent. The component's own doc comment
-(`:78-84`) names this exact failure mode — "an UPDATE would fail SILENTLY (no
-rows matched, no error)" — and mitigates it only by hiding the control from the
-limited-staff tier, which is a client-side capability check
-(`admin-capabilities.tsx:30`, defaulting to `true` outside the provider). The
-same pattern appears in `billing-actions.ts:217-222`, which returns `ok: true`
-and renders "Review saved." on a zero-row match.
+**What still survives, and it is a workflow gap rather than a silent failure:**
 
-**Compounding it:** `applications.admin_notes` cannot be written from
-`/admin/applications` or `/admin/applications/[id]` at all — only from
-`/admin/members/[id]`. So the reviewer who rejects a packet in the queue has no
-way to attach the note that the member's own page
-(`applications/page.tsx:70`) and the workspace
-(`digital-application-workspace.tsx:132`) both tell them to go and read.
+1. **The reviewer note cannot be written where the decision is made.**
+   `applications.admin_notes` is still writable only from `/admin/members/[id]`
+   (`member-application-review.tsx` → `billing-actions.ts:213`), not from
+   `/admin/applications` or `/admin/applications/[id]`. So a reviewer who rejects
+   a packet in the queue has no way to attach the note that the member's own page
+   (`applications/page.tsx:70`) and the workspace
+   (`digital-application-workspace.tsx:132`) both tell them to go and read. This
+   is still live, and it is what makes step 17's rejected path read as BREAKS.
+2. **`ensureNotification`'s result is still discarded**
+   (`app-status-control.tsx:52-56`), so a failed notification insert is silent.
+   Much less serious now that the status write is verified first: the decision is
+   genuinely recorded, and the member sees it on Application Status regardless —
+   they just may not get the notification.
 
-**Fix shape:** add `.select("id")` and treat `rowCount === 0` as a failure;
-notify only after the row count proves the write landed. The repo already has the
-pattern — `forms/actions.ts:309-331` and `matchedRowCount` in
-`src/lib/signer-invitation.ts`. Separately, put the reviewer note next to the
-status control.
+**Fix shape for what is left:** put the reviewer note next to the status control
+in the queue, and surface `ensureNotification`'s `notified` result.
 
 ### D2 — Nothing is saved until the member presses Save draft
 `src/components/digital-application-workspace.tsx` (whole file — no autosave exists)
@@ -767,9 +793,11 @@ And should the limit be visible?
    fee" panel stays on screen after they have paid.
 6. **Whether RLS actually permits an admin's UPDATE on `applications`.**
    `app-status-control.tsx` writes through the browser client under the staff
-   member's own session. D1 is a real code defect — the success is unverified
-   either way — but whether the write *also* silently fails in practice depends on
-   policies this audit did not read from the live database.
+   member's own session. Since #215 the control reads the row count and says so
+   when nothing was written, so this no longer fails silently either way — but
+   whether an admin's write is permitted at all still depends on policies this
+   audit did not read from the live database. If step 15 shows "Nothing was
+   saved", that is this, and it is now visible rather than hidden.
 7. **Whether `ANTHROPIC_API_KEY` is set.** Without it the paper-packet reading
    panel (migration 060) does nothing. The panel is in the flow but the
    extraction path was not walked in depth for this audit.
@@ -791,7 +819,7 @@ And should the limit be visible?
 
 - `npx tsc --noEmit` — clean.
 - `npx vitest run --dir tests` and `npx vitest run` (the whole suite, as CI runs
-  it) — 186 files, 3895 tests, all passing.
+  it) — 188 files, 3951 tests, all passing at `main` `76128ff`.
 - `npx next lint` — no warnings or errors.
 - Native field counts per form (`listNativeFields`): initial-general 93,
   initial-cac-supplement 195, initial-cadac-aadc-supplement 195, initial-cprs 114,
