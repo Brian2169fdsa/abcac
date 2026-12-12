@@ -45,6 +45,7 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { logAndMask } from "@/lib/member-safe-error";
+import { writeLanded } from "@/lib/scoped-write";
 
 /** The private Storage bucket members' CEU certificates live in (migration 002). */
 export const CEU_CERTIFICATE_BUCKET = "ceu-certificates";
@@ -293,8 +294,15 @@ export async function submitCeuRecord(
     .from("ceu_records")
     .update({ certificate_url: path })
     .eq("id", recordId)
-    .eq("member_id", memberId);
-  if (attached.error) {
+    .eq("member_id", memberId)
+    .select("id");
+  // A zero-row match is not an error (PostgREST reports none), so without the
+  // row count this fell through to "saved" — the member told their certificate
+  // was attached while `certificate_url` stayed null and the file sat in the
+  // bucket with nothing pointing at it. The reviewer would read "Not attached"
+  // on a submission the member believes is complete. Same honest answer as the
+  // error path below: the hours are in the queue, the file is not.
+  if (attached.error || !writeLanded(attached.data)) {
     // The file is up but nothing points at it. Take it back out so the bucket
     // does not accumulate files no reviewer can reach — best-effort only: the
     // bucket's policies (migrations 001/002) give members INSERT and SELECT on
@@ -310,7 +318,9 @@ export async function submitCeuRecord(
       recordId,
       notice: logAndMask(
         "account/ceus:attach-certificate",
-        attached.error,
+        // A zero-row match carries no error object, so say what happened
+        // rather than logging a null.
+        attached.error ?? `attach matched no row: record=${recordId} member=${memberId}`,
         CEU_CERTIFICATE_NOT_ATTACHED,
       ),
     };

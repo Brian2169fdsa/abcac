@@ -80,7 +80,7 @@ function makeCeuClient(opts: {
   probe?: { data?: unknown; error?: unknown };
   insert?: { data?: unknown; error?: unknown };
   upload?: { error?: unknown };
-  update?: { error?: unknown };
+  update?: { error?: unknown; rows?: unknown[] };
   remove?: { error?: unknown };
 } = {}) {
   const steps: Step[] = [];
@@ -100,7 +100,10 @@ function makeCeuClient(opts: {
             error: opts.insert?.error ?? null,
           };
         }
-        return { data: null, error: opts.update?.error ?? null };
+        // An UPDATE that matched a row answers with it. `rows: []` is the
+        // matched-nothing shape — PostgREST reports no error for a zero-row
+        // match — so a test that wants that case asks for it explicitly.
+        return { data: opts.update?.rows ?? [{ id: "rec-1" }], error: opts.update?.error ?? null };
       };
       builder.select = (arg: unknown) => {
         if (op === "select") payload = arg;
@@ -317,6 +320,23 @@ describe("submitCeuRecord writes the ROW before the FILE", () => {
     }
     expect(kinds(steps)).toEqual(["select", "insert", "upload", "update", "remove"]);
     expect(steps[4]).toMatchObject({ path: [`${MEMBER}/7_ethics-certificate.pdf`] });
+  });
+
+  it("an ATTACH that matched NO ROW is reported like a refused one, not as saved", async () => {
+    // PostgREST reports no error for a zero-row match, so without reading the
+    // row count this returned `saved` — the member told the certificate was
+    // attached while certificate_url stayed null and the file sat in the bucket
+    // with nothing pointing at it. The reviewer would read "Not attached" on a
+    // submission the member believes is complete.
+    const { client, steps } = makeCeuClient({ update: { rows: [] } });
+    const result = await submitCeuRecord(client, { memberId: MEMBER, fields: FIELDS, file: FILE, now: 7 });
+    expect(result.status).toBe("saved_without_certificate");
+    if (result.status === "saved_without_certificate") {
+      expect(result.notice).toBe(CEU_CERTIFICATE_NOT_ATTACHED);
+      expect(result.recordId).toBe("rec-1");
+    }
+    // Same compensating remove as the refused-attach path: no row points at it.
+    expect(kinds(steps)).toEqual(["select", "insert", "upload", "update", "remove"]);
   });
 
   it("the member is never asked to retype an entry that WAS saved", async () => {

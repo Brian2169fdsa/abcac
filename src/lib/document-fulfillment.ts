@@ -25,6 +25,7 @@
 // fulfillment failure break the upload itself.
 
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { writeLanded } from "@/lib/scoped-write";
 
 /** The status an open request is flipped to — matches fulfill-request-button.tsx. */
 export const FULFILLED_STATUS = "fulfilled" as const;
@@ -137,13 +138,20 @@ export async function fulfillMatchingDocumentRequests(
 
     // 1 ─ Explicit link: flip the one request this upload answers.
     if (requestId) {
-      const { error } = await supabase
+      const { data, error } = await supabase
         .from("document_requests")
         .update({ status: FULFILLED_STATUS, fulfilled_at: fulfilledAt })
         .eq("id", requestId)
         .eq("member_id", memberId)
-        .eq("status", OPEN_STATUS);
-      return error ? empty : { fulfilledIds: [requestId] };
+        .eq("status", OPEN_STATUS)
+        .select("id");
+      // `fulfilledIds` is this function's whole contract — the requests it
+      // CLOSED. The `status = open` scope means a zero-row match is ordinary
+      // (the request was already fulfilled, or is not this member's), and a
+      // zero-row UPDATE is not an error, so the id used to be reported as
+      // closed either way. Nothing reads the list today; a caller that branches
+      // on it would have been given a request that is still open.
+      return error || !writeLanded(data) ? empty : { fulfilledIds: [requestId] };
     }
 
     // 2 ─ Fallback: match the member's open requests on document_type.
@@ -161,13 +169,14 @@ export async function fulfillMatchingDocumentRequests(
 
     const fulfilledIds: string[] = [];
     for (const row of matches) {
-      const { error: upErr } = await supabase
+      const { data: closed, error: upErr } = await supabase
         .from("document_requests")
         .update({ status: FULFILLED_STATUS, fulfilled_at: fulfilledAt })
         .eq("id", row.id)
         .eq("member_id", memberId)
-        .eq("status", OPEN_STATUS);
-      if (!upErr) fulfilledIds.push(row.id);
+        .eq("status", OPEN_STATUS)
+        .select("id");
+      if (!upErr && writeLanded(closed)) fulfilledIds.push(row.id);
     }
     return { fulfilledIds };
   } catch {

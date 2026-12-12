@@ -17,6 +17,7 @@ import { isRealPayment } from "@/lib/figures";
 import { DAY_MS } from "./time";
 import { isPrintProduct, printTaskMarker, PRINT_PRODUCT_SLUG } from "./workflows/print-request";
 import { applyCertSyncPlan } from "./workflows/cert-sync-apply";
+import { writeLanded } from "@/lib/scoped-write";
 
 export interface ExecResult {
   ok: boolean;
@@ -232,12 +233,18 @@ export const REGISTRY: Record<string, Executor> = {
     const patch: Record<string, unknown> = { status: "paid", paid_at: new Date().toISOString() };
     const session = str(args.stripeSessionId);
     if (session && !str(b.stripe_payment_intent)) patch.stripe_payment_intent = session;
-    const { error } = await admin
+    const { data: paid, error } = await admin
       .from("invoices")
       .update(patch)
       .eq("id", id)
-      .eq("status", "unpaid"); // guard: lose the race rather than double-mark
+      .eq("status", "unpaid") // guard: lose the race rather than double-mark
+      .select("id");
     if (error) return { ok: false, error: error.message };
+    // Losing that race matches zero rows and is NOT an error, so without this
+    // the executor reported ok with `after.status = "paid"` — and dispatch.ts
+    // writes `after` straight into admin_audit_log.payload_after and resolves
+    // the run as approved. `decide_verification` below already answers this way.
+    if (!writeLanded(paid)) return { ok: false, error: "state_moved", before };
     return { ok: true, before, after: { id, status: "paid", stripePaymentIntent: patch.stripe_payment_intent ?? b.stripe_payment_intent ?? null } };
   },
 
@@ -268,12 +275,14 @@ export const REGISTRY: Record<string, Executor> = {
     }
     // Only extend a still-active cert; anything else moved under us.
     if ((b.status ?? null) !== "active") return { ok: false, error: "state_moved", before };
-    const { error } = await admin
+    const { data: extended, error } = await admin
       .from("certifications")
       .update({ expiration_date: target, updated_at: new Date().toISOString() })
       .eq("id", id)
-      .eq("status", "active"); // guard: lose the race rather than extend a moved cert
+      .eq("status", "active") // guard: lose the race rather than extend a moved cert
+      .select("id");
     if (error) return { ok: false, error: error.message };
+    if (!writeLanded(extended)) return { ok: false, error: "state_moved", before };
     return { ok: true, before, after: { id, expirationDate: target } };
   },
 
@@ -295,12 +304,14 @@ export const REGISTRY: Record<string, Executor> = {
     const cur = (before as { account_status?: string | null }).account_status ?? null;
     if (cur === "approved") return { ok: true, before, after: { id, account_status: "approved" } };
     if (cur !== "pending") return { ok: false, error: "state_moved", before };
-    const { error } = await admin
+    const { data: approved, error } = await admin
       .from("profiles")
       .update({ account_status: "approved", account_reviewed_at: new Date().toISOString() })
       .eq("id", id)
-      .eq("account_status", "pending"); // guard: lose the race rather than re-decide
+      .eq("account_status", "pending") // guard: lose the race rather than re-decide
+      .select("id");
     if (error) return { ok: false, error: error.message };
+    if (!writeLanded(approved)) return { ok: false, error: "state_moved", before };
     return { ok: true, before, after: { id, account_status: "approved" } };
   },
 
@@ -402,12 +413,19 @@ export const REGISTRY: Record<string, Executor> = {
       return { ok: false, error: `profile_update_failed:${profErr.message}`, before: { request: req, profile: profileBefore } };
     }
 
-    const { error: reqErr } = await admin
+    const { data: completed, error: reqErr } = await admin
       .from("name_change_requests")
       .update({ status: "completed", reviewed_at: new Date().toISOString() })
       .eq("id", id)
-      .eq("status", "pending"); // guard: lose the race rather than re-decide
+      .eq("status", "pending") // guard: lose the race rather than re-decide
+      .select("id");
     if (reqErr) return { ok: false, error: reqErr.message, before: { request: req, profile: profileBefore } };
+    // The profile name is already written (idempotently, so a retry is safe),
+    // but the request was decided by someone else in between. Say so instead of
+    // recording a second completion of it.
+    if (!writeLanded(completed)) {
+      return { ok: false, error: "state_moved", before: { request: req, profile: profileBefore } };
+    }
     return {
       ok: true,
       before: { request: req, profile: profileBefore },

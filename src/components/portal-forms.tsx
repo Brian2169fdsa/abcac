@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { logAndMask } from "@/lib/member-safe-error";
+import { MEMBER_WRITE_MISSED, writeLanded } from "@/lib/scoped-write";
 import {
   canRequestReciprocity,
   canRequestVerification,
@@ -137,10 +138,15 @@ function EmploymentFields({ record, onSaved }: { record?: EmploymentRecord; onSa
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) { setError("Session expired — sign in again."); return; }
       const q = record
-        ? supabase.from("employment_records").update(payload).eq("id", record.id).eq("member_id", user.id)
+        ? supabase.from("employment_records").update(payload).eq("id", record.id).eq("member_id", user.id).select("id")
         : supabase.from("employment_records").insert({ member_id: user.id, ...payload });
-      const { error: err } = await q;
+      const { data: written, error: err } = await q;
       if (err) throw err;
+      // Only the UPDATE branch can match zero rows without erroring: the row is
+      // gone, or RLS refused it. The form used to close on that and the old
+      // values came back on refresh, with nothing said. (An INSERT that fails
+      // always errors, so `written` is not read for it.)
+      if (record && !writeLanded(written)) { setError(MEMBER_WRITE_MISSED); return; }
       if (!record) f.reset();
       router.refresh();
       onSaved?.();
@@ -202,11 +208,12 @@ export function DeleteEmploymentButton({ id }: { id: string }) {
       const supabase = createSupabaseBrowserClient();
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) { setNotice(SESSION_EXPIRED); return; }
-      const { error } = await supabase.from("employment_records").delete().eq("id", id).eq("member_id", user.id);
+      const { data: removed, error } = await supabase.from("employment_records").delete().eq("id", id).eq("member_id", user.id).select("id");
       if (error) {
         setNotice(logAndMask("portal/employment_records:delete", error, EMPLOYMENT_DELETE_FAILED));
         return;
       }
+      if (!writeLanded(removed)) { setNotice(MEMBER_WRITE_MISSED); return; }
       router.refresh();
     } finally {
       setLoading(false);
@@ -400,8 +407,9 @@ export function EditSupervisionForm({ record }: { record: SupervisionRecordForEd
       const supabase = createSupabaseBrowserClient();
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) { setError("Session expired — sign in again."); return; }
-      const { error: updErr } = await supabase.from("supervision_records").update(payload).eq("id", record.id).eq("supervisor_id", user.id);
+      const { data: changed, error: updErr } = await supabase.from("supervision_records").update(payload).eq("id", record.id).eq("supervisor_id", user.id).select("id");
       if (updErr) throw updErr;
+      if (!writeLanded(changed)) { setError(MEMBER_WRITE_MISSED); return; }
       setOpen(false);
       router.refresh();
     } catch (err) {
@@ -446,11 +454,12 @@ export function DeleteSupervisionButton({ id }: { id: string }) {
       const supabase = createSupabaseBrowserClient();
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) { setNotice(SESSION_EXPIRED); return; }
-      const { error } = await supabase.from("supervision_records").delete().eq("id", id).eq("supervisor_id", user.id);
+      const { data: removed, error } = await supabase.from("supervision_records").delete().eq("id", id).eq("supervisor_id", user.id).select("id");
       if (error) {
         setNotice(logAndMask("portal/supervision_records:delete", error, SUPERVISION_DELETE_FAILED));
         return;
       }
+      if (!writeLanded(removed)) { setNotice(MEMBER_WRITE_MISSED); return; }
       router.refresh();
     } finally {
       setLoading(false);

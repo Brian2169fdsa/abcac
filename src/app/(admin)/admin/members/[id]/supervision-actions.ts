@@ -5,6 +5,7 @@ import { createSupabaseServerClient, createSupabaseAdminClient } from "@/lib/sup
 import { isAdminRole } from "@/lib/auth/roles";
 import { logAndMask } from "@/lib/member-safe-error";
 import { ADMIN_ACTION_FAILED } from "@/lib/admin-action-error";
+import { missedWrite, writeLanded } from "@/lib/scoped-write";
 
 // Per-member supervision actions — closes parity gap B4. Admins manage the
 // supervision RECORDS this member provides (the member is the supervisor) and
@@ -92,12 +93,16 @@ export async function upsertSupervisionRecord(
 
   const recordId = normText(row.id);
   if (recordId) {
-    const { error } = await admin
+    const { data: changed, error } = await admin
       .from("supervision_records")
       .update(payload)
       .eq("id", recordId)
-      .eq("supervisor_id", memberId);
+      .eq("supervisor_id", memberId)
+      .select("id");
     if (error) return { ok: false, error: logAndMask("admin/member:supervision", error, ADMIN_ACTION_FAILED) };
+    if (!writeLanded(changed)) {
+      return { ok: false, error: missedWrite("admin/member:supervision", `record=${recordId} supervisor=${memberId}`) };
+    }
     await audit(admin, caller.userId, "supervision_record_updated", recordId, {
       member_id: memberId,
       supervisee_name: superviseeName,
@@ -134,12 +139,16 @@ export async function deleteSupervisionRecord(
   if (!isAdminRole(caller.role)) return { ok: false, error: "forbidden" };
 
   const admin = createSupabaseAdminClient();
-  const { error } = await admin
+  const { data: removed, error } = await admin
     .from("supervision_records")
     .delete()
     .eq("id", id)
-    .eq("supervisor_id", memberId);
+    .eq("supervisor_id", memberId)
+    .select("id");
   if (error) return { ok: false, error: logAndMask("admin/member:supervision", error, ADMIN_ACTION_FAILED) };
+  if (!writeLanded(removed)) {
+    return { ok: false, error: missedWrite("admin/member:supervision", `record=${id} supervisor=${memberId}`) };
+  }
 
   await audit(admin, caller.userId, "supervision_record_deleted", id, { member_id: memberId });
 
@@ -168,12 +177,16 @@ export async function setSupervisee(
   if (linked && linked === memberId) return { ok: false, error: "cannot_link_self" };
 
   const admin = createSupabaseAdminClient();
-  const { error } = await admin
+  const { data: changed, error } = await admin
     .from("supervision_records")
     .update({ supervisee_member_id: linked })
     .eq("id", recordId)
-    .eq("supervisor_id", memberId);
+    .eq("supervisor_id", memberId)
+    .select("id");
   if (error) return { ok: false, error: logAndMask("admin/member:supervision", error, ADMIN_ACTION_FAILED) };
+  if (!writeLanded(changed)) {
+    return { ok: false, error: missedWrite("admin/member:supervision", `record=${recordId} supervisor=${memberId}`) };
+  }
 
   await audit(admin, caller.userId, "supervisee_linked", recordId, {
     member_id: memberId,
@@ -226,12 +239,16 @@ export async function upsertAuthorization(
 
   const recordId = normText(row.id);
   if (recordId) {
-    const { error } = await admin
+    const { data: changed, error } = await admin
       .from("supervision_authorizations")
       .update(payload)
       .eq("id", recordId)
-      .eq("member_id", memberId);
+      .eq("member_id", memberId)
+      .select("id");
     if (error) return { ok: false, error: logAndMask("admin/member:supervision", error, ADMIN_ACTION_FAILED) };
+    if (!writeLanded(changed)) {
+      return { ok: false, error: missedWrite("admin/member:supervision", `authorization=${recordId} member=${memberId}`) };
+    }
     await audit(admin, caller.userId, "supervision_authorization_updated", recordId, {
       member_id: memberId,
       authorization_type: authorizationType,
@@ -267,12 +284,16 @@ export async function deleteAuthorization(
   if (!isAdminRole(caller.role)) return { ok: false, error: "forbidden" };
 
   const admin = createSupabaseAdminClient();
-  const { error } = await admin
+  const { data: removed, error } = await admin
     .from("supervision_authorizations")
     .delete()
     .eq("id", id)
-    .eq("member_id", memberId);
+    .eq("member_id", memberId)
+    .select("id");
   if (error) return { ok: false, error: logAndMask("admin/member:supervision", error, ADMIN_ACTION_FAILED) };
+  if (!writeLanded(removed)) {
+    return { ok: false, error: missedWrite("admin/member:supervision", `authorization=${id} member=${memberId}`) };
+  }
 
   await audit(admin, caller.userId, "supervision_authorization_deleted", id, { member_id: memberId });
 

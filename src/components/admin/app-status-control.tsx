@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
 import { logAndMask } from "@/lib/member-safe-error";
+import { ADMIN_WRITE_MISSED, writeLanded } from "@/lib/scoped-write";
 import { applicationStatusNotification, ensureNotification } from "@/lib/notification-events";
 
 const UPDATE_FAILED = "That change could not be saved. Please try again, and contact ABCAC if it keeps happening.";
@@ -40,10 +41,14 @@ function AppStatusControlControl({
     setBusy(true);
     try {
       const supabase = createSupabaseBrowserClient();
-      const { error } = await supabase.from("applications")
+      const { data: changed, error } = await supabase.from("applications")
         .update({ status: value, reviewed_at: new Date().toISOString() })
-        .eq("id", id);
+        .eq("id", id)
+        .select("id");
       if (error) { alert(logAndMask("admin-app-status", error, UPDATE_FAILED)); return; }
+      // Checked before the notification and the audit row: the member must not
+      // be told their application moved to a status it never reached.
+      if (!writeLanded(changed)) { alert(ADMIN_WRITE_MISSED); return; }
       await ensureNotification(
         supabase,
         applicationStatusNotification(value, { member_id: memberId ?? null, app_type: appType ?? null }),

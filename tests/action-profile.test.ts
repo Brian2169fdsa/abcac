@@ -10,7 +10,7 @@
 import { ADMIN_ACTION_FAILED } from "@/lib/admin-action-error";
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { makeClient, type ResultFor, type QueryResult } from "./helpers/supabase-fake";
+import { makeClient, writesLand, type ResultFor, type QueryResult } from "./helpers/supabase-fake";
 
 const serverRef: { current: ReturnType<typeof makeClient> | null } = { current: null };
 const adminRef: { current: ReturnType<typeof makeClient> | null } = { current: null };
@@ -35,7 +35,7 @@ function setup(opts: {
   serverRef.current = makeClient(opts.user, (table) =>
     table === "profiles" ? { data: { portal_role: opts.callerRole } } : { data: null },
   );
-  adminRef.current = makeClient(opts.user, opts.adminResult ?? (() => ({ data: null })));
+  adminRef.current = makeClient(opts.user, writesLand(opts.adminResult ?? (() => ({ data: null }))));
 }
 
 describe("updateMemberProfile", () => {

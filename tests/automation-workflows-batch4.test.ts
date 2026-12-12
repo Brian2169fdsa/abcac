@@ -2,7 +2,7 @@
 // executor + sweep) and the reminders audit bridge (recordReminderRun).
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { makeClient, type FakeClient, type Op, type QueryResult } from "./helpers/supabase-fake";
+import { makeClient, writesLand, type FakeClient, type Op, type QueryResult } from "./helpers/supabase-fake";
 
 let active: FakeClient;
 vi.mock("@/lib/supabase/server", () => ({
@@ -18,8 +18,15 @@ import { REGISTRY } from "@/lib/automation/registry";
 import { sweepCertSync, runAutomationSweep } from "@/lib/automation/sweep";
 import { recordReminderRun, REMINDERS_RULE_VERSION } from "@/lib/automation/reminders-bridge";
 
+/**
+ * A fake admin client. Writes LAND by default (`writesLand`): the registry's
+ * compare-and-set executors read the row count their `.eq("status", …)` guard
+ * returned, because losing that race matches zero rows and PostgREST reports no
+ * error. A test about the lost race answers `{ data: [] }` for that table
+ * itself and is passed through untouched.
+ */
 function client(map: (t: string, op: Op) => QueryResult): FakeClient {
-  return makeClient({ id: "admin" }, map);
+  return makeClient({ id: "admin" }, writesLand(map));
 }
 
 const PLAN_NOTES = JSON.stringify({
@@ -107,10 +114,26 @@ describe("certSyncRule", () => {
 
 // ── enable_cert_sync executor ─────────────────────────────────────────────────
 describe("enable_cert_sync executor", () => {
-  function execClient(opts: { app?: Record<string, unknown> | null; certs?: Record<string, unknown>[] }): FakeClient {
+  function execClient(opts: {
+    app?: Record<string, unknown> | null;
+    certs?: Record<string, unknown>[];
+    /**
+     * Rows the certifications UPDATE reports back. `appliedCertIds` is read off
+     * them, not off the ids the executor asked for, so a cert deleted or
+     * reassigned between the read and the write drops out instead of being
+     * audited as synced. Defaults to the certs the select returned.
+     */
+    syncedRows?: Record<string, unknown>[];
+    /** Rows the application approval UPDATE reports back. `[]` = lost the race. */
+    approvedRows?: Record<string, unknown>[];
+  }): FakeClient {
     return client((t, op) => {
       if (t === "applications" && op === "select") return { data: opts.app ?? null };
       if (t === "certifications" && op === "select") return { data: opts.certs ?? [] };
+      if (t === "certifications" && op === "update") {
+        return { data: opts.syncedRows ?? (opts.certs ?? []).map((c) => ({ id: c.id })) };
+      }
+      if (t === "applications" && op === "update") return { data: opts.approvedRows ?? [{ id: "app-1" }] };
       return { data: null };
     });
   }
@@ -143,6 +166,25 @@ describe("enable_cert_sync executor", () => {
     expect(appUpd.filters).toContainEqual({ col: "id", val: "app-1" });
     // race guard: the approval is conditioned on the status it re-validated
     expect(appUpd.filters).toContainEqual({ col: "status", val: "submitted" });
+  });
+
+  it("fails closed when a plan certification vanished between the read and the write", async () => {
+    // The ids were read and checked a moment earlier, and the write is scoped
+    // member_id + id — so a cert deleted or reassigned in between simply drops
+    // out of the match, with no error. Reporting the full list would have put
+    // certifications into admin_audit_log.details.synced_cert_ids that this run
+    // never touched.
+    const c = execClient({ app: APP, certs: ACTIVE_CERTS, syncedRows: [{ id: "c-1" }] });
+    const res = await REGISTRY.enable_cert_sync(c.client, { applicationId: "app-1", memberId: "m1" });
+    expect(res).toMatchObject({ ok: false, error: "certifications_changed" });
+    // The application is NOT approved on the strength of a half-applied plan.
+    expect(c.callsFor("applications", "update")).toHaveLength(0);
+  });
+
+  it("reports state_moved when the approval itself lost the race", async () => {
+    const c = execClient({ app: APP, certs: ACTIVE_CERTS, approvedRows: [] });
+    const res = await REGISTRY.enable_cert_sync(c.client, { applicationId: "app-1", memberId: "m1" });
+    expect(res).toMatchObject({ ok: false, error: "state_moved" });
   });
 
   it("fails closed when a plan certification is no longer active at execute time", async () => {
