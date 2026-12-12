@@ -239,6 +239,24 @@ const SCENARIOS: Scenario[] = [
     unavailable: false,
   },
   {
+    // THE OVER-FIRING DIRECTION, and the one the first version of this table
+    // missed. The read SUCCEEDS and returns zero rows — reachable whenever the
+    // selected ids are not the member's own (a stale page after staff
+    // reassigned a credential, or a tampered client), because the query is
+    // scoped `.eq("member_id", memberId).in("id", certificationIds)`.
+    //
+    // `certs` is then `[]` with no error, and the plan's own sentence is TRUE.
+    // Widening the fault test to `|| certs.length === 0` looks defensive and
+    // would tell a member the portal could not check something it checked
+    // perfectly well. Caught by a mutation run after the branch was pushed;
+    // the eight mutations before it all left this passing.
+    name: "the read succeeds but returns no rows for the selected ids",
+    input: submission(),
+    resolve: except((table) => (table === "certifications" ? { data: [] } : {})),
+    says: PLAN_REFUSES_ONE,
+    unavailable: false,
+  },
+  {
     name: "the member really selected nothing",
     input: submission({ certificationIds: [] }),
     resolve: healthy,
@@ -324,7 +342,7 @@ describe("the sentences the save path may produce", () => {
     // Pinned so that deleting a constant AND its fixture entry together still
     // fails, rather than quietly shortening every loop above.
     expect(Object.keys(EXPECTED_COPY)).toHaveLength(4);
-    expect(SCENARIOS).toHaveLength(11);
+    expect(SCENARIOS).toHaveLength(12);
   });
 
   it("every fixture sentence is actually proved by a scenario", () => {
