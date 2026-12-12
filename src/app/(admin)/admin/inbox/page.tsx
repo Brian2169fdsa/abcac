@@ -1,8 +1,15 @@
-import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { Paperclip } from "lucide-react";
+import { createSupabaseAdminClient, createSupabaseServerClient } from "@/lib/supabase/server";
 
 export const dynamic = "force-dynamic";
 
 const BOARD_PREFIX = "BOARD MEMBER APPLICATION";
+
+/** One stored file, as /api/board-application writes it (migration 059). */
+interface MessageAttachment {
+  name: string;
+  path: string;
+}
 
 interface ContactMessageRow {
   name: string | null;
@@ -10,6 +17,45 @@ interface ContactMessageRow {
   phone: string | null;
   message: string | null;
   created_at: string | null;
+  attachments?: MessageAttachment[] | null;
+}
+
+const ATTACHMENT_BUCKET = "board-applications";
+const SELECT_WITH_ATTACHMENTS = "name,email,phone,message,created_at,attachments";
+const SELECT_LEGACY = "name,email,phone,message,created_at";
+
+function parseAttachments(value: unknown): MessageAttachment[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((entry) => {
+    const item = entry as { name?: unknown; path?: unknown };
+    return typeof item?.path === "string" && item.path
+      ? [{ name: typeof item.name === "string" && item.name ? item.name : item.path, path: item.path }]
+      : [];
+  });
+}
+
+/**
+ * Signed URLs for every attachment on the page, keyed by object path.
+ *
+ * The bucket is private and only admins may read it, so each link is minted
+ * here with the service-role client (same pattern as the application review
+ * page) and expires in 20 minutes.
+ */
+async function signAttachments(paths: string[]): Promise<Record<string, string>> {
+  if (!paths.length) return {};
+  const signed: Record<string, string> = {};
+  const admin = createSupabaseAdminClient();
+  await Promise.all(
+    paths.map(async (path) => {
+      try {
+        const { data } = await admin.storage.from(ATTACHMENT_BUCKET).createSignedUrl(path, 60 * 20);
+        if (data?.signedUrl) signed[path] = data.signedUrl;
+      } catch (detail) {
+        console.error(`[admin/inbox:sign-attachment] ${String((detail as { message?: string })?.message ?? detail)}`);
+      }
+    }),
+  );
+  return signed;
 }
 
 function fmt(d: string | null) {
@@ -26,20 +72,43 @@ function fmt(d: string | null) {
 
 export default async function AdminInbox() {
   const sb = createSupabaseServerClient();
-  const { data } = await sb
+  const listed = await sb
     .from("contact_messages")
-    .select("name,email,phone,message,created_at")
+    .select(SELECT_WITH_ATTACHMENTS)
     .order("created_at", { ascending: false });
+  // A deployment that has not run migration 059 has no `attachments` column;
+  // the message list must still load (without the document links).
+  let attachmentsAvailable = true;
+  let data: unknown = listed.data;
+  if (listed.error) {
+    console.error(`[admin/inbox:list-with-attachments] ${String(listed.error.message ?? listed.error)}`);
+    attachmentsAvailable = false;
+    const legacy = await sb
+      .from("contact_messages")
+      .select(SELECT_LEGACY)
+      .order("created_at", { ascending: false });
+    data = legacy.data;
+  }
 
-  const rows = (data as ContactMessageRow[]) ?? [];
+  const rows = (data as ContactMessageRow[] | null) ?? [];
+  const signedUrls = await signAttachments(
+    rows.flatMap((row) => parseAttachments(row.attachments).map((file) => file.path)),
+  );
 
   return (
     <>
       <h1 className="text-2xl font-bold">Inbox</h1>
       <p className="mb-6 text-muted">
         Submissions from the public contact form and board member applications. Every submission is recorded here even
-        if the email notification fails.
+        if the email notification fails, and a board applicant&apos;s resume and references open from the submission
+        itself.
       </p>
+      {!attachmentsAvailable && (
+        <p className="mb-6 rounded-lg border border-amber-300 bg-amber-50 px-4 py-2 text-sm text-amber-950">
+          Attachment links are unavailable until the latest database update has been applied. The submissions below
+          are complete; applicants&apos; files are still in the application notification email.
+        </p>
+      )}
 
       {rows.length === 0 ? (
         <div className="rounded-xl border border-line bg-surface px-5 py-12 text-center text-muted">
@@ -79,6 +148,38 @@ export default async function AdminInbox() {
                 </div>
 
                 <p className="whitespace-pre-wrap text-sm text-ink">{m.message || "—"}</p>
+
+                {(() => {
+                  const files = parseAttachments(m.attachments);
+                  if (!files.length) return null;
+                  return (
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      {files.map((file) => {
+                        const href = signedUrls[file.path];
+                        return href ? (
+                          <a
+                            key={file.path}
+                            href={href}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-bg px-3 py-1.5 text-xs font-semibold text-brand hover:border-brand"
+                          >
+                            <Paperclip className="h-3.5 w-3.5" aria-hidden />
+                            {file.name}
+                          </a>
+                        ) : (
+                          <span
+                            key={file.path}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-bg px-3 py-1.5 text-xs font-semibold text-muted"
+                          >
+                            <Paperclip className="h-3.5 w-3.5" aria-hidden />
+                            {file.name} — link unavailable
+                          </span>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
               </li>
             );
           })}
