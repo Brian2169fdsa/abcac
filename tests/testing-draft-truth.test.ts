@@ -95,6 +95,7 @@ import {
   TESTING_DRAFT_DISCARD_FAILED,
   TESTING_DRAFT_DOCUMENTS_NOT_CARRIED,
   TESTING_DRAFT_LOAD_FAILED,
+  TESTING_DRAFT_NOT_AVAILABLE,
   TESTING_DRAFT_NOT_SAVED,
   TESTING_DRAFT_SAVED,
   TESTING_DRAFT_SAVE_FAILED,
@@ -103,6 +104,7 @@ import {
   normalizeTestingDraftDetails,
   normalizeTestingDraftDocuments,
   testingDraftDocumentPrefix,
+  testingDraftsTableMissing,
   toTestingDraftView,
 } from "@/lib/testing-draft";
 import { TESTING_ATTACHMENT_NOT_SAVED } from "@/lib/testing-requests";
@@ -121,15 +123,31 @@ import AccountTestingPage from "@/app/(portal)/account/testing/page";
 
 // ── harness ────────────────────────────────────────────────────────────────
 
-/** A real PostgREST failure shape. Its text must never reach a member. */
-const PG_MESSAGE = 'relation "testing_request_drafts" does not exist';
+/**
+ * A real PostgREST failure shape. Its text must never reach a member.
+ *
+ * Deliberately NOT `42P01 relation ... does not exist`, which was the first
+ * fixture here and was wrong: since testingDraftsTableMissing() exists, that
+ * shape means "migration 077 is not applied yet", which is its own branch and
+ * its own sentence. Using it to stand for a generic outage made every failure
+ * test below assert the wrong branch — the absent-table tests caught it. A
+ * permission refusal is a genuine fault that no amount of waiting fixes.
+ */
+const PG_MESSAGE = "permission denied for table testing_request_drafts";
 const dbError = (message = PG_MESSAGE) => ({
-  code: "42P01",
+  code: "42501",
   message,
   details: "Failing statement: select * from testing_request_drafts",
   hint: null,
 });
-const DB_WORDS = /42P01|does not exist|Failing statement|relation "|PGRST/i;
+/** The absent table, which is NOT a failure. */
+const MISSING_TABLE = {
+  code: "PGRST205",
+  message: "Could not find the table 'public.testing_request_drafts' in the schema cache",
+  details: null,
+  hint: null,
+};
+const DB_WORDS = /42501|42P01|permission denied|does not exist|Failing statement|relation "|PGRST/i;
 
 type Resolve = (table: string, op: Op) => QueryResult;
 
@@ -167,6 +185,32 @@ function printedStrings(node: unknown, out: string[] = [], depth = 0): string[] 
 
 async function printedByPage(searchParams: Record<string, string> = {}): Promise<string> {
   return printedStrings(await AccountTestingPage({ searchParams } as never)).join("\u0000");
+}
+
+/**
+ * The props the page handed <TestingRegistrationForm>.
+ *
+ * The form is a CLIENT component, so it appears in the server component's
+ * returned tree as an element reference — its own markup is never rendered
+ * here, and printedStrings() cannot see a word of it. What the page DECIDED is
+ * in the props, which is the thing worth asserting anyway.
+ */
+function formPropsFromPage(node: unknown, depth = 0): Record<string, unknown> | null {
+  if (depth > 80 || node == null || typeof node !== "object") return null;
+  const element = node as { props?: Record<string, unknown> };
+  if (element.props && "draftsEnabled" in element.props) return element.props;
+  for (const value of Object.values(element.props ?? (node as Record<string, unknown>))) {
+    if (typeof value === "function") continue;
+    const found = formPropsFromPage(value, depth + 1);
+    if (found) return found;
+  }
+  return null;
+}
+
+async function formProps(searchParams: Record<string, string> = {}): Promise<Record<string, unknown>> {
+  const props = formPropsFromPage(await AccountTestingPage({ searchParams } as never));
+  expect(props, "the page did not render TestingRegistrationForm with a draftsEnabled prop").not.toBeNull();
+  return props!;
 }
 
 /** What the form posts for a draft save: a part-filled registration. */
@@ -392,6 +436,28 @@ describe("testingDraftDocumentPrefix — a draft's files live in the member's ow
   });
 });
 
+describe("testingDraftsTableMissing — migration 077 is applied by hand", () => {
+  // The code and the migration do not ship together, so this deploy can be live
+  // while the table is not. Both directions matter twice over here: calling a
+  // real failure "not switched on" hides a fault, and calling an absent table a
+  // failure puts a banner on every single load of the page about a draft that
+  // could not exist.
+  it("is true for the shapes PostgREST uses for an absent table", () => {
+    expect(testingDraftsTableMissing({ code: "42P01", message: 'relation "testing_request_drafts" does not exist' })).toBe(true);
+    expect(testingDraftsTableMissing({ code: "PGRST205", message: "Could not find the table in the schema cache" })).toBe(true);
+    expect(testingDraftsTableMissing({ message: "Could not find the table 'public.testing_request_drafts' in the schema cache" })).toBe(true);
+  });
+
+  it("is FALSE for a real failure, which must still be reported as one", () => {
+    expect(testingDraftsTableMissing({ code: "42501", message: "permission denied for table testing_request_drafts" })).toBe(false);
+    expect(testingDraftsTableMissing({ code: "57014", message: "canceling statement due to statement timeout" })).toBe(false);
+    expect(testingDraftsTableMissing({ message: "fetch failed" })).toBe(false);
+    expect(testingDraftsTableMissing(null)).toBe(false);
+    expect(testingDraftsTableMissing(undefined)).toBe(false);
+    expect(testingDraftsTableMissing("nope")).toBe(false);
+  });
+});
+
 // ═══════════════════════════════════════════════════════════════════════════
 // 2. SAVING A DRAFT. One row per member, and "saved" only when it was.
 // ═══════════════════════════════════════════════════════════════════════════
@@ -484,6 +550,26 @@ describe("saveTestingRequestDraft", () => {
     expect(result.ok === false && result.error).toBe(TESTING_DRAFT_SAVE_FAILED);
     expect(active.callsFor(TESTING_DRAFTS_TABLE, "insert")).toHaveLength(0);
     expect(active.callsFor(TESTING_DRAFTS_TABLE, "update")).toHaveLength(0);
+  });
+
+  it("an ABSENT table is refused as 'not switched on yet', not as a save failure", async () => {
+    // Only a page already open when the deploy landed can reach this, and it
+    // must not read as a fault that will clear if they keep pressing.
+    active = client((table, op) => (table === TESTING_DRAFTS_TABLE && op === "select" ? { error: MISSING_TABLE } : {}));
+    const result = await saveTestingRequestDraft(TYPED);
+    expect(result.ok).toBe(false);
+    expect(result.ok === false && result.error).toBe(TESTING_DRAFT_NOT_AVAILABLE);
+    expect(result.ok === false && result.error).toMatch(/still on this page/i);
+    expect(active.callsFor(TESTING_DRAFTS_TABLE, "insert")).toHaveLength(0);
+  });
+
+  it("a REAL lookup failure is still the save-failure sentence", async () => {
+    // The guard above must not swallow an ordinary outage.
+    active = client((table, op) => (table === TESTING_DRAFTS_TABLE && op === "select"
+      ? { error: { code: "42501", message: "permission denied for table testing_request_drafts" } }
+      : {}));
+    const result = await saveTestingRequestDraft(TYPED);
+    expect(result.ok === false && result.error).toBe(TESTING_DRAFT_SAVE_FAILED);
   });
 
   it("a failed INSERT is masked, not printed at the member", async () => {
@@ -950,6 +1036,43 @@ describe("/account/testing restores the draft", () => {
     ]);
   });
 
+  it("an ABSENT table prints no banner and hides the draft controls", async () => {
+    // Migration 077 applied by hand means this deploy can be live before the
+    // table is. A banner on every load, about a draft that could not exist and
+    // that nothing the member does will clear, is worse than silence.
+    active = client(page((table) => (table === TESTING_DRAFTS_TABLE
+      ? { error: MISSING_TABLE }
+      : {})));
+    const printed = await printedByPage();
+    expect(printed).not.toContain(TESTING_DRAFT_LOAD_FAILED);
+    // The form is still there and still registers people — with drafts off.
+    expect(printed).toContain("New pre-registration request");
+    active = client(page((table) => (table === TESTING_DRAFTS_TABLE ? { error: MISSING_TABLE } : {})));
+    const props = await formProps();
+    expect(props.draftsEnabled).toBe(false);
+    expect(props.draft).toBeNull();
+  });
+
+  it("but a REAL read failure still says so, and still offers drafts", async () => {
+    // The other direction: "not switched on" must not become the excuse that
+    // swallows a genuine fault.
+    active = client(page((table) => (table === TESTING_DRAFTS_TABLE
+      ? { error: { code: "42501", message: "permission denied for table testing_request_drafts" } }
+      : {})));
+    const printed = await printedByPage();
+    expect(printed).toContain(TESTING_DRAFT_LOAD_FAILED);
+    active = client(page((table) => (table === TESTING_DRAFTS_TABLE
+      ? { error: { code: "42501", message: "permission denied for table testing_request_drafts" } }
+      : {})));
+    expect((await formProps()).draftsEnabled).toBe(true);
+  });
+
+  it("offers the draft controls on an ordinary visit", async () => {
+    // And the plain case, so hiding them cannot become the default.
+    active = client(page((table) => (table === TESTING_DRAFTS_TABLE ? { data: null } : {})));
+    expect((await formProps()).draftsEnabled).toBe(true);
+  });
+
   it("confirms a discard only once the read agrees the draft is gone", async () => {
     active = client(page((table) => (table === TESTING_DRAFTS_TABLE ? { data: null } : {})));
     expect(await printedByPage({ discarded: "1" })).toContain(TESTING_DRAFT_DISCARDED);
@@ -1039,6 +1162,14 @@ describe("the pre-registration form restores and re-saves without lying", () => 
     const literal = source.slice(start, source.indexOf("\n    };", start));
     expect(literal, "draftId is not in what the submit posts").toMatch(/^\s*draftId,\s*$/m);
     expect(source).toContain("if (result.draftCarryFailed)");
+  });
+
+  it("hides the draft controls entirely when the page says drafts are off", () => {
+    // Migration 077 applied by hand: a Save draft button that cannot work is
+    // worse than no button, and the form must still register people without it.
+    const source = text();
+    expect(source).toMatch(/\{draftsEnabled && <div[^>]*>\s*<Button type="button" onClick=\{saveDraft\}/);
+    expect(source).toContain("draftsEnabled = true");
   });
 
   it("clears a file input once its file is attached, so Save draft cannot upload it twice", () => {
@@ -1205,6 +1336,16 @@ describe("migration 077", () => {
     // revisited — /admin/testing and the accommodations picker do not filter at
     // all. This test is the reminder.
     expect(code("src/lib/testing-requests.ts")).not.toMatch(/['"]draft['"]/);
+  });
+
+  it("the owner's pre-test checklist lists it among the migrations to run", () => {
+    // docs/OWNER-PRE-TEST-CHECKLIST.md is what the owner works through before a
+    // real candidate registers. A migration this branch needs, missing from
+    // that list, is a feature that silently does not work on the day.
+    const checklist = read("docs/OWNER-PRE-TEST-CHECKLIST.md");
+    expect(checklist).toContain("supabase/migrations/077_testing_registration_drafts.sql");
+    expect(checklist).toContain("testing_request_drafts");
+    expect(checklist).toMatch(/four migrations to run/i);
   });
 
   it("its header names itself, as the numbering test requires", () => {

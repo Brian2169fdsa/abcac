@@ -168,6 +168,36 @@ export function normalizeTestingDraftDocuments(input: unknown): TestingDraftDocu
 }
 
 /**
+ * True when the error means `testing_request_drafts` is not in this database
+ * yet, i.e. migration 077 has not been applied.
+ *
+ * WHY THIS EXISTS. The code and the migration do not ship together: the owner
+ * applies migrations by hand (CLAUDE.md), so there is a window — possibly days,
+ * and possibly across the day a real candidate is registering — where this
+ * deploy is live and the table is not. Without this check, every single load of
+ * /account/testing would read a 404 from PostgREST, call it a failed read, and
+ * print "we could not check whether you have a saved draft" above the form. The
+ * banner would be true in the narrow sense and useless in every other: there is
+ * no draft to lose, nothing is wrong, and nothing the member does will clear it.
+ *
+ * So an absent table is not a failure, it is the feature not being switched on
+ * yet: the page hides the draft controls and behaves exactly as it did before
+ * this work, which is the same promise migration 075 makes for
+ * checkout_reservations (`missingTable` in src/lib/checkout-reservation.ts).
+ * A real failure — permission denied, a dropped connection — is still a
+ * failure and still says so.
+ */
+export function testingDraftsTableMissing(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const { code, message } = error as { code?: unknown; message?: unknown };
+  return (
+    code === "42P01"
+    || code === "PGRST205"
+    || /does not exist|schema cache/i.test(typeof message === "string" ? message : "")
+  );
+}
+
+/**
  * Where a draft's uploads live: the member's own folder, under `testing/drafts`
  * so they can never be confused with a submitted registration's files (which
  * sit at `<member>/testing/<requestId>/`). The member id is the first segment
@@ -282,6 +312,16 @@ export const TESTING_DRAFT_ATTACHMENT_NOT_SAVED =
   "Your file was uploaded but could not be attached to your draft, so it will not be part of your "
   + "registration. Your draft itself is saved. Try attaching the file again before you submit, and "
   + "contact ABCAC if it keeps happening.";
+
+/**
+ * Reached a draft action while migration 077 is unapplied. The controls are
+ * hidden in that state, so this is only for a page that was already open when
+ * the deploy landed — it must not read as "your work was lost", because there
+ * was never anywhere to put it.
+ */
+export const TESTING_DRAFT_NOT_AVAILABLE =
+  "Saving a draft is not switched on yet, so nothing was stored. Everything you have typed is still "
+  + "on this page — complete the form and submit it, or refresh this page to see the current version.";
 
 /** The member pressed Discard and the row really went. */
 export const TESTING_DRAFT_DISCARDED =

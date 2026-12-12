@@ -25,8 +25,10 @@ import {
   TESTING_DRAFTS_TABLE,
   TESTING_DRAFT_ATTACHMENT_NOT_SAVED,
   TESTING_DRAFT_DISCARD_FAILED,
+  TESTING_DRAFT_NOT_AVAILABLE,
   TESTING_DRAFT_NOT_SAVED,
   TESTING_DRAFT_SAVE_FAILED,
+  testingDraftsTableMissing,
   normalizeTestingDraftDetails,
   normalizeTestingDraftDocuments,
   testingDraftDocumentPrefix,
@@ -70,6 +72,13 @@ export async function saveTestingRequestDraft(details: unknown): Promise<SaveTes
     .eq("member_id", memberId)
     .maybeSingle();
   if (lookupError) {
+    // Migration 077 unapplied: the controls are hidden for that, so only a page
+    // already open when the deploy landed reaches here. "Not switched on yet"
+    // is what happened; "we could not save your draft" would imply a fault and
+    // invite them to keep pressing a button that cannot work.
+    if (testingDraftsTableMissing(lookupError)) {
+      return { ok: false, error: logAndMask("account/testing:draft-lookup", lookupError, TESTING_DRAFT_NOT_AVAILABLE) };
+    }
     return { ok: false, error: logAndMask("account/testing:draft-lookup", lookupError, TESTING_DRAFT_SAVE_FAILED) };
   }
 

@@ -38,7 +38,7 @@ type ProfileDefaults = {
 const field = "h-11 w-full rounded-xl border border-line bg-surface px-3 text-base text-ink outline-none transition focus:border-brand focus:ring-2 focus:ring-brand/15";
 const textarea = `${field} h-24 py-3`;
 
-export function TestingRegistrationForm({ defaults, initialMode, draft = null }: { defaults: ProfileDefaults; initialMode: TestingMode; draft?: TestingDraftView | null }) {
+export function TestingRegistrationForm({ defaults, initialMode, draft = null, draftsEnabled = true }: { defaults: ProfileDefaults; initialMode: TestingMode; draft?: TestingDraftView | null; draftsEnabled?: boolean }) {
   // A restored draft wins over the profile defaults for every field it holds:
   // the draft IS what the member last typed, and silently preferring the
   // profile would overwrite a deliberate correction (a new address, the legal
@@ -391,7 +391,7 @@ export function TestingRegistrationForm({ defaults, initialMode, draft = null }:
         {/* Save draft is a plain button, never a submit: it must work on a form
             the member has barely started, and a submit would be stopped by the
             browser's own `required` validation before this code could run. */}
-        <div className="mt-6 flex flex-wrap items-center gap-3 border-t border-white/20 pt-6"><Button type="button" onClick={saveDraft} disabled={busy} variant="outline" className="border-white/60 bg-transparent text-white hover:bg-white/10">{savingDraft ? <Loader2 className="h-4 w-4 animate-spin" /> : <><Save className="h-4 w-4" /> Save draft</>}</Button>{draftId && <Button type="button" onClick={discardDraft} disabled={busy} variant="ghost" className="text-white/80 hover:bg-white/10 hover:text-white"><Trash2 className="h-4 w-4" /> Discard draft</Button>}<p className="text-sm text-white/75">Saving a draft submits nothing to ABCAC and charges nothing.</p></div>
+        {draftsEnabled && <div className="mt-6 flex flex-wrap items-center gap-3 border-t border-white/20 pt-6"><Button type="button" onClick={saveDraft} disabled={busy} variant="outline" className="border-white/60 bg-transparent text-white hover:bg-white/10">{savingDraft ? <Loader2 className="h-4 w-4 animate-spin" /> : <><Save className="h-4 w-4" /> Save draft</>}</Button>{draftId && <Button type="button" onClick={discardDraft} disabled={busy} variant="ghost" className="text-white/80 hover:bg-white/10 hover:text-white"><Trash2 className="h-4 w-4" /> Discard draft</Button>}<p className="text-sm text-white/75">Saving a draft submits nothing to ABCAC and charges nothing.</p></div>}
       </div>
     </form>
   );

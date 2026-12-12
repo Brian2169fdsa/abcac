@@ -8,7 +8,7 @@ import { createSupabaseAdminClient } from "@/lib/supabase/server";
 import { logAndMask, MEMBER_LOAD_ERROR } from "@/lib/member-safe-error";
 import { ViewFileButton } from "@/components/view-file-button";
 import { MEMBER_TESTING_STAGES, isTestingMode, memberTestingStatus } from "@/lib/testing-requests";
-import { TESTING_DRAFTS_TABLE, TESTING_DRAFT_DISCARDED, TESTING_DRAFT_LOAD_FAILED, toTestingDraftView } from "@/lib/testing-draft";
+import { TESTING_DRAFTS_TABLE, TESTING_DRAFT_DISCARDED, TESTING_DRAFT_LOAD_FAILED, testingDraftsTableMissing, toTestingDraftView } from "@/lib/testing-draft";
 import { formatDate } from "@/lib/format";
 import { TestingRegistrationForm } from "./testing-registration-form";
 
@@ -44,7 +44,20 @@ export default async function TestingRegistrationPage({ searchParams }: { search
   // the whole registration again. `toTestingDraftView` is given the row only
   // when the read succeeded, so a failure can never present as an empty draft.
   const draft = draftError ? null : toTestingDraftView(draftRow);
-  const draftLoadError = draftError
+  // Migration 077 is applied by hand, so this deploy can be live before the
+  // table exists. That is the feature not being switched on yet, NOT a failed
+  // read: the draft controls come off and the form behaves exactly as it did
+  // before this work, rather than every load printing a banner about a draft
+  // that could not exist. Same promise migration 075 makes for
+  // checkout_reservations. A real failure still says so, below.
+  const draftsUnavailable = Boolean(draftError) && testingDraftsTableMissing(draftError);
+  if (draftsUnavailable) {
+    console.warn(
+      `[account/testing:draft-load] ${TESTING_DRAFTS_TABLE} is not in this database yet`
+      + " (migration 077 unapplied) — the exam registration form is running without draft saving",
+    );
+  }
+  const draftLoadError = draftError && !draftsUnavailable
     ? logAndMask("account/testing:draft-load", draftError, TESTING_DRAFT_LOAD_FAILED)
     : null;
   // The discard confirmation belongs HERE and not on the form it came from: the
@@ -101,6 +114,6 @@ export default async function TestingRegistrationPage({ searchParams }: { search
           : <span className="inline-flex items-center gap-2 self-start rounded-full bg-brand/10 px-3 py-1.5 text-xs font-semibold text-brand"><CheckCircle2 className="h-4 w-4" /> {stage.label}</span>}
       </div>;
     })}</div></div></Section>}
-    <Section><div className="mb-7 flex flex-wrap items-center justify-between gap-4"><div><h2 className="text-3xl">{draft ? "Continue your pre-registration request" : "New pre-registration request"}</h2><p className="mt-2 text-muted">{draft ? "Your saved draft is filled in below. Nothing has been submitted to ABCAC and nothing has been charged yet." : "Complete every field before continuing to Stripe."}</p></div><Link href="/account/forms?workflow=testing%3Aaccommodations" className="inline-flex items-center gap-2 rounded-xl border border-brand px-4 py-2.5 text-sm font-semibold text-brand"><FileText className="h-4 w-4" /> Accommodations form</Link></div>{draftLoadError && <div className="mb-6 rounded-xl border border-amber-300 bg-amber-50 px-5 py-4 text-sm text-amber-900">{draftLoadError}</div>}{draftDiscarded && <div role="status" className="mb-6 rounded-xl border border-line bg-bg px-5 py-4 text-sm">{TESTING_DRAFT_DISCARDED}</div>}<TestingRegistrationForm defaults={{ firstName: profile?.first_name ?? "", lastName: profile?.last_name ?? "", email: profile?.email ?? "", phone: profile?.phone ?? "", address, dateOfBirth: profile?.date_of_birth ?? "" }} initialMode={initialMode} draft={draft} /></Section>
+    <Section><div className="mb-7 flex flex-wrap items-center justify-between gap-4"><div><h2 className="text-3xl">{draft ? "Continue your pre-registration request" : "New pre-registration request"}</h2><p className="mt-2 text-muted">{draft ? "Your saved draft is filled in below. Nothing has been submitted to ABCAC and nothing has been charged yet." : "Complete every field before continuing to Stripe."}</p></div><Link href="/account/forms?workflow=testing%3Aaccommodations" className="inline-flex items-center gap-2 rounded-xl border border-brand px-4 py-2.5 text-sm font-semibold text-brand"><FileText className="h-4 w-4" /> Accommodations form</Link></div>{draftLoadError && <div className="mb-6 rounded-xl border border-amber-300 bg-amber-50 px-5 py-4 text-sm text-amber-900">{draftLoadError}</div>}{draftDiscarded && <div role="status" className="mb-6 rounded-xl border border-line bg-bg px-5 py-4 text-sm">{TESTING_DRAFT_DISCARDED}</div>}<TestingRegistrationForm defaults={{ firstName: profile?.first_name ?? "", lastName: profile?.last_name ?? "", email: profile?.email ?? "", phone: profile?.phone ?? "", address, dateOfBirth: profile?.date_of_birth ?? "" }} initialMode={initialMode} draft={draft} draftsEnabled={!draftsUnavailable} /></Section>
   </>;
 }
