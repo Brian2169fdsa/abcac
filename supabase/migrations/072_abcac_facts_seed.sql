@@ -15,8 +15,8 @@
 -- to publish an unverified number, so no article can quote any of this until
 -- ABCAC staff confirm each entry on the facts screen (Chunk 2). Transcription
 -- is not verification — several of these values were last reviewed when the
--- marketing site was built and at least one is known to need a decision (see
--- the CPRS / CPRS-A note in 071).
+-- marketing site was built, and the CPRS-A expanded name is known to still
+-- need confirming (see credential.cprs_a.name below).
 --
 -- Applied to the live DB via the Supabase Management API. Idempotent.
 -- ON CONFLICT DO NOTHING deliberately: re-running must never overwrite — or
@@ -103,12 +103,12 @@ INSERT INTO public.abcac_facts (key, value, fact_type, label, source_url, notes)
    'Master''s degree, 180 hours of education in alcohol and drug counseling, and 2,000 hours of supervised work experience.',
    'credential_requirement', 'AADC — eligibility requirements', '/initial-certification', NULL),
 
-  ('credential.cprs.name', 'Certified Peer Recovery Specialist', 'credential_requirement',
-   'CPRS — credential name', '/initial-certification',
-   'The build spec refers to this credential as CPRS-A. The site says CPRS. Staff must confirm which name is current.'),
-  ('credential.cprs.requirements',
+  ('credential.cprs_a.name', 'Certified Peer Recovery Specialist', 'credential_requirement',
+   'CPRS-A — credential name', '/initial-certification',
+   'Short name confirmed by staff as CPRS-A. The value here is the EXPANDED name exactly as /initial-certification publishes it, which has no "-A" in it — deliberately not altered, since the correct expanded form is not something this seed can invent. Staff must supply or confirm it before any article states the credential''s full name.'),
+  ('credential.cprs_a.requirements',
    'High school diploma or GED, 46 hours of education in advocacy, mentoring, recovery support, and ethics, and 500 hours of supervised practical experience.',
-   'credential_requirement', 'CPRS — eligibility requirements', '/initial-certification', NULL),
+   'credential_requirement', 'CPRS-A — eligibility requirements', '/initial-certification', NULL),
 
   ('credential.ccs.name', 'Certified Clinical Supervisor', 'credential_requirement',
    'CCS — credential name', '/initial-certification', NULL),
@@ -138,7 +138,7 @@ INSERT INTO public.abcac_facts (key, value, fact_type, label, source_url, notes)
   ('exam.aadc.format', '150 questions, 3 hours', 'exam', 'AADC exam format (AADC / LAAC / LIAC)', '/testing', NULL),
   ('exam.cs.format',   '150 questions, 3 hours', 'exam', 'CS exam format (CCS)', '/testing', NULL),
   ('exam.ccjp.format', '60 questions, 1.5 hours', 'exam', 'CCJP exam format', '/testing', NULL),
-  ('exam.pr.format',   '75 questions, 2 hours', 'exam', 'PR exam format (CPRS)', '/testing', NULL),
+  ('exam.pr.format',   '75 questions, 2 hours', 'exam', 'PR exam format (CPRS-A)', '/testing', NULL),
   ('exam.ps.format',   '150 questions, 3 hours', 'exam', 'PS exam format (CPS)', '/testing', NULL),
   ('exam.delivery_vendor', 'Prometric', 'exam',
    'IC&RC exam delivery partner', '/testing', NULL),

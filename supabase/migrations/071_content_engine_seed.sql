@@ -57,10 +57,11 @@ ON CONFLICT DO NOTHING;
 
 -- ═══════════════════════════════════════════════════════════════════
 -- 3. Service topics — the seven ABCAC services named in the build spec
---    NOTE FOR STAFF: the spec lists "CPRS-A"; the public site currently
---    publishes this credential as CPRS (Certified Peer Recovery Specialist).
---    Seeded under the spec's label with the discrepancy recorded in notes —
---    please confirm which name should be used before anything publishes.
+--    CPRS-A: staff confirmed this is the credential's current short name, so
+--    it is the label the engine uses. Note that the public site still
+--    publishes it as CPRS (Certified Peer Recovery Specialist) on
+--    /initial-certification — that page is outside this feature's scope, so
+--    the wording there is left for staff to reconcile separately.
 -- ═══════════════════════════════════════════════════════════════════
 INSERT INTO public.content_topics (topic, source, category, priority, notes) VALUES
   ('Initial certification', 'service', 'Certification & Licensure Fundamentals', 20, NULL),
@@ -70,7 +71,7 @@ INSERT INTO public.content_topics (topic, source, category, priority, notes) VAL
   ('CEU',                   'service', 'Current Changes, Policy & Compliance',   20, NULL),
   ('Certification Sync',    'service', 'ABCAC Updates',                          20, NULL),
   ('CPRS-A',                'service', 'Certification & Licensure Fundamentals', 20,
-   'Spec calls this CPRS-A; the public site says CPRS (Certified Peer Recovery Specialist). Confirm the correct name with staff.')
+   'Short name confirmed by staff as CPRS-A. The public site still says CPRS on /initial-certification; reconcile that page separately. The credential''s full expanded name is not yet confirmed — see credential.cprs_a.name in abcac_facts.')
 ON CONFLICT DO NOTHING;
 
 -- ═══════════════════════════════════════════════════════════════════
