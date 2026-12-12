@@ -159,3 +159,107 @@ export const deepCollapsedAsync = async (node: unknown): Promise<string> =>
  */
 export const deepSeparatorJoined = (node: unknown): string =>
   deepPrintedStrings(node).join("\u0000");
+
+// ── The strict walk ─────────────────────────────────────────────────────────
+//
+// The walkers above degrade to the props walk for an element they cannot
+// render, which is the right default: it is never weaker than the shallow
+// walker it replaced, and for `not.toContain` it is strictly harder to pass —
+// seeing MORE than a reader does cannot let a leak through.
+//
+// It is the wrong default for the opposite assertion. "The refusal is on the
+// screen" must not be satisfiable by a string the page merely handed a
+// component that never ran, which is exactly the hole the note at the top of
+// this file describes, one step along: a props fallback cannot tell
+// `<DataTable empty="No invoices." />` with the printing `<td>` from the same
+// element without it.
+//
+// So the strict walk contributes NOTHING for an element whose component threw
+// or whose promise it could not await. What comes back is only text some
+// component actually printed. Positive page-level assertions belong here;
+// negative ones are strongest in the lenient walk above. A test that uses both
+// against one tree says precisely what it means.
+
+/** `deepPrintedStringsAsync`, contributing nothing for what it cannot render. */
+export async function deepPrintedStringsStrictAsync(
+  node: unknown,
+  out: string[] = [],
+  depth = 0,
+): Promise<string[]> {
+  if (depth > 60 || node == null || typeof node === "boolean") return out;
+  if (isThenable(node)) return deepPrintedStringsStrictAsync(await node, out, depth + 1);
+  if (typeof node === "string" || typeof node === "number") {
+    out.push(String(node));
+    return out;
+  }
+  if (Array.isArray(node)) {
+    for (const child of node) await deepPrintedStringsStrictAsync(child, out, depth + 1);
+    return out;
+  }
+  if (typeof node !== "object") return out;
+
+  const element = node as Element;
+  if (element.props && typeof element.type === "function") {
+    try {
+      const rendered = await invoke(element.type as (p: unknown) => unknown, element.props);
+      return await deepPrintedStringsStrictAsync(rendered, out, depth + 1);
+    } catch {
+      // Deliberately NOT the props fallback: a component that could not run
+      // printed nothing, and this walk reports what was printed.
+      return out;
+    }
+  }
+  if (element.props) {
+    for (const value of Object.values(element.props)) {
+      await deepPrintedStringsStrictAsync(value, out, depth + 1);
+    }
+    return out;
+  }
+  for (const value of Object.values(node as Record<string, unknown>)) {
+    if (typeof value !== "function") await deepPrintedStringsStrictAsync(value, out, depth + 1);
+  }
+  return out;
+}
+
+/** `deepCollapsedAsync`, over the strict walk: only what was really printed. */
+export const deepCollapsedStrictAsync = async (node: unknown): Promise<string> =>
+  (await deepPrintedStringsStrictAsync(node)).join("").replace(/\s+/g, " ").trim();
+
+/**
+ * The first element in the tree whose `type` is `component`, or null.
+ *
+ * For the cases where a value can ONLY ever reach a component as a prop — an
+ * array handed to a client component that cannot run in this environment —
+ * there is no printed text to assert on, and a test has to say that it is
+ * pinning a prop rather than hide it inside a text match that happens to walk
+ * props. This finds the element to assert on.
+ */
+export function findElement(
+  node: unknown,
+  component: unknown,
+  depth = 0,
+): { props: Record<string, unknown> } | null {
+  if (depth > 60 || node == null || typeof node !== "object") return null;
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const hit = findElement(child, component, depth + 1);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  const element = node as Element;
+  if (element.type === component && element.props) return { props: element.props };
+  if (element.props) {
+    for (const value of Object.values(element.props)) {
+      const hit = findElement(value, component, depth + 1);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  for (const value of Object.values(node as Record<string, unknown>)) {
+    if (typeof value === "function") continue;
+    const hit = findElement(value, component, depth + 1);
+    if (hit) return hit;
+  }
+  return null;
+}
