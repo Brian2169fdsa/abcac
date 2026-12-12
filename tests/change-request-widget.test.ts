@@ -6,7 +6,10 @@ import {
   AI_OFF_NOTE,
   CHANGE_REQUEST_POLL_MS,
   CHAT_GREETING,
+  LAUNCHER_LABEL,
   LAUNCHER_POSITION_CLASS,
+  PANEL_BACKDROP_CLASS,
+  PANEL_OVERLAY_CLASS,
   PANEL_POSITION_CLASS,
   buildPageContext,
   charCount,
@@ -43,10 +46,11 @@ import { CHANGE_REQUEST_LIMITS, type ChangeRequestRow } from "@/lib/change-reque
 //      which sentence a failed status produces, what a model-authored draft is
 //      allowed to put in the form, how the list is ordered;
 //   2. the component SOURCE, for the handful of facts that are only true of
-//      the markup: that the launcher is bottom-left and so cannot collide with
-//      the AI assistant's bottom-right launcher, that both signed-in layouts
-//      actually mount the widget, that no date is formatted outside
-//      @/lib/format, and that no raw error is ever rendered.
+//      the markup: that the launcher is a LABELLED tab on the left edge and so
+//      cannot collide with the AI assistant's bottom-right launcher, that the
+//      panel is a centred modal over a backdrop that closes it, that both
+//      signed-in layouts actually mount the widget, that no date is formatted
+//      outside @/lib/format, and that no raw error is ever rendered.
 //
 // (2) is not a substitute for a render test; it is a guard on the specific
 // regressions that would otherwise ship silently.
@@ -127,33 +131,84 @@ describe("the change-request icon", () => {
   });
 });
 
-// ── Position: bottom-left, and never the assistant's corner ────────────────
+// ── Position: a labelled tab on the left edge, never the assistant's corner ─
+//
+// It used to be an unlabelled circle in the bottom-left corner and the owner
+// could not find it. These assertions are the same assertions as before —
+// the markup must agree with the exported constant, and the two launchers must
+// never share a corner — restated for where it sits now.
 
 describe("where the launcher sits", () => {
   const src = source(WIDGET);
 
-  it("is fixed bottom-left", () => {
-    expect(LAUNCHER_POSITION_CLASS).toBe("fixed bottom-5 left-5 z-50");
+  it("is flush to the left edge, vertically centred, and off every corner", () => {
+    expect(LAUNCHER_POSITION_CLASS).toBe("fixed left-0 top-1/2 -translate-y-1/2 z-50");
     // ...and the button actually uses the constant, so the test cannot pass
     // while the markup says something else.
     expect(src).toContain("${LAUNCHER_POSITION_CLASS}");
+    // Centred on the edge, not parked in a corner where it hides.
+    expect(LAUNCHER_POSITION_CLASS).toContain("top-1/2");
+    expect(LAUNCHER_POSITION_CLASS).toContain("-translate-y-1/2");
+    expect(LAUNCHER_POSITION_CLASS).not.toMatch(/\bbottom-/);
+  });
+
+  it("carries a visible text label, not an icon on its own", () => {
+    expect(LAUNCHER_LABEL).toBe("Request a change");
+    // Rendered text next to the icon — an aria-label alone is what people
+    // cannot see, and not being seen is the bug this change fixes.
+    expect(src).toMatch(/<span className="whitespace-nowrap">\{LAUNCHER_LABEL\}<\/span>/);
+    expect(src).toContain("<ChangeRequestIcon");
+    // Even the narrow-screen fallback keeps the words: the classes that shrink
+    // it are padding and type size, and there is no `sm:` that hides the label.
+    expect(src).not.toMatch(/(?:hidden sm:inline|sm:inline-block)/);
+    // A solid brand tab with a hover and a focus ring, not a floating dot.
+    expect(src).toContain("bg-brand py-2");
+    expect(src).toContain("hover:bg-brand-600");
+    expect(src).toContain("focus-visible:ring-brand");
+    expect(src).not.toContain("h-14 w-14");
   });
 
   it("never reaches into the AI assistant's bottom-right corner", () => {
     expect(src).not.toContain("right-5");
     expect(PANEL_POSITION_CLASS).not.toContain("right-5");
+    expect(LAUNCHER_POSITION_CLASS).not.toContain("right-5");
     // The neighbour still owns that corner; if it ever moves, this fails and
     // somebody re-checks the pair rather than discovering a stack of two.
     expect(source("src/components/assistant/chat-widget.tsx")).toContain("bottom-5 right-5");
   });
 
-  it("anchors the open panel bottom-left and goes near-fullscreen on a phone", () => {
-    expect(PANEL_POSITION_CLASS).toContain("inset-0");
-    expect(PANEL_POSITION_CLASS).toContain("sm:bottom-5");
-    expect(PANEL_POSITION_CLASS).toContain("sm:left-5");
-    expect(PANEL_POSITION_CLASS).toContain("sm:inset-auto");
-    // 390px-wide phone: the card must not be wider than the viewport.
-    expect(PANEL_POSITION_CLASS).toContain("sm:max-w-[calc(100vw-1.5rem)]");
+  it("opens a modal centred on both axes over a dimmed backdrop", () => {
+    expect(PANEL_OVERLAY_CLASS).toContain("fixed inset-0");
+    expect(PANEL_OVERLAY_CLASS).toContain("z-50");
+    expect(PANEL_OVERLAY_CLASS).toContain("items-center");
+    expect(PANEL_OVERLAY_CLASS).toContain("justify-center");
+    expect(src).toContain("className={PANEL_OVERLAY_CLASS}");
+
+    // The dim is a real `opacity` on an element of its own. `bg-ink/40` would
+    // compile to NOTHING here: this theme's colours are plain `var(--…)`
+    // strings, which Tailwind 3 cannot parse to apply an alpha to.
+    expect(PANEL_BACKDROP_CLASS).toContain("absolute inset-0");
+    expect(PANEL_BACKDROP_CLASS).toContain("bg-ink");
+    expect(PANEL_BACKDROP_CLASS).toMatch(/opacity-\d/);
+    expect(PANEL_BACKDROP_CLASS).not.toContain("bg-ink/");
+    expect(src).toContain("className={PANEL_BACKDROP_CLASS}");
+
+    // The card itself: capped both ways, and its body is what scrolls.
+    expect(PANEL_POSITION_CLASS).toContain("sm:w-[min(44rem,calc(100vw-2rem))]");
+    expect(PANEL_POSITION_CLASS).toContain("sm:max-h-[calc(100vh-4rem)]");
+    expect(PANEL_POSITION_CLASS).toContain("overflow-hidden");
+    expect(src).toContain("min-h-0 flex-1 overflow-y-auto");
+    // Under `sm` it is still effectively full-screen, as it was before.
+    expect(PANEL_POSITION_CLASS).toContain("h-full w-full");
+    expect(PANEL_POSITION_CLASS).toContain("sm:rounded-2xl");
+  });
+
+  it("closes on a backdrop click, and a click inside the panel cannot reach it", () => {
+    // The backdrop is a SIBLING of the panel with its own onClick, so nothing
+    // in the panel is inside it and no stopPropagation is needed to protect a
+    // click on the form.
+    expect(src).toMatch(/onClick=\{close\}\s*\n\s*className=\{PANEL_BACKDROP_CLASS\}/);
+    expect(src).toMatch(/aria-hidden\s*\n\s*onClick=\{close\}/);
   });
 
   it("uses only the colours this theme defines", () => {
@@ -200,6 +255,18 @@ describe("the panel's behaviour", () => {
     expect(src).toContain('aria-label="Request a change to this page"');
     expect(src).toContain('role="dialog"');
     expect(src).toContain('aria-label="Request a change"');
+  });
+
+  it("is a modal: aria-modal, and the page behind it does not scroll", () => {
+    expect(src).toContain('aria-modal="true"');
+    expect(src).toContain('document.body.style.overflow = "hidden"');
+    // The PREVIOUS value is restored, not `""` — the portal shell and the
+    // mobile nav lock the same property, and clearing it would quietly unlock
+    // their drawer. The restore is the effect's cleanup, so it covers both
+    // closing the panel and unmounting it mid-navigation.
+    expect(src).toContain("const prev = document.body.style.overflow;");
+    expect(src).toMatch(/return \(\) => \{\s*\n\s*document\.body\.style\.overflow = prev;/);
+    expect(src).not.toMatch(/document\.body\.style\.overflow = "";/);
   });
 
   it("closes on Escape and moves focus in on open, back to the launcher on close", () => {

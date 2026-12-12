@@ -12,11 +12,22 @@
  *   including "no, because…", which is an answer too.
  *
  * WHERE IT SITS
- *   Bottom-LEFT. The conversational assistant
- *   (src/components/assistant/chat-widget.tsx) owns bottom-RIGHT, and two
- *   floating circles in one corner is how people press the wrong one. The two
- *   are deliberately different jobs: that one is a conversation, this one files
- *   something somebody has to answer.
+ *   A LABELLED TAB on the left edge, vertically centred, and the panel it
+ *   opens is a centred modal over a dimmed backdrop.
+ *
+ *   It used to be a small unlabelled circle in the bottom-left corner, one
+ *   corner away from the assistant's circle in the bottom-right. The owner went
+ *   looking for it and could not find it, which is the whole verdict on that
+ *   design: a floating dot next to another floating dot is a thing you have to
+ *   already know about. So now it says what it is, in words, at eye level, and
+ *   opening it dims the page behind it so the one question it asks — what is
+ *   wrong with the page you are on — is the only thing on screen.
+ *
+ *   The conversational assistant (src/components/assistant/chat-widget.tsx)
+ *   still owns bottom-RIGHT; vertically centred on the left edge cannot reach
+ *   that corner, so the two can never stack. They are deliberately different
+ *   jobs: that one is a conversation, this one files something somebody has to
+ *   answer.
  *
  * NO-AI IS THE NORMAL CASE
  *   At launch there is no model key on the server, so /api/change-requests/chat
@@ -70,18 +81,43 @@ import { formatDateTimeWithYear } from "@/lib/format";
  */
 export const CHANGE_REQUEST_POLL_MS = 30_000;
 
-/** Bottom-LEFT. The AI assistant owns bottom-right — see the header comment. */
-export const LAUNCHER_POSITION_CLASS = "fixed bottom-5 left-5 z-50";
+/**
+ * Flush to the LEFT EDGE, vertically centred. Not a corner: a corner is where
+ * things hide. The AI assistant owns bottom-right and this never goes near it —
+ * see the header comment.
+ */
+export const LAUNCHER_POSITION_CLASS = "fixed left-0 top-1/2 -translate-y-1/2 z-50";
 
 /**
- * The open panel. Near-fullscreen under `sm` (a 390px phone has no room for a
- * floating card), and anchored to the same bottom-left corner as the launcher
- * from `sm` up.
+ * The words on the launcher. It is a labelled tab, never an icon on its own:
+ * the icon says "something about this page" to somebody who already knows, and
+ * nothing at all to somebody who does not.
+ */
+export const LAUNCHER_LABEL = "Request a change";
+
+/** The full-viewport layer that centres the panel on both axes. */
+export const PANEL_OVERLAY_CLASS = "fixed inset-0 z-50 flex items-center justify-center";
+
+/**
+ * The dimmed page behind the panel. Clicking it closes.
+ *
+ * `bg-ink opacity-40` rather than `bg-ink/40`: this theme's colours are plain
+ * `var(--…)` strings in tailwind.config.ts, and Tailwind 3 cannot parse one to
+ * apply an alpha, so `bg-ink/40` compiles to NOTHING — no dim at all. A real
+ * `opacity` on a backdrop element of its own is the same picture and actually
+ * ships. The panel is a sibling, not a child, so it does not inherit the fade.
+ */
+export const PANEL_BACKDROP_CLASS = "absolute inset-0 bg-ink opacity-40";
+
+/**
+ * The panel itself: a centred card from `sm` up, and effectively full-screen
+ * under it (a 390px phone has no room for a floating card). Its body scrolls;
+ * the card is capped at `max-h-[calc(100vh-4rem)]` so the header and tabs stay
+ * put however long the form gets.
  */
 export const PANEL_POSITION_CLASS =
-  "fixed inset-0 z-50 flex flex-col overflow-hidden border border-line bg-bg shadow-2xl " +
-  "sm:inset-auto sm:bottom-5 sm:left-5 sm:h-[40rem] sm:max-h-[calc(100vh-2.5rem)] " +
-  "sm:w-[27rem] sm:max-w-[calc(100vw-1.5rem)] sm:rounded-2xl";
+  "relative flex h-full w-full flex-col overflow-hidden border border-line bg-bg shadow-2xl " +
+  "sm:h-auto sm:max-h-[calc(100vh-4rem)] sm:w-[min(44rem,calc(100vw-2rem))] sm:rounded-2xl";
 
 /** Shown when the server says no model key is configured. */
 export const AI_OFF_NOTE =
@@ -322,6 +358,18 @@ export function ChangeRequestWidget() {
     }
   }, [open]);
 
+  // The page behind a modal does not scroll. The PREVIOUS value is restored on
+  // close and on unmount — not `""`. The portal shell and the mobile nav lock
+  // the same property, and clearing it here would quietly unlock their drawer.
+  useEffect(() => {
+    if (!open) return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = prev;
+    };
+  }, [open]);
+
   // Poll ONLY while open. Closing clears the interval; there is no background
   // traffic from a widget nobody opened.
   useEffect(() => {
@@ -482,9 +530,12 @@ export function ChangeRequestWidget() {
         aria-label="Request a change to this page"
         aria-expanded={false}
         title="Request a change to this page"
-        className={`${LAUNCHER_POSITION_CLASS} flex h-14 w-14 items-center justify-center rounded-full border border-line bg-surface text-ink shadow-lg transition-transform hover:scale-105 hover:border-brand hover:text-brand focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2`}
+        className={`${LAUNCHER_POSITION_CLASS} flex items-center gap-2 rounded-r-xl bg-brand py-2 pl-2 pr-2.5 text-[12px] font-semibold text-white shadow-lg transition-colors hover:bg-brand-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 sm:gap-2.5 sm:rounded-r-2xl sm:py-3.5 sm:pl-3 sm:pr-4 sm:text-sm`}
       >
-        <ChangeRequestIcon className="h-6 w-6" />
+        <ChangeRequestIcon className="h-5 w-5 shrink-0 sm:h-6 sm:w-6" />
+        {/* The label is the point. Under `sm` it tightens into a pill; it never
+            becomes an unlabelled circle, which is the design that got lost. */}
+        <span className="whitespace-nowrap">{LAUNCHER_LABEL}</span>
       </button>
     );
   }
@@ -509,258 +560,275 @@ export function ChangeRequestWidget() {
   );
 
   return (
-    <div
-      ref={panelRef}
-      role="dialog"
-      aria-label="Request a change"
-      tabIndex={-1}
-      onKeyDown={(e) => {
-        if (e.key === "Escape") {
-          e.stopPropagation();
-          close();
-        }
-      }}
-      className={`${PANEL_POSITION_CLASS} focus:outline-none`}
-    >
-      {/* Header */}
-      <div className="flex items-center justify-between gap-2 bg-brand px-4 py-3 text-white">
-        <div className="flex items-center gap-2.5">
-          <span className="flex h-8 w-8 items-center justify-center rounded-full bg-white/15">
-            <ChangeRequestIcon className="h-[18px] w-[18px]" />
-          </span>
-          <div className="flex flex-col leading-tight">
-            <span className="text-sm font-semibold">Request a change</span>
-            <span className="text-[11px] text-white/75">ABCAC answers every one in writing.</span>
+    <div className={PANEL_OVERLAY_CLASS}>
+      {/* The dimmed page. A click here closes; a click in the panel does not,
+          because the panel is a SIBLING of this element and not inside it. It
+          is hidden from assistive tech, which closes with Escape instead. */}
+      <button
+        type="button"
+        tabIndex={-1}
+        aria-hidden
+        onClick={close}
+        className={PANEL_BACKDROP_CLASS}
+      />
+
+      <div
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Request a change"
+        tabIndex={-1}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            e.stopPropagation();
+            close();
+          }
+        }}
+        className={`${PANEL_POSITION_CLASS} focus:outline-none`}
+      >
+        {/* Header. It says what the thing is FOR — "what's wrong with this page" —
+            rather than its own name, which told the owner nothing. */}
+        <div className="flex items-center justify-between gap-2 bg-brand px-4 py-3 text-white">
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-8 w-8 items-center justify-center rounded-full bg-white/15">
+              <ChangeRequestIcon className="h-[18px] w-[18px]" />
+            </span>
+            <div className="flex flex-col leading-tight">
+              <span className="text-sm font-semibold">Tell us what&rsquo;s wrong with this page</span>
+              <span className="text-[11px] text-white/75">
+                Say what should change and ABCAC answers every one in writing.
+              </span>
+            </div>
           </div>
+          <button
+            type="button"
+            onClick={close}
+            aria-label="Close request a change"
+            className="rounded-md p-1 hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+          >
+            <X className="h-5 w-5" aria-hidden />
+          </button>
         </div>
-        <button
-          type="button"
-          onClick={close}
-          aria-label="Close request a change"
-          className="rounded-md p-1 hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
-        >
-          <X className="h-5 w-5" aria-hidden />
-        </button>
-      </div>
 
-      {/* Tabs */}
-      <div role="tablist" aria-label="Change requests" className="flex border-b border-line bg-surface">
-        {tabButton("new", "New request")}
-        {tabButton("mine", `My requests${requests.length ? ` (${requests.length})` : ""}`)}
-      </div>
+        {/* Tabs */}
+        <div role="tablist" aria-label="Change requests" className="flex border-b border-line bg-surface">
+          {tabButton("new", "New request")}
+          {tabButton("mine", `My requests${requests.length ? ` (${requests.length})` : ""}`)}
+        </div>
 
-      {tab === "new" ? (
-        <div role="tabpanel" className="flex-1 space-y-3 overflow-y-auto p-4">
-          {/* Page context — exactly what this request will be attached to. */}
-          <div className="rounded-xl border border-line bg-surface px-3 py-2">
-            <div className="text-[11px] font-semibold uppercase tracking-wide text-muted">About this page</div>
-            <div className="mt-0.5 text-sm font-semibold text-ink">{label}</div>
-            <code className="mt-0.5 block break-all text-[11px] text-muted">{pathname}</code>
-          </div>
-
-          {/* Assistant */}
-          <div className="rounded-xl border border-line">
-            <div
-              ref={transcriptRef}
-              className="max-h-48 space-y-2 overflow-y-auto p-3"
-              aria-live="polite"
-            >
-              {turns.length === 0 && (
-                <p className="text-[13px] text-muted">{CHAT_GREETING}</p>
-              )}
-              {turns.map((t, i) =>
-                t.role === "user" ? (
-                  <div key={i} className="ml-auto max-w-[85%] rounded-2xl rounded-br-sm bg-ink px-3 py-2 text-[13px] text-white">
-                    {t.content}
-                  </div>
-                ) : (
-                  <div key={i} className="mr-auto max-w-[92%] whitespace-pre-wrap rounded-2xl rounded-bl-sm border border-line bg-surface px-3 py-2 text-[13px] text-ink">
-                    {t.content}
-                  </div>
-                ),
-              )}
-              {chatBusy && (
-                <div className="mr-auto flex items-center gap-2 text-[13px] text-muted">
-                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Thinking…
-                </div>
-              )}
-              {chatNotice && (
-                <p className="rounded-lg border border-info/30 bg-info/5 px-3 py-2 text-[12px] text-muted">{chatNotice}</p>
-              )}
+        {tab === "new" ? (
+          <div role="tabpanel" className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
+            {/* Page context — exactly what this request will be attached to. */}
+            <div className="rounded-xl border border-line bg-surface px-3 py-2">
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-muted">About this page</div>
+              <div className="mt-0.5 text-sm font-semibold text-ink">{label}</div>
+              <code className="mt-0.5 block break-all text-[11px] text-muted">{pathname}</code>
             </div>
 
-            {configured === false ? null : (
-              <div className="flex items-end gap-2 border-t border-line p-2">
-                <textarea
-                  value={chatInput}
-                  onChange={(e) => setChatInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey) {
-                      e.preventDefault();
-                      void sendTurn(chatInput);
-                    }
-                  }}
-                  rows={1}
-                  aria-label="Describe the change to the assistant"
-                  placeholder="Talk it through first (optional)…"
-                  className="max-h-24 flex-1 resize-none rounded-xl border border-line bg-bg px-3 py-2 text-[13px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-                />
-                <button
-                  type="button"
-                  onClick={() => void sendTurn(chatInput)}
-                  disabled={chatBusy || !chatInput.trim()}
-                  aria-label="Send to the assistant"
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-brand text-white transition-colors hover:bg-brand-600 disabled:opacity-50"
-                >
-                  <Send className="h-4 w-4" aria-hidden />
-                </button>
-              </div>
-            )}
-          </div>
-
-          {/* A draft is only ever OFFERED — the person presses the button. */}
-          {draft && (
-            <div className="rounded-xl border border-accent/40 bg-accent/10 p-3">
-              <div className="text-[11px] font-semibold uppercase tracking-wide text-accent-strong">Suggested request</div>
-              <div className="mt-1 text-sm font-semibold text-ink">{draft.title || "(no title)"}</div>
-              {draft.body && <p className="mt-1 whitespace-pre-wrap text-[12px] text-muted">{draft.body}</p>}
-              <div className="mt-2 flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={useDraft}
-                  className="rounded-lg bg-brand px-3 py-1.5 text-[13px] font-semibold text-white transition-colors hover:bg-brand-600"
-                >
-                  Use this
-                </button>
-                {formHasContent(title, body) && (
-                  <span className="text-[11px] text-muted">replaces what you&rsquo;ve typed</span>
+            {/* Assistant */}
+            <div className="rounded-xl border border-line">
+              <div
+                ref={transcriptRef}
+                className="max-h-48 space-y-2 overflow-y-auto p-3"
+                aria-live="polite"
+              >
+                {turns.length === 0 && (
+                  <p className="text-[13px] text-muted">{CHAT_GREETING}</p>
+                )}
+                {turns.map((t, i) =>
+                  t.role === "user" ? (
+                    <div key={i} className="ml-auto max-w-[85%] rounded-2xl rounded-br-sm bg-ink px-3 py-2 text-[13px] text-white">
+                      {t.content}
+                    </div>
+                  ) : (
+                    <div key={i} className="mr-auto max-w-[92%] whitespace-pre-wrap rounded-2xl rounded-bl-sm border border-line bg-surface px-3 py-2 text-[13px] text-ink">
+                      {t.content}
+                    </div>
+                  ),
+                )}
+                {chatBusy && (
+                  <div className="mr-auto flex items-center gap-2 text-[13px] text-muted">
+                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Thinking…
+                  </div>
+                )}
+                {chatNotice && (
+                  <p className="rounded-lg border border-info/30 bg-info/5 px-3 py-2 text-[12px] text-muted">{chatNotice}</p>
                 )}
               </div>
-            </div>
-          )}
 
-          {/* The plain form. Always here, always enough on its own. */}
-          <div className="space-y-2.5">
-            <div>
-              <label htmlFor="cr-title" className="block text-[12px] font-semibold text-ink">
-                Title
-              </label>
-              <input
-                id="cr-title"
-                type="text"
-                value={title}
-                maxLength={CHANGE_REQUEST_LIMITS.title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder="Show the expiry date in this table"
-                className="mt-1 w-full rounded-xl border border-line bg-bg px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-              />
-              <div className="mt-0.5 text-right text-[10px] text-muted">
-                {charCount(title, CHANGE_REQUEST_LIMITS.title)}
-              </div>
-            </div>
-
-            <div>
-              <label htmlFor="cr-body" className="block text-[12px] font-semibold text-ink">
-                What should change?
-              </label>
-              <textarea
-                id="cr-body"
-                value={body}
-                rows={4}
-                maxLength={CHANGE_REQUEST_LIMITS.body}
-                onChange={(e) => setBody(e.target.value)}
-                placeholder="What you see now, what you'd like instead, and why it matters."
-                className="mt-1 w-full resize-y rounded-xl border border-line bg-bg px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-              />
-              <div className="mt-0.5 text-right text-[10px] text-muted">
-                {charCount(body, CHANGE_REQUEST_LIMITS.body)}
-              </div>
-            </div>
-
-            <div>
-              <label htmlFor="cr-priority" className="block text-[12px] font-semibold text-ink">
-                Priority
-              </label>
-              <select
-                id="cr-priority"
-                value={priority}
-                onChange={(e) =>
-                  setPriority(isChangeRequestPriority(e.target.value) ? e.target.value : "normal")
-                }
-                className="mt-1 w-full rounded-xl border border-line bg-bg px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-              >
-                {CHANGE_REQUEST_PRIORITIES.map((p) => (
-                  <option key={p} value={p}>
-                    {priorityLabel(p)}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {formError && (
-              <p className="rounded-lg border border-accent/40 bg-accent/10 px-3 py-2 text-[13px] text-accent-strong">
-                {formError}
-              </p>
-            )}
-
-            <button
-              type="button"
-              onClick={() => void submit()}
-              disabled={submitting}
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-brand px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-brand-600 disabled:opacity-50"
-            >
-              {submitting && <Loader2 className="h-4 w-4 animate-spin" aria-hidden />}
-              Send to ABCAC
-            </button>
-          </div>
-        </div>
-      ) : (
-        <div role="tabpanel" className="flex-1 overflow-y-auto p-4">
-          {openId ? (
-            <ChangeRequestThread requestId={openId} onBack={() => setOpenId(null)} />
-          ) : (
-            <div className="space-y-2">
-              {listLoading && requests.length === 0 && (
-                <div className="flex items-center gap-2 text-sm text-muted">
-                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Loading…
+              {configured === false ? null : (
+                <div className="flex items-end gap-2 border-t border-line p-2">
+                  <textarea
+                    value={chatInput}
+                    onChange={(e) => setChatInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !e.shiftKey) {
+                        e.preventDefault();
+                        void sendTurn(chatInput);
+                      }
+                    }}
+                    rows={1}
+                    aria-label="Describe the change to the assistant"
+                    placeholder="Talk it through first (optional)…"
+                    className="max-h-24 flex-1 resize-none rounded-xl border border-line bg-bg px-3 py-2 text-[13px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void sendTurn(chatInput)}
+                    disabled={chatBusy || !chatInput.trim()}
+                    aria-label="Send to the assistant"
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-brand text-white transition-colors hover:bg-brand-600 disabled:opacity-50"
+                  >
+                    <Send className="h-4 w-4" aria-hidden />
+                  </button>
                 </div>
               )}
-              {listError && (
-                <p className="rounded-lg border border-accent/40 bg-accent/10 px-3 py-2 text-[13px] text-accent-strong">
-                  {listError}
-                </p>
-              )}
-              {!listLoading && !listError && requests.length === 0 && (
-                <p className="text-sm text-muted">
-                  Nothing yet. Anything you send from the other tab shows up here with ABCAC&rsquo;s answer.
-                </p>
-              )}
-              {requests.map((r) => (
-                <button
-                  key={r.id}
-                  type="button"
-                  onClick={() => setOpenId(r.id)}
-                  className="w-full rounded-xl border border-line bg-surface px-3 py-2.5 text-left transition-colors hover:border-brand focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <span className="text-sm font-semibold text-ink">{r.title}</span>
-                    <span
-                      className={`shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-medium ${statusTone(r.status)}`}
-                    >
-                      {statusLabel(r.status)}
-                    </span>
-                  </div>
-                  <div className="mt-1 flex flex-wrap items-center gap-x-2 text-[11px] text-muted">
-                    <span className="break-all">{r.page_label || r.page_path}</span>
-                    <span aria-hidden>·</span>
-                    <span>{requestDateLabel(r.created_at)}</span>
-                  </div>
-                </button>
-              ))}
             </div>
-          )}
-        </div>
-      )}
+
+            {/* A draft is only ever OFFERED — the person presses the button. */}
+            {draft && (
+              <div className="rounded-xl border border-accent/40 bg-accent/10 p-3">
+                <div className="text-[11px] font-semibold uppercase tracking-wide text-accent-strong">Suggested request</div>
+                <div className="mt-1 text-sm font-semibold text-ink">{draft.title || "(no title)"}</div>
+                {draft.body && <p className="mt-1 whitespace-pre-wrap text-[12px] text-muted">{draft.body}</p>}
+                <div className="mt-2 flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={useDraft}
+                    className="rounded-lg bg-brand px-3 py-1.5 text-[13px] font-semibold text-white transition-colors hover:bg-brand-600"
+                  >
+                    Use this
+                  </button>
+                  {formHasContent(title, body) && (
+                    <span className="text-[11px] text-muted">replaces what you&rsquo;ve typed</span>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* The plain form. Always here, always enough on its own. */}
+            <div className="space-y-2.5">
+              <div>
+                <label htmlFor="cr-title" className="block text-[12px] font-semibold text-ink">
+                  Title
+                </label>
+                <input
+                  id="cr-title"
+                  type="text"
+                  value={title}
+                  maxLength={CHANGE_REQUEST_LIMITS.title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder="Show the expiry date in this table"
+                  className="mt-1 w-full rounded-xl border border-line bg-bg px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                />
+                <div className="mt-0.5 text-right text-[10px] text-muted">
+                  {charCount(title, CHANGE_REQUEST_LIMITS.title)}
+                </div>
+              </div>
+
+              <div>
+                <label htmlFor="cr-body" className="block text-[12px] font-semibold text-ink">
+                  What should change?
+                </label>
+                <textarea
+                  id="cr-body"
+                  value={body}
+                  rows={4}
+                  maxLength={CHANGE_REQUEST_LIMITS.body}
+                  onChange={(e) => setBody(e.target.value)}
+                  placeholder="What you see now, what you'd like instead, and why it matters."
+                  className="mt-1 w-full resize-y rounded-xl border border-line bg-bg px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                />
+                <div className="mt-0.5 text-right text-[10px] text-muted">
+                  {charCount(body, CHANGE_REQUEST_LIMITS.body)}
+                </div>
+              </div>
+
+              <div>
+                <label htmlFor="cr-priority" className="block text-[12px] font-semibold text-ink">
+                  Priority
+                </label>
+                <select
+                  id="cr-priority"
+                  value={priority}
+                  onChange={(e) =>
+                    setPriority(isChangeRequestPriority(e.target.value) ? e.target.value : "normal")
+                  }
+                  className="mt-1 w-full rounded-xl border border-line bg-bg px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                >
+                  {CHANGE_REQUEST_PRIORITIES.map((p) => (
+                    <option key={p} value={p}>
+                      {priorityLabel(p)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {formError && (
+                <p className="rounded-lg border border-accent/40 bg-accent/10 px-3 py-2 text-[13px] text-accent-strong">
+                  {formError}
+                </p>
+              )}
+
+              <button
+                type="button"
+                onClick={() => void submit()}
+                disabled={submitting}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-brand px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-brand-600 disabled:opacity-50"
+              >
+                {submitting && <Loader2 className="h-4 w-4 animate-spin" aria-hidden />}
+                Send to ABCAC
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div role="tabpanel" className="min-h-0 flex-1 overflow-y-auto p-4">
+            {openId ? (
+              <ChangeRequestThread requestId={openId} onBack={() => setOpenId(null)} />
+            ) : (
+              <div className="space-y-2">
+                {listLoading && requests.length === 0 && (
+                  <div className="flex items-center gap-2 text-sm text-muted">
+                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Loading…
+                  </div>
+                )}
+                {listError && (
+                  <p className="rounded-lg border border-accent/40 bg-accent/10 px-3 py-2 text-[13px] text-accent-strong">
+                    {listError}
+                  </p>
+                )}
+                {!listLoading && !listError && requests.length === 0 && (
+                  <p className="text-sm text-muted">
+                    Nothing yet. Anything you send from the other tab shows up here with ABCAC&rsquo;s answer.
+                  </p>
+                )}
+                {requests.map((r) => (
+                  <button
+                    key={r.id}
+                    type="button"
+                    onClick={() => setOpenId(r.id)}
+                    className="w-full rounded-xl border border-line bg-surface px-3 py-2.5 text-left transition-colors hover:border-brand focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="text-sm font-semibold text-ink">{r.title}</span>
+                      <span
+                        className={`shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-medium ${statusTone(r.status)}`}
+                      >
+                        {statusLabel(r.status)}
+                      </span>
+                    </div>
+                    <div className="mt-1 flex flex-wrap items-center gap-x-2 text-[11px] text-muted">
+                      <span className="break-all">{r.page_label || r.page_path}</span>
+                      <span aria-hidden>·</span>
+                      <span>{requestDateLabel(r.created_at)}</span>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
