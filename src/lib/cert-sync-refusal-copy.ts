@@ -67,3 +67,78 @@ export const CERT_SYNC_SELECT_TWO =
 
 /** The read succeeded and found no such request on this member's account. */
 export const CERT_SYNC_REQUEST_NOT_FOUND = "Certification Sync request not found.";
+
+/* ───────────────────────────────────────────────────────────────────────────
+ * WHAT A SUCCESSFUL SAVE MAY SAY.
+ *
+ * The two registers above are both refusals. A save that RETURNS `ok: true`
+ * has a third problem, and it is the worse one, because nobody goes looking:
+ * the form printed its sentence from `status` alone, so a draft was told
+ *
+ *   "Draft saved. You can safely leave and return later."
+ *
+ * whatever had or had not happened on the server. A draft saved while the
+ * `certifications` read was failing is stored without a plan, and the plan was
+ * the only thing carrying the member's ticks — so the checkboxes came back
+ * empty and the one sentence they had acted on, by closing the tab, was the
+ * false one. Two things changed. The save now stores the ticked ids itself
+ * (`selectedCertificationIds`), so the selection survives; and it says, in
+ * `incomplete`, that the dates and the fee are not in the draft yet, instead
+ * of letting the form promise that everything is.
+ * ─────────────────────────────────────────────────────────────────────────── */
+
+/** A draft that landed in full. */
+export const CERT_SYNC_DRAFT_SAVED = "Draft saved. You can safely leave and return later.";
+
+/** A submission that landed in full. */
+export const CERT_SYNC_SUBMITTED =
+  "Request submitted. Continue to secure payment to complete the request.";
+
+/**
+ * A draft that landed, minus the one part of it the `certifications` read was
+ * going to supply.
+ *
+ * It opens with what IS stored, because that is the part the member is about
+ * to rely on, and it names the ticks explicitly — the save writes them whether
+ * or not a plan could be computed, so this is a promise the row can keep. It
+ * then refuses the claim it replaces ("you can safely leave") only as far as
+ * is true: the dates and the fee are not there yet. It asserts nothing about
+ * the selection, for the same reason
+ * CERT_SYNC_CERTIFICATIONS_UNAVAILABLE does not — the one thing this save
+ * could not do is look at the selection — and it carries no figure or date,
+ * because none could have been computed.
+ */
+export const CERT_SYNC_DRAFT_SAVED_WITHOUT_PLAN =
+  "Your draft is saved, and so are the credentials you ticked. "
+  + "We could not check your certifications just now, so ABCAC has not worked out the new "
+  + "expiration date or the fee yet — that is not a statement about which credentials you "
+  + "selected. Reload this page in a moment to see those before you submit, and contact ABCAC "
+  + "if it keeps happening.";
+
+/**
+ * The one sentence a SUCCESSFUL save may print, and whether it is good news.
+ *
+ * A pure function rather than a branch in the form, so that both directions
+ * are testable without rendering: it must produce the plain sentence for a
+ * save that landed in full, and the qualified one only where the server says
+ * part of it did not. `plan: null` cannot be that test — a draft with nothing
+ * ticked has a null plan too, and it saved perfectly well.
+ *
+ * `unavailable` is the flag the refusal path already sets, and the form
+ * renders it in the same amber as ./certification-sync-form.tsx's fault notice
+ * and that page's own load banner. The cause
+ * is the same kind of thing — a read that did not happen — and there is
+ * nothing here for the member to correct, so the red refusal line would be
+ * wrong; nor is it the unqualified good news the green line means. A third
+ * colour would have to stand for a third kind of cause, and there is not one.
+ */
+export function certSyncSavedNotice(result: {
+  status: "draft" | "submitted";
+  incomplete?: string | null;
+}): { text: string; unavailable: boolean } {
+  if (result.incomplete) return { text: result.incomplete, unavailable: true };
+  return {
+    text: result.status === "draft" ? CERT_SYNC_DRAFT_SAVED : CERT_SYNC_SUBMITTED,
+    unavailable: false,
+  };
+}
