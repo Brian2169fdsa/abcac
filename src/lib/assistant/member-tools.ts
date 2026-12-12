@@ -83,6 +83,25 @@ const PLAN_STATUS_LABEL: Record<PlanStep["status"], string> = {
 };
 
 /**
+ * WHAT THE MEMBER IS TOLD WHEN THE RECORD BEHIND THEIR PLAN DID NOT ANSWER.
+ *
+ * A plan is a list of statements about the member's own record, and each
+ * statement has a read behind it: "Your profile is 0% complete" (profiles),
+ * "Submit your certification application" (certifications), "You have 0
+ * approved CEU hours on file" (ceu_records), "All required documents are on
+ * file" (document_requests). On a failed read every one of them is a guess,
+ * and the assistant speaks them in ABCAC's voice. There is no honest degraded
+ * plan to print, so `create_my_plan` prints none.
+ *
+ * `cert_schedules` is the one exception and is NOT covered by this sentence:
+ * an unreadable renewal requirement already has a truthful degraded form
+ * (`ceuRequirementReadable: false`, #234), which keeps the rest of the plan.
+ */
+export const PLAN_RECORD_UNAVAILABLE_NOTE =
+  "We could not read your certification record just now, so there are no next steps to show you. " +
+  "Nothing on your account has changed. Try again in a minute, and tell the ABCAC office if it keeps happening.";
+
+/**
  * Render the ordered plan steps as a clear numbered text summary for the model:
  * title, what to do, due date (when the step has one), and status.
  */
@@ -289,20 +308,74 @@ export function getMemberExecutors(ctx: MemberToolContext): Record<string, ToolE
     }
   }
 
+  /**
+   * The tables whose read DID NOT ANSWER, logged once each on the way past.
+   *
+   * Every caller below used to write `?? []` or `?? null` over a dropped error.
+   * supabase-js RESOLVES a failed query (`{ data: null, error }`, nothing
+   * thrown — postgrest-js only throws under `throwOnError`, which this repo
+   * never sets), so each failure arrived looking exactly like an empty record
+   * and the member-facing assistant stated the emptiness as fact.
+   *
+   * The signal is a machine-readable list rather than a sentence, for the same
+   * reason `get_my_ceu_status` uses one: a tool result is parsed by a model
+   * that will narrate whatever the data implies, and prose alongside the data
+   * does not stop it. `unreadable` is ALWAYS present — `[]` when every read
+   * answered — because a missing key can be overlooked while an array that is
+   * sometimes non-empty cannot be mistaken for data.
+   *
+   * console.error, not logAndMask: there is no member-facing page here to hand
+   * a masked sentence back to, and the Postgres detail must never reach the
+   * tool result, which the model would read out.
+   */
+  function reportUnreadable(
+    reads: ReadonlyArray<readonly [table: string, error: unknown]>,
+  ): string[] {
+    const unreadable: string[] = [];
+    for (const [table, error] of reads) {
+      if (!error) continue;
+      console.error(`[assistant/member-tools] ${table} read failed:`, error);
+      unreadable.push(table);
+    }
+    return unreadable;
+  }
+
   return {
+    /**
+     * THE MEMBER'S OWN RECORD, WITH WHICH OF ITS TWO READS ANSWERED.
+     *
+     * Both reads dropped their error, so a failed `profiles` read came back as
+     * `profile: null` — the shape of a member with no profile row — and a
+     * failed `certifications` read as `[]`, the shape of a member who holds
+     * nothing. The assistant then said so to a member whose profile is
+     * complete and who holds two credentials.
+     *
+     * Each field is null here only when nothing could be read; `unreadable`
+     * says which. A field is NEVER an empty stand-in for a read that failed.
+     */
     async get_my_overview() {
-      const { data: profile } = await sb
-        .from("profiles")
-        .select(
-          "first_name,last_name,email,phone,city,state,zip_code,cert_status,account_status",
-        )
-        .eq("id", uid)
-        .maybeSingle();
-      const { data: certs } = await sb
-        .from("certifications")
-        .select("cert_type,cert_number,status,expiration_date,ic_rc_level")
-        .eq("member_id", uid);
-      return JSON.stringify({ profile: profile ?? null, certifications: certs ?? [] });
+      const [profileRead, certRead] = await Promise.all([
+        sb
+          .from("profiles")
+          .select(
+            "first_name,last_name,email,phone,city,state,zip_code,cert_status,account_status",
+          )
+          .eq("id", uid)
+          .maybeSingle(),
+        sb
+          .from("certifications")
+          .select("cert_type,cert_number,status,expiration_date,ic_rc_level")
+          .eq("member_id", uid),
+      ]);
+      const unreadable = reportUnreadable([
+        ["profiles", profileRead.error],
+        ["certifications", certRead.error],
+      ]);
+      return JSON.stringify({
+        unreadable,
+        profile: profileRead.error ? null : profileRead.data ?? null,
+        certifications: certRead.error ? null : certRead.data ?? [],
+      });
     },
 
     /**
@@ -424,14 +497,26 @@ export function getMemberExecutors(ctx: MemberToolContext): Record<string, ToolE
     },
 
     async get_my_renewals() {
-      const [{ data: certs }, { schedules }] = await Promise.all([
+      const [certRead, scheduleRead] = await Promise.all([
         sb
           .from("certifications")
           .select("cert_type,cert_number,status,expiration_date")
           .eq("member_id", uid),
         fetchSchedules(),
       ]);
-      const rows = (certs ?? [])
+      const unreadable = reportUnreadable([["certifications", certRead.error]]);
+      // fetchSchedules() has logged its own error already; only the name is
+      // added here. A credential list that answered is still worth returning
+      // without the schedule: `next_due_date` then falls back to the raw
+      // expiration date, which `unreadable` marks as not the scheduled figure.
+      if (scheduleRead.readFailed) unreadable.push("cert_schedules");
+      if (certRead.error) {
+        // `renewals: []` here read as "nothing is due" — said to a member
+        // holding two active credentials whose renewal window may be open.
+        return JSON.stringify({ unreadable, renewals: null });
+      }
+      const { schedules } = scheduleRead;
+      const rows = (certRead.data ?? [])
         .filter((c: { status: string | null }) => c.status === "active")
         .map(
           (c: {
@@ -464,70 +549,90 @@ export function getMemberExecutors(ctx: MemberToolContext): Record<string, ToolE
             };
           },
         );
-      return JSON.stringify({ renewals: rows });
+      return JSON.stringify({ unreadable, renewals: rows });
     },
 
+    // The three list reads below all wrote `?? []` over a dropped error, and
+    // "you have no documents on file", "you have no invoices" and "you have no
+    // messages" are each a statement the assistant then made on a read that
+    // never answered. The list is null when the read failed — an absent list
+    // cannot be narrated as an empty one — and `[]` only when the table
+    // answered and the member genuinely has none.
     async get_my_documents() {
-      const { data } = await sb
+      const { data, error } = await sb
         .from("documents")
         .select("document_type,file_name,status,uploaded_at")
         .eq("member_id", uid)
         .order("uploaded_at", { ascending: false });
-      return JSON.stringify({ documents: data ?? [] });
+      const unreadable = reportUnreadable([["documents", error]]);
+      return JSON.stringify({ unreadable, documents: error ? null : data ?? [] });
     },
 
     async get_my_invoices() {
-      const { data } = await sb
+      const { data, error } = await sb
         .from("invoices")
         .select("invoice_number,description,amount_cents,status,created_at,paid_at")
         .eq("member_id", uid)
         .order("created_at", { ascending: false });
-      return JSON.stringify({ invoices: data ?? [] });
+      const unreadable = reportUnreadable([["invoices", error]]);
+      // Money owed is the worst of the three to get wrong in either direction:
+      // "you owe nothing" to a member with an unpaid invoice, or an invoice
+      // invented for one who has none.
+      return JSON.stringify({ unreadable, invoices: error ? null : data ?? [] });
     },
 
     async get_my_messages() {
-      const { data } = await sb
+      const { data, error } = await sb
         .from("messages")
         .select("subject,body,from_name,is_read,created_at")
         .eq("member_id", uid)
         .order("created_at", { ascending: false })
         .limit(25);
-      return JSON.stringify({ messages: data ?? [] });
+      const unreadable = reportUnreadable([["messages", error]]);
+      return JSON.stringify({ unreadable, messages: error ? null : data ?? [] });
     },
 
+    /**
+     * The member's own requests. All three reads dropped their error, so a
+     * member who had asked for a name change and was waiting on it could be
+     * told the request did not exist — the one answer that would make them
+     * submit it twice.
+     *
+     * Each list is independent: one unreadable table does not null the two
+     * that answered.
+     */
     async get_my_requests() {
-      const [{ data: nameChanges }, { data: verifications }, { data: reciprocity }] =
-        await Promise.all([
-          sb
-            .from("name_change_requests")
-            .select("new_name,reason,status,submitted_at")
-            .eq("member_id", uid),
-          sb
-            .from("verification_requests")
-            .select("purpose,recipient_name,status,submitted_at")
-            .eq("member_id", uid),
-          sb
-            .from("reciprocity_requests")
-            .select("direction,credential,destination,status,submitted_at")
-            .eq("member_id", uid),
-        ]);
+      const [nameRead, verificationRead, reciprocityRead] = await Promise.all([
+        sb
+          .from("name_change_requests")
+          .select("new_name,reason,status,submitted_at")
+          .eq("member_id", uid),
+        sb
+          .from("verification_requests")
+          .select("purpose,recipient_name,status,submitted_at")
+          .eq("member_id", uid),
+        sb
+          .from("reciprocity_requests")
+          .select("direction,credential,destination,status,submitted_at")
+          .eq("member_id", uid),
+      ]);
+      const unreadable = reportUnreadable([
+        ["name_change_requests", nameRead.error],
+        ["verification_requests", verificationRead.error],
+        ["reciprocity_requests", reciprocityRead.error],
+      ]);
       return JSON.stringify({
-        name_change_requests: nameChanges ?? [],
-        verification_requests: verifications ?? [],
-        reciprocity_requests: reciprocity ?? [],
+        unreadable,
+        name_change_requests: nameRead.error ? null : nameRead.data ?? [],
+        verification_requests: verificationRead.error ? null : verificationRead.data ?? [],
+        reciprocity_requests: reciprocityRead.error ? null : reciprocityRead.data ?? [],
       });
     },
 
     async create_my_plan() {
       // Read the member's OWN rows only — RLS scopes every select to auth.uid().
-      const [
-        { data: profile },
-        { data: certs },
-        { data: ceus },
-        { data: apps },
-        { count: openDocCount },
-        { schedules, readFailed: requirementReadFailed },
-      ] = await Promise.all([
+      const [profileRead, certRead, ceuRead, appRead, docCountRead, scheduleRead] =
+        await Promise.all([
         sb
           .from("profiles")
           .select(
@@ -552,6 +657,36 @@ export function getMemberExecutors(ctx: MemberToolContext): Record<string, ToolE
           .eq("status", "open"),
         fetchSchedules(),
       ]);
+
+      // THE FOUR RECORD READS, AND WHY THIS ONE REFUSES INSTEAD OF DEGRADING.
+      //
+      // `cert_schedules` is deliberately absent from this list: #234 gave an
+      // unreadable requirement a truthful form of its own that keeps the rest
+      // of the plan, and the suite pins it. The five below back statements with
+      // no such form — a count query is the sharpest case, because supabase-js
+      // returns `count: null` WITH an error and `?? 0` then printed "All
+      // required documents are on file" to a member ABCAC is waiting on.
+      const unreadable = reportUnreadable([
+        ["profiles", profileRead.error],
+        ["certifications", certRead.error],
+        ["ceu_records", ceuRead.error],
+        ["applications", appRead.error],
+        ["document_requests", docCountRead.error],
+      ]);
+      if (unreadable.length > 0) {
+        return JSON.stringify({
+          plan_unavailable: true,
+          unreadable,
+          note: PLAN_RECORD_UNAVAILABLE_NOTE,
+        });
+      }
+
+      const { data: profile } = profileRead;
+      const { data: certs } = certRead;
+      const { data: ceus } = ceuRead;
+      const { data: apps } = appRead;
+      const { count: openDocCount } = docCountRead;
+      const { schedules, readFailed: requirementReadFailed } = scheduleRead;
 
       const certifications = (certs ?? []) as Array<{
         cert_type: string | null;
@@ -629,11 +764,26 @@ export function getMemberExecutors(ctx: MemberToolContext): Record<string, ToolE
 
     async submit_name_change(input) {
       if (!input.new_name) throw new Error("new_name is required.");
-      const { data: profile } = await sb
+      // THE NAME ON RECORD IS PART OF THE REQUEST, NOT DECORATION.
+      //
+      // This read dropped its error, so a failed read fell through to the
+      // `|| "Member"` fallback and the request was filed claiming the member's
+      // current legal name is "Member". Staff review a name change by reading
+      // `current_name` against the new one, and approving it writes the new
+      // name onto the profile — so a request filed with the wrong before-name
+      // is reviewed on a false premise. Refuse to file it instead.
+      const { data: profile, error: profileError } = await sb
         .from("profiles")
         .select("first_name,last_name")
         .eq("id", uid)
         .maybeSingle();
+      if (profileError) {
+        console.error("[assistant/member-tools] profiles read failed:", profileError);
+        throw new Error(
+          "We could not read the name currently on your record, so we have not submitted the request. " +
+            "Nothing has changed. Try again in a minute, and tell the ABCAC office if it keeps happening.",
+        );
+      }
       const currentName =
         [profile?.first_name, profile?.last_name].filter(Boolean).join(" ") || "Member";
       const { error } = await sb.from("name_change_requests").insert({
@@ -722,7 +872,27 @@ export function getMemberExecutors(ctx: MemberToolContext): Record<string, ToolE
         // Once an account is approved the legal name is pinned by the DB guard
         // (036) — the write would "succeed" and change nothing. Route the member
         // to the reviewed name-change request instead of pretending it worked.
-        const { data: me } = await sb.from("profiles").select("account_status").eq("id", uid).maybeSingle();
+        // FAILS CLOSED. The read dropped its error, and a failed read left
+        // `me` null — the same shape as an unapproved account — so the gate did
+        // not fire, the write went ahead, the 036 trigger silently kept the old
+        // name, and the member was told "Updated your profile (name)". That is
+        // the exact outcome the comment above exists to prevent, so an
+        // unreadable `account_status` takes the locked branch rather than the
+        // open one. Thrown before the patch is written, so no field is half
+        // applied.
+        const { data: me, error: meError } = await sb
+          .from("profiles")
+          .select("account_status")
+          .eq("id", uid)
+          .maybeSingle();
+        if (meError) {
+          console.error("[assistant/member-tools] profiles read failed:", meError);
+          throw new Error(
+            "We could not check whether your legal name is locked, so nothing has been changed. " +
+              "Try again in a minute. If you need your name corrected, submit a Name Change Request " +
+              "(Requests → Name Change) with supporting ID and ABCAC staff will update it.",
+          );
+        }
         if ((me as { account_status?: string | null } | null)?.account_status === "approved") {
           throw new Error(
             "Your legal name is locked on an approved account. Submit a Name Change Request (Requests → Name Change) with supporting ID and ABCAC staff will update it.",
