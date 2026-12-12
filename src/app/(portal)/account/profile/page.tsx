@@ -5,6 +5,7 @@ import { Section } from "@/components/section";
 import { PageHero } from "@/components/page-hero";
 import { ProfileForm, type ProfileData, type Prefs } from "@/components/profile-form";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { logAndMask, MEMBER_LOAD_ERROR } from "@/lib/member-safe-error";
 import { ExportButton } from "@/components/account/export-button";
 import { StatusChip } from "@/components/account/status-chip";
 import { ProfileCompleteness } from "@/components/account/profile-completeness";
@@ -23,10 +24,22 @@ const DEFAULT_PREFS: Prefs = {
 export default async function ProfilePage() {
   const supabase = createSupabaseServerClient();
   const __authUserId = await requireUserId();
-  const [{ data: profile }, { data: prefs }] = await Promise.all([
+  const [
+    { data: profile, error: profileError },
+    { data: prefs, error: prefsError },
+  ] = await Promise.all([
     supabase.from("profiles").select("first_name,middle_name,last_name,email,phone,date_of_birth,ssn_last4,address_line1,city,state,zip_code,cert_status,account_status").eq("id", __authUserId).maybeSingle(),
     supabase.from("notification_preferences").select("*").eq("member_id", __authUserId).maybeSingle(),
   ]);
+
+  // A failed read rendered an EMPTY contact form plus "Certification status:
+  // Applying" — so a certified member saw their details wiped and their
+  // standing downgraded, and saving the blank form would have written that
+  // back. Say the profile could not be read; never the Postgres text.
+  const loadError =
+    profileError || prefsError
+      ? logAndMask("account/profile:load", profileError ?? prefsError, MEMBER_LOAD_ERROR)
+      : null;
 
   const profileData: ProfileData = (profile as ProfileData) ?? {
     first_name: null, middle_name: null, last_name: null, email: null, phone: null,
@@ -63,6 +76,15 @@ export default async function ProfilePage() {
     <>
       <PageHero eyebrow="Member Portal" title="Profile & Settings" intro="Update your contact information, notification preferences, and password." />
 
+      {loadError && (
+        <Section compact>
+          <div className="rounded-xl border border-amber-300 bg-amber-50 px-5 py-4 text-sm text-amber-900">
+            {loadError} The form below is empty because your details could not be read, not
+            because ABCAC holds none — do not save it until they load.
+          </div>
+        </Section>
+      )}
+
       <Section compact>
         <div className="grid gap-5 lg:grid-cols-2">
           <div className="rounded-xl border border-line bg-surface p-6 shadow-sm">
@@ -75,7 +97,11 @@ export default async function ProfilePage() {
               <div>
                 <dt className="text-xs font-semibold uppercase tracking-wide text-muted">Certification status</dt>
                 <dd className="mt-1 flex items-center gap-2">
-                  <StatusChip status={title(certStatus)} />
+                  {loadError ? (
+                    <span className="text-sm text-muted">Could not be read just now</span>
+                  ) : (
+                    <StatusChip status={title(certStatus)} />
+                  )}
                 </dd>
               </div>
             </dl>

@@ -3,7 +3,8 @@ import { Bell } from "lucide-react";
 import { Section } from "@/components/section";
 import { PageHero } from "@/components/page-hero";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { fetchNotifications, fetchUnreadCount } from "@/lib/notifications";
+import { readNotifications, readUnreadCount } from "@/lib/notifications";
+import { MEMBER_LOAD_ERROR } from "@/lib/member-safe-error";
 import { NotificationRow } from "@/components/portal/notification-row";
 import { MarkAllReadButton } from "@/components/portal/mark-all-read-button";
 import {
@@ -24,10 +25,15 @@ export default async function NotificationsPage({
   const { filter, category } = parseParams(searchParams ?? {});
 
   const supabase = createSupabaseServerClient();
-  const [rows, unreadCount] = await Promise.all([
-    fetchNotifications(supabase, { limit: 100, unreadOnly: filter === "unread" }),
-    fetchUnreadCount(supabase),
+  const [notificationsRead, unreadRead] = await Promise.all([
+    readNotifications(supabase, { limit: 100, unreadOnly: filter === "unread" }),
+    readUnreadCount(supabase),
   ]);
+  const rows = notificationsRead.rows;
+  const unreadCount = unreadRead.count;
+  // A failed read and an account with nothing on it both arrive as []. Only one
+  // of them means "nothing has happened on your account", so say which.
+  const loadFailed = notificationsRead.failed || unreadRead.failed;
 
   // Category filtering on the already-fetched rows: cheaper than a refetch and
   // keeps the unread/all distinction (which drives the DB query) the only
@@ -49,7 +55,10 @@ export default async function NotificationsPage({
   // Distinct empty-state copy for the three "nothing to show" situations.
   let emptyCopy: string | null = null;
   if (visible.length === 0) {
-    if (rows.length === 0 && filter === "unread") {
+    if (loadFailed) {
+      emptyCopy =
+        "Your notifications could not be loaded just now, so none are listed here. This is not a statement that nothing has happened on your account — refresh in a moment.";
+    } else if (rows.length === 0 && filter === "unread") {
       emptyCopy = "You're all caught up — no unread notifications.";
     } else if (rows.length === 0) {
       emptyCopy = "No notifications yet. Updates about your billing, documents, and certification will appear here.";
@@ -66,9 +75,16 @@ export default async function NotificationsPage({
         intro="Everything happening on your account — billing, documents, messages, and certification updates — in one place."
       />
       <Section compact>
+        {loadFailed && (
+          <div className="mb-6 rounded-xl border border-amber-300 bg-amber-50 px-5 py-4 text-sm text-amber-900">
+            {MEMBER_LOAD_ERROR}
+          </div>
+        )}
         <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
           <p className="text-sm text-muted">
-            {unreadCount > 0 ? (
+            {loadFailed ? (
+              "We could not check your unread notifications just now."
+            ) : unreadCount > 0 ? (
               <>
                 <span className="font-semibold text-ink">{unreadCount}</span> unread
                 notification{unreadCount !== 1 ? "s" : ""}
@@ -77,7 +93,7 @@ export default async function NotificationsPage({
               "No unread notifications."
             )}
           </p>
-          {unreadCount > 0 && <MarkAllReadButton />}
+          {!loadFailed && unreadCount > 0 && <MarkAllReadButton />}
         </div>
 
         {/* Filter controls */}

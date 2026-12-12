@@ -6,6 +6,7 @@ import { SectionCard } from "@/components/account/section-card";
 import { DataTable } from "@/components/account/data-table";
 import { StatusChip } from "@/components/account/status-chip";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { logAndMask, MEMBER_LOAD_ERROR } from "@/lib/member-safe-error";
 import { formatDate as fmt } from "@/lib/format";
 
 export const metadata = { title: "Experience & Credentials" };
@@ -47,10 +48,18 @@ export default async function ExperiencePage() {
     if (!error) supervisedBy = (data as SupervisionRecord[] | null) ?? [];
   } catch { /* migration 023 not applied — leave empty */ }
 
-  const [{ data: emp }, { data: sup }] = await Promise.all([
+  const [{ data: emp, error: empError }, { data: sup, error: supError }] = await Promise.all([
     supabase.from("employment_records").select("*").eq("member_id", uid).order("start_date", { ascending: false }),
     supabase.from("supervision_records").select("*").eq("supervisor_id", uid).order("start_date", { ascending: false }),
   ]);
+
+  // A failed read rendered "No employment records yet. Add your work history to
+  // support your application." — which tells a member who entered their history
+  // years ago that it is gone, and invites them to type it again as duplicates.
+  const loadError =
+    empError || supError
+      ? logAndMask("account/experience:load", empError ?? supError, MEMBER_LOAD_ERROR)
+      : null;
 
   function supervisorName(s: SupervisionRecord): string {
     const sup = s.supervisor;
@@ -65,6 +74,15 @@ export default async function ExperiencePage() {
     <>
       <PageHero eyebrow="Member Portal" title="Experience & Credentials" intro="Record your work history and any clinical supervision you provide. Certifications from other organizations now live on the Certificate & Wallet Card page." />
 
+      {loadError && (
+        <Section compact>
+          <div className="rounded-xl border border-amber-300 bg-amber-50 px-5 py-4 text-sm text-amber-900">
+            {loadError} The tables below are empty because your records could not be read, not
+            because you have none — do not re-enter them.
+          </div>
+        </Section>
+      )}
+
       <Section compact title="Employment History">
         <SectionCard title="Employment records" action={<AddEmploymentForm />}>
           <DataTable
@@ -76,7 +94,11 @@ export default async function ExperiencePage() {
                 <DeleteEmploymentButton id={e.id} />
               </div>,
             ])}
-            empty="No employment records yet. Add your work history to support your application."
+            empty={
+              loadError
+                ? "Your employment records could not be loaded just now, so none are listed here."
+                : "No employment records yet. Add your work history to support your application."
+            }
           />
         </SectionCard>
       </Section>
@@ -100,7 +122,11 @@ export default async function ExperiencePage() {
                 <DeleteSupervisionButton id={s.id} />
               </div>,
             ])}
-            empty="No supervision records yet."
+            empty={
+              loadError
+                ? "Your supervision records could not be loaded just now, so none are listed here."
+                : "No supervision records yet."
+            }
           />
         </SectionCard>
       </Section>

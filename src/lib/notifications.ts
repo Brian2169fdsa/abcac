@@ -8,7 +8,7 @@
 // depth. Functions take the client as an argument so they're unit-testable.
 
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { logAndMask } from "@/lib/member-safe-error";
+import { logAndMask, MEMBER_LOAD_ERROR } from "@/lib/member-safe-error";
 
 /**
  * What a caller may show when a mark-read write fails. The raw `error.message`
@@ -63,28 +63,64 @@ export function categoryMeta(category: string): CategoryMeta {
 
 const SELECT = "id,member_id,category,title,body,link,read_at,created_at";
 
-/** Recent notifications for the signed-in member (RLS-scoped), newest first. */
-export async function fetchNotifications(
+/**
+ * Recent notifications, AND whether the read failed.
+ *
+ * The rows alone cannot carry that: a failed read and an account with no
+ * notifications both produce `[]`, and /account/notifications turned the empty
+ * list into "No notifications yet. Updates about your billing, documents, and
+ * certification will appear here." — a sentence that tells the member nothing
+ * has happened on their account when the truth is that we could not ask. So
+ * the failure is returned beside the rows and the page says which it is. The
+ * real reason goes to the server log through `logAndMask`; the member never
+ * sees provider text.
+ */
+export interface NotificationsRead {
+  rows: Notification[];
+  /** The query failed. `rows` is empty for that reason, not because there are none. */
+  failed: boolean;
+}
+
+export async function readNotifications(
   sb: SupabaseClient,
   opts: { limit?: number; unreadOnly?: boolean } = {},
-): Promise<Notification[]> {
+): Promise<NotificationsRead> {
   let query = sb
     .from("notifications")
     .select(SELECT)
     .order("created_at", { ascending: false })
     .limit(opts.limit ?? 30);
   if (opts.unreadOnly) query = query.is("read_at", null);
-  const { data } = await query;
-  return (data as Notification[] | null) ?? [];
+  const { data, error } = await query;
+  if (error) logAndMask("notifications:fetch", error, MEMBER_LOAD_ERROR);
+  return { rows: (data as Notification[] | null) ?? [], failed: Boolean(error) };
+}
+
+/** Recent notifications for the signed-in member (RLS-scoped), newest first.
+ *  Rows only — for chrome (the top-bar bell) that has nowhere to say a read
+ *  failed. Anything that renders an EMPTY STATE must use `readNotifications`. */
+export async function fetchNotifications(
+  sb: SupabaseClient,
+  opts: { limit?: number; unreadOnly?: boolean } = {},
+): Promise<Notification[]> {
+  return (await readNotifications(sb, opts)).rows;
+}
+
+/** Count of unread notifications, AND whether the read failed. */
+export async function readUnreadCount(
+  sb: SupabaseClient,
+): Promise<{ count: number; failed: boolean }> {
+  const { count, error } = await sb
+    .from("notifications")
+    .select("*", { count: "exact", head: true })
+    .is("read_at", null);
+  if (error) logAndMask("notifications:unread-count", error, MEMBER_LOAD_ERROR);
+  return { count: count ?? 0, failed: Boolean(error) };
 }
 
 /** Count of unread notifications for the signed-in member (RLS-scoped). */
 export async function fetchUnreadCount(sb: SupabaseClient): Promise<number> {
-  const { count } = await sb
-    .from("notifications")
-    .select("*", { count: "exact", head: true })
-    .is("read_at", null);
-  return count ?? 0;
+  return (await readUnreadCount(sb)).count;
 }
 
 /** Resolve the current member id from the session, or null. */

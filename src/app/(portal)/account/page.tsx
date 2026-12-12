@@ -16,6 +16,7 @@ import { MemberAgentPanel } from "@/components/agent/member-agent-panel";
 import { TaskRail } from "@/components/agent/task-rail";
 import { buildMemberPlan, type AccountStatus } from "@/lib/member-plan";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { logAndMask, MEMBER_LOAD_ERROR } from "@/lib/member-safe-error";
 import {
   computeCompliance,
   governingCredential,
@@ -117,6 +118,8 @@ export default async function AccountPage() {
   // Documents page reads, so the two cannot disagree).
   let uploadedDocuments: ChecklistDocument[] = [];
   let backendReady = true;
+  /** The CEU requirement table could not be read — not "ABCAC has not set one". */
+  let schedulesUnavailable = false;
 
   if (userId) {
     try {
@@ -124,13 +127,13 @@ export default async function AccountPage() {
       if (error) throw error;
       profile = p as Profile | null;
       const [
-        { data: certs },
-        { data: pays },
-        { data: ceus },
-        { data: apps },
-        { count: msgCount },
-        { count: docCount },
-        { data: docRows },
+        { data: certs, error: certsError },
+        { data: pays, error: paysError },
+        { data: ceus, error: ceusError },
+        { data: apps, error: appsError },
+        { count: msgCount, error: msgError },
+        { count: docCount, error: docCountError },
+        { data: docRows, error: docRowsError },
       ] = await Promise.all([
         supabase.from("certifications").select("*").eq("member_id", userId),
         supabase.from("payments").select("*").eq("member_id", userId).order("created_at", { ascending: false }),
@@ -147,6 +150,17 @@ export default async function AccountPage() {
         supabase.from("document_requests").select("*", { count: "exact", head: true }).eq("member_id", userId).eq("status", "open"),
         supabase.from("documents").select("document_type,status").eq("member_id", userId),
       ]);
+      // supabase-js RESOLVES a failed query — it does not throw — so the
+      // `catch` below never saw one of these seven. Every read failure landed
+      // as an empty list with `backendReady` still true, and the dashboard then
+      // stated, in its own voice, "No active certification", "0 Active
+      // Certifications" and "Complete your profile ... to get started with
+      // your certification" to a member holding a live credential. That is the
+      // confusion PR #199 closed on /account/renewals, on the first page every
+      // member sees. Fail the whole panel instead of narrating an empty one.
+      const readError =
+        certsError ?? paysError ?? ceusError ?? appsError ?? msgError ?? docCountError ?? docRowsError;
+      if (readError) throw readError;
       certifications = (certs as Certification[]) ?? [];
       // Filtered ONCE, here, so all three renders below (the "Recent activity"
       // tiles, the unified journey timeline and the Payment History table) show
@@ -158,12 +172,24 @@ export default async function AccountPage() {
       // Reference rules — fetched separately and best-effort so a missing
       // cert_schedules table never breaks the dashboard; a credential with no row
       // reads as "requirement not yet set" rather than the counselor 40/3/3.
+      // A failed cert_schedules read is NOT benign: with no row the CEU card
+      // says ABCAC "has not published the CEU requirement for your credential
+      // yet", which blames ABCAC for a read failure. It is the one read whose
+      // absence the page can state honestly, so it stays best-effort — but the
+      // real reason is logged and the card is labelled "could not load" rather
+      // than "not published".
+      // Still wrapped, so a THROWN failure degrades the same way a resolved
+      // one now does — this reference table going down must not take the
+      // member's own records off the page with it.
       try {
-        const { data: scheds } = await supabase
+        const { data: scheds, error: schedsError } = await supabase
           .from("cert_schedules")
           .select(CERT_SCHEDULE_SELECT);
+        if (schedsError) throw schedsError;
         schedules = (scheds as CertSchedule[]) ?? [];
-      } catch {
+      } catch (reason) {
+        logAndMask("account/dashboard:cert-schedules", reason, MEMBER_LOAD_ERROR);
+        schedulesUnavailable = true;
         schedules = [];
       }
       // Admin-assigned tasks surfaced to the member. RLS already restricts this
@@ -171,25 +197,64 @@ export default async function AccountPage() {
       // select returns exactly the tasks meant for them. Best-effort: any error
       // leaves an empty list rather than breaking the dashboard. Read-only.
       try {
-        const { data: tasks } = await supabase
+        const { data: tasks, error: tasksError } = await supabase
           .from("member_tasks")
           .select("id, title, detail, status, priority, due_date")
           .eq("member_id", userId)
           .order("due_date", { ascending: true, nullsFirst: false });
+        if (tasksError) throw tasksError;
         memberTasks = (tasks as MemberTask[]) ?? [];
-      } catch {
+      } catch (reason) {
+        // The task rail is additive — an empty one states nothing about the
+        // member — so this stays best-effort, with the reason logged.
+        logAndMask("account/dashboard:member-tasks", reason, MEMBER_LOAD_ERROR);
         memberTasks = [];
       }
       unreadMessages = msgCount ?? 0;
       openDocRequests = docCount ?? 0;
       uploadedDocuments = (docRows as ChecklistDocument[]) ?? [];
-    } catch {
+    } catch (reason) {
+      // The detail goes to the server log; the member reads the plain banner
+      // below. Nothing from Postgres reaches the screen.
+      logAndMask("account/dashboard:load", reason, MEMBER_LOAD_ERROR);
       backendReady = false;
     }
   }
 
   const displayName =
     [profile?.first_name, profile?.last_name].filter(Boolean).join(" ") || "Member";
+
+  // NOTHING ELSE IS RENDERED WHEN THE READ FAILED.
+  //
+  // A notice over the top of the normal dashboard is not enough here: every
+  // tile below is computed from the empty lists, so the page still stated "0
+  // Active Certifications", "No active certification" and "Complete your
+  // profile ... to get started with your certification" — three confident
+  // claims about a member who may hold a live credential, under a one-line
+  // apology. One panel, and no numbers at all.
+  if (!backendReady) {
+    return (
+      <>
+        <PageHero eyebrow="Member Portal" title={`Welcome, ${displayName}`} />
+        <Section compact>
+          <div className="rounded-xl border border-amber-300 bg-amber-50 p-6 text-sm text-amber-900">
+            <p className="font-semibold">{MEMBER_LOAD_ERROR}</p>
+            <p className="mt-2">
+              Your credentials, payments, CEU hours and applications are all unchanged — this page
+              simply could not read them, so it is showing you no figures rather than zeros.
+              Refresh in a moment, and contact ABCAC if it keeps happening.
+            </p>
+            <div className="mt-4 flex flex-wrap gap-3">
+              <CtaButton href="/account" size="sm">Try again</CtaButton>
+              <SignOutButton className="self-center text-sm font-semibold text-brand hover:text-brand-600">
+                Log out
+              </SignOutButton>
+            </div>
+          </div>
+        </Section>
+      </>
+    );
+  }
   const syncOn = certifications.some((c) => c.sync_enabled);
   const profilePct = completeness(profile);
   const isAdmin = isAdminRole((profile as { portal_role?: string | null } | null)?.portal_role);
@@ -285,6 +350,8 @@ export default async function AccountPage() {
       ? formerHolder
         ? "Welcome back. Your previous ABCAC credential has expired — start a renewal from the Certification tab to reinstate it."
         : "Complete your profile and upload your supporting documents to get started with your certification."
+      : schedulesUnavailable
+        ? "Your certifications are active. We could not load ABCAC's CEU requirement for your credential just now — keep logging your hours and refresh in a moment."
       : ceuCompliance.remaining === null
         ? "Your certifications are active. ABCAC has not published the CEU requirement for your credential yet — keep logging your hours."
         : ceuCompliance.remaining > 0
@@ -391,10 +458,12 @@ export default async function AccountPage() {
         </div>
       </PageHero>
 
-      {!backendReady && (
+      {schedulesUnavailable && (
         <Section compact>
-          <div className="rounded-xl border border-accent/40 bg-accent/5 p-6 text-muted">
-            We couldn't load your records just now. Please refresh, or open the full portal.
+          <div className="rounded-xl border border-amber-300 bg-amber-50 p-6 text-sm text-amber-900">
+            We could not load ABCAC&apos;s CEU requirement for your credential just now, so the CEU
+            card below cannot score your hours. Your hours themselves are safe — refresh in a
+            moment.
           </div>
         </Section>
       )}
