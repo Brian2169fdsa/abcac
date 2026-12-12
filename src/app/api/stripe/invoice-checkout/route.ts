@@ -3,29 +3,12 @@ import { paymentsEnabled } from "@/lib/feature-flags";
 import { requestOrigin } from "@/lib/request-origin";
 import { stripe, isStripeConfigured } from "@/lib/stripe";
 import { createSupabaseServerClient, createSupabaseAdminClient } from "@/lib/supabase/server";
+// The statuses that may never be charged live in one place, because
+// /account/invoices has to decide from the SAME list whether to offer a Pay Now
+// button at all — otherwise the page offers a payment this route refuses.
+import { isNonPayableInvoiceStatus } from "@/lib/invoice-payability";
 
 export const runtime = "nodejs";
-
-/**
- * Invoice statuses that staff have closed out — these must NEVER be charged.
- * `public.invoices.status` is free-text TEXT (001_initial_schema, default
- * 'unpaid'), so every spelling this codebase recognises is covered: the admin
- * member-detail control writes "void" (billing-actions.ts), the member-facing
- * status chip and /account/invoices also tolerate voided/canceled/cancelled,
- * and "refunded" is a documented invoice state (see src/lib/renewals.ts).
- */
-const NON_PAYABLE_INVOICE_STATUSES = new Set([
-  "void",
-  "voided",
-  "canceled",
-  "cancelled",
-  "refunded",
-]);
-
-/** True when the invoice is closed out and can never be paid online. */
-function isNonPayableInvoiceStatus(status: unknown): boolean {
-  return NON_PAYABLE_INVOICE_STATUSES.has(String(status ?? "").trim().toLowerCase());
-}
 
 // Creates a Stripe Checkout Session to pay an admin-issued invoice.
 export async function POST(req: Request) {

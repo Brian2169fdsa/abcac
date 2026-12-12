@@ -4,6 +4,7 @@ import { PageHero } from "@/components/page-hero";
 import { NameChangeForm, VerificationForm, ReciprocityForm, type VerifyCertOption } from "@/components/portal-forms";
 import { ViewFileButton } from "@/components/view-file-button";
 import { RequestsHistoryList, type RequestHistoryRow } from "@/components/account/requests-history-list";
+import { ReciprocityPayButton } from "@/components/account/reciprocity-pay-button";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { currentLegalName, reciprocityStaffStatus } from "@/lib/request-rules";
 
@@ -80,6 +81,11 @@ export default async function RequestsPage() {
       // request is waiting on, not the review.
       status: staffStatus.label,
       submittedAt: r.submitted_at,
+      // The one thing an "Awaiting payment" transfer was missing: a way to pay
+      // it. `awaitingPayment` is the same predicate the admin queue reads, and
+      // its own comment names the two ways a member lands here — an abandoned
+      // Stripe Checkout, or a checkout that never started.
+      trailing: staffStatus.awaitingPayment ? <ReciprocityPayButton requestId={r.id} /> : undefined,
     };
   });
 
