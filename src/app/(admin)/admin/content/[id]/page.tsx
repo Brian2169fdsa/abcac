@@ -300,7 +300,6 @@ export default async function AdminContentItem({
               initialLocalDateTime={toLocalInputValue(item.scheduled_at, tz)}
               zoneLabel={zoneLabel}
               status={item.status}
-              canEdit
             />
           </div>
         </aside>

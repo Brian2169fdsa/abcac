@@ -33,13 +33,11 @@ export function ItemControls({
   initialLocalDateTime,
   zoneLabel,
   status,
-  canEdit,
 }: {
   itemId: string;
   initialLocalDateTime: string;
   zoneLabel: string;
   status: string;
-  canEdit: boolean;
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -85,7 +83,16 @@ export function ItemControls({
       ) : null}
 
       {/* Write gate — branch 2 (admin-capabilities.tsx): the current date and
-          the skip reason are the record, so the controls stay and go dead. */}
+          the skip reason are the record, so the controls stay and go dead.
+
+          This wrapper is the WHOLE gate. There is deliberately no `canEdit`
+          prop: a boolean threaded in from the page would be a second
+          definition of "may write", and the one this component shipped with
+          was fed a bare `canEdit` at its only call site — JSX shorthand for
+          `true` — so every `!canEdit` in here was permanently false and the
+          four guards that looked like the gate were dead. `disabled` below is
+          about work in flight only; the capability is read once, by the
+          fieldset, from the provider in the admin layout. */}
       <ReadOnlyFieldset action="Rescheduling and skipping items">
         {status === "skipped" ? (
           <div>
@@ -115,14 +122,14 @@ export function ItemControls({
                 <input
                   type="datetime-local"
                   value={when}
-                  disabled={!canEdit || pending}
+                  disabled={pending}
                   onChange={(e) => setWhen(e.target.value)}
                   className="rounded-lg border border-line bg-surface px-3 py-2 text-sm text-ink"
                   aria-label={`New date and time (${zoneLabel})`}
                 />
                 <Button
                   size="sm"
-                  disabled={!canEdit || pending || when === initialLocalDateTime || !when}
+                  disabled={pending || when === initialLocalDateTime || !when}
                   onClick={() =>
                     act(() => rescheduleContentItem(itemId, when), "Moved to the new date.")
                   }
@@ -142,7 +149,7 @@ export function ItemControls({
                 <input
                   type="text"
                   value={reason}
-                  disabled={!canEdit || pending}
+                  disabled={pending}
                   maxLength={500}
                   onChange={(e) => setReason(e.target.value)}
                   placeholder="Why is this being skipped?"
@@ -152,7 +159,7 @@ export function ItemControls({
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={!canEdit || pending || !reason.trim()}
+                  disabled={pending || !reason.trim()}
                   onClick={() => act(() => skipContentItem(itemId, reason), "Item skipped.")}
                 >
                   {pending ? "Saving…" : "Skip"}
