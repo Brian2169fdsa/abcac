@@ -548,3 +548,24 @@ export const REQUIREMENT_UNAVAILABLE_LABEL = "Could not be loaded";
  */
 export const REQUIREMENT_UNAVAILABLE_PLAN_NOTE =
   "ABCAC's renewal requirement for your credential could not be loaded just now, so your hours are recorded but not scored. That is not a statement that ABCAC has published no requirement — try again in a moment.";
+
+/**
+ * Printed in the STAFF console's CEU card when the requirement read failed
+ * (src/app/(admin)/admin/members/[id]/page.tsx).
+ *
+ * Why none of the three notes above fits. All of them address the MEMBER in the
+ * second person — "your CEU requirement", "your credential", "your logged hours
+ * are safe on your record". Printed in the staff console they would read as a
+ * claim about the staff member's own credential, and REQUIREMENT_UNAVAILABLE_NOTE
+ * additionally promises "nothing on this page is scored", which is false on a
+ * page that also scores payments, documents and applications.
+ *
+ * What this one has to do that none of them does: staff can ACT on the false
+ * reading. The branch it replaces sent them to /admin/schedules to enter
+ * figures that are probably already there, so the two actions the fault invites
+ * — overwriting a correct schedule row, and telling a member their credential
+ * carries no requirement — are named and refused here. No figure appears in it;
+ * the card prints the member's own approved hours beside it, and those read fine.
+ */
+export const REQUIREMENT_UNAVAILABLE_STAFF_NOTE =
+  "This member's renewal requirement could not be loaded just now, so the hours above are shown unscored. That is not a statement that ABCAC has published no requirement for this credential — do not edit the schedule, and do not tell the member their credential has no requirement, on the strength of this screen. Reload in a moment.";
