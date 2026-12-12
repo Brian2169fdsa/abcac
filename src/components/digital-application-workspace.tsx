@@ -6,14 +6,16 @@ import { ArrowRight, CheckCircle2, Circle, FileDown, Loader2, Send, Upload } fro
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { MEMBER_LOAD_ERROR, logAndMask } from "@/lib/member-safe-error";
 import type { DigitalFormDocument, FormAnnotation, SmartFormField } from "@/lib/digital-form-types";
+import type { PaperExtractionJobView } from "@/lib/paper-extraction-jobs";
 import type { FormDefinition } from "@/lib/form-library";
-import { hasCompletedEntry, isDigitalFormComplete, isDigitalPacketComplete } from "@/lib/digital-form-progress";
+import { hasCompletedEntry, isDigitalFormComplete, isDigitalPacketComplete, isPacketReadyToSubmit } from "@/lib/digital-form-progress";
 import { getWorkflowFees } from "@/lib/form-library";
 import { paymentsEnabled } from "@/lib/feature-flags";
 import { PaymentsPausedNotice } from "@/components/payments-paused-notice";
 import { getNativeFormSchema, getSignerInviteFields, missingRequiredNativeFields } from "@/lib/native-form-schemas";
 import { DigitalPdfEditor } from "@/components/digital-pdf-editor";
 import { NativeFormEditor } from "@/components/native-form-editor";
+import { PaperExtractionPanel } from "@/components/paper-extraction-panel";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { inviteApplicationSigner, resendApplicationSigner, revokeApplicationSigner, saveDigitalApplication } from "@/app/(portal)/account/forms/actions";
 import { formatDate, formatTime } from "@/lib/format";
@@ -46,6 +48,7 @@ export function DigitalApplicationWorkspace({
   initialTestingRequestId = null,
   savedAt = null,
   loadFailed = false,
+  extractionJob = null,
 }: {
   workflowKey: string;
   workflowTitle: string;
@@ -74,6 +77,12 @@ export function DigitalApplicationWorkspace({
   savedAt?: string | null;
   /** The page could not read this member's packets. Never pass a blank workspace off as "nothing saved". */
   loadFailed?: boolean;
+  /**
+   * The member's most recent reading of an uploaded paper packet, if any (see
+   * src/components/paper-extraction-panel.tsx). Null when they have never asked
+   * for one.
+   */
+  extractionJob?: PaperExtractionJobView | null;
 }) {
   const [applicationId, setApplicationId] = useState(initialApplicationId);
   const [status, setStatus] = useState(initialStatus);
@@ -118,6 +127,9 @@ export function DigitalApplicationWorkspace({
   const activeFormIndex = packet.findIndex((form) => form.key === activeFormKey);
   const completedForms = documents.filter(isDigitalFormComplete).length;
   const digitalPacketComplete = isDigitalPacketComplete(documents, packet.map((form) => form.key));
+  // Paper packets are ready only once the completed form is attached — see
+  // isPacketReadyToSubmit(); saveDigitalApplication() enforces the same rule.
+  const readyToSubmit = isPacketReadyToSubmit({ mode, documents, requiredFormKeys: packet.map((form) => form.key), hasPaperUpload: Boolean(paperPath) });
   const usedSignatureFieldIds = new Set(signerRequestsState.filter((request) => request.status !== "revoked").flatMap((request) => request.annotations ?? []).map((annotation) => annotation.fieldId).filter(Boolean));
   const activeNativeSchema = activeForm ? getNativeFormSchema(activeForm.key) : undefined;
   const availableSignatureFields = (detectedFields[signerFormKey] ?? []).filter((field) => field.type === "signature" && !usedSignatureFieldIds.has(field.id));
@@ -164,6 +176,20 @@ export function DigitalApplicationWorkspace({
     const completed = !isDigitalFormComplete(activeDocument);
     setDocuments((current) => current.map((document) => document.formKey === activeFormKey ? { ...document, completed, completedAt: completed ? new Date().toISOString() : null } : document));
     if (completed && activeFormIndex >= 0 && activeFormIndex < packet.length - 1) setActiveFormKey(packet[activeFormIndex + 1].key);
+  }
+
+  /**
+   * The member asked us to read their uploaded paper packet and we did: the
+   * answers are already saved to their draft server-side, so adopt them into
+   * the open page and move them to the digital forms to check and submit.
+   */
+  function adoptExtractedDocuments(next: DigitalFormDocument[], savedApplicationId: string) {
+    setDocuments(packet.map((form) => next.find((document) => document.formKey === form.key) ?? { formKey: form.key, annotations: [] }));
+    // The reading was saved to this packet row; keep editing that one.
+    setApplicationId(savedApplicationId);
+    setMode("digital");
+    setActiveFormKey(packet[0]?.key ?? "");
+    setMessage("Your answers are in the digital forms below. Check them, then submit your packet.");
   }
 
   async function uploadPaper() {
@@ -328,6 +354,16 @@ export function DigitalApplicationWorkspace({
         </details>
       )}
 
+      <PaperExtractionPanel
+        workflowKey={workflowKey}
+        applicationId={applicationId}
+        paperPath={paperPath}
+        paperName={paperName}
+        initialJob={extractionJob}
+        locked={locked}
+        onApplied={adoptExtractedDocuments}
+      />
+
       {mode === "digital" ? (
         <>
           <div className="rounded-2xl border border-brand/15 bg-gradient-to-br from-brand/[0.07] via-surface to-info/[0.05] p-5 shadow-sm sm:p-6">
@@ -380,7 +416,7 @@ export function DigitalApplicationWorkspace({
           </div>
         </div>
       )}
-      {locked ? <div className={`sticky bottom-4 z-20 rounded-2xl border p-4 text-center text-sm font-semibold shadow-lg backdrop-blur ${status === "rejected" ? "border-red-200 bg-red-600/95 text-white" : "border-success/20 bg-success/95 text-white"}`}>{status === "submitted" ? (feePaid ? "Submitted and fee received — ABCAC will begin review shortly." : "This packet has been submitted and is locked for ABCAC review. Outside signers may still complete invited sections.") : status === "under_review" ? "ABCAC is reviewing this packet. It is read-only." : status === "approved" ? "This application was approved." : "This application was not approved. See the note above."}</div> : <div className="sticky bottom-4 z-20 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line bg-surface/95 p-4 shadow-lg backdrop-blur"><div className="text-sm"><p className="font-semibold">{mode === "paper" || digitalPacketComplete ? "Your packet is ready to submit." : `${completedForms} of ${packet.length} required forms confirmed`}</p>{mode === "digital" && !digitalPacketComplete && <p className="mt-1 text-xs text-muted">Complete and confirm every form before submitting.</p>}{lastSavedAt && <p className="mt-1 text-xs text-muted">Draft saved at {formatSavedTime(lastSavedAt)}</p>}</div><div className="flex flex-wrap gap-3"><Button type="button" variant="outline" size="lg" onClick={() => save("draft")} disabled={busy !== null}>{busy === "save" ? <Loader2 className="h-5 w-5 animate-spin" /> : "Save draft"}</Button><Button type="button" size="lg" onClick={() => save("submitted")} disabled={busy !== null || (mode === "digital" && !digitalPacketComplete)}>{busy === "submit" ? <Loader2 className="h-5 w-5 animate-spin" /> : "Submit complete packet"}</Button></div></div>}
+      {locked ? <div className={`sticky bottom-4 z-20 rounded-2xl border p-4 text-center text-sm font-semibold shadow-lg backdrop-blur ${status === "rejected" ? "border-red-200 bg-red-600/95 text-white" : "border-success/20 bg-success/95 text-white"}`}>{status === "submitted" ? (feePaid ? "Submitted and fee received — ABCAC will begin review shortly." : "This packet has been submitted and is locked for ABCAC review. Outside signers may still complete invited sections.") : status === "under_review" ? "ABCAC is reviewing this packet. It is read-only." : status === "approved" ? "This application was approved." : "This application was not approved. See the note above."}</div> : <div className="sticky bottom-4 z-20 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line bg-surface/95 p-4 shadow-lg backdrop-blur"><div className="text-sm"><p className="font-semibold">{readyToSubmit ? "Your packet is ready to submit." : mode === "paper" ? "Upload your completed paper packet to submit." : `${completedForms} of ${packet.length} required forms confirmed`}</p>{mode === "digital" && !digitalPacketComplete && <p className="mt-1 text-xs text-muted">Complete and confirm every form before submitting.</p>}{mode === "paper" && !readyToSubmit && <p className="mt-1 text-xs text-muted">Complete the packet above and upload the finished documents before submitting. You can save a draft meanwhile.</p>}{lastSavedAt && <p className="mt-1 text-xs text-muted">Draft saved at {formatSavedTime(lastSavedAt)}</p>}</div><div className="flex flex-wrap gap-3"><Button type="button" variant="outline" size="lg" onClick={() => save("draft")} disabled={busy !== null}>{busy === "save" ? <Loader2 className="h-5 w-5 animate-spin" /> : "Save draft"}</Button><Button type="button" size="lg" onClick={() => save("submitted")} disabled={busy !== null || !readyToSubmit}>{busy === "submit" ? <Loader2 className="h-5 w-5 animate-spin" /> : "Submit complete packet"}</Button></div></div>}
     </div>
   );
 }

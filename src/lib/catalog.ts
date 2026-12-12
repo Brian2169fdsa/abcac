@@ -31,6 +31,32 @@ interface RawProduct {
   billing?: string;
 }
 
+/**
+ * Store titles in src/data/products.json were composed as
+ * "<store category> <product title>". Where the title already began with its
+ * own category the word landed twice — "Certification Certification-Only Fee
+ * – Already Passed IC&RC Exam" is the live example, and it reached the store
+ * grid, the product page, the portal Payments list and the Stripe line item
+ * because every one of them renders `product.name`.
+ *
+ * Undoing the composition once, here, fixes all of them and keeps working for
+ * any other product whose name repeats its category prefix. A title that only
+ * *starts* with its category ("Certification Renewal – 2-Year ...") is left
+ * exactly as written: the prefix is dropped only when the word immediately
+ * after it repeats it.
+ */
+export function dedupeCategoryPrefix(category: string, name: string): string {
+  const prefix = (category ?? "").trim();
+  const title = (name ?? "").trim();
+  if (!prefix || !title) return name;
+  const lead = title.slice(0, prefix.length);
+  const rest = title.slice(prefix.length);
+  if (lead.toLowerCase() !== prefix.toLowerCase()) return name;
+  if (!/^\s/.test(rest)) return name;
+  const after = rest.trimStart();
+  return after.toLowerCase().startsWith(prefix.toLowerCase()) ? after : name;
+}
+
 function normalize(p: RawProduct): Product {
   const isSub = typeof p.billing === "string";
   const interval: BillingInterval | undefined = !isSub
@@ -40,7 +66,7 @@ function normalize(p: RawProduct): Product {
       : "month";
   return {
     slug: p.slug,
-    name: p.name,
+    name: dedupeCategoryPrefix(p.category, p.name),
     price: p.price,
     category: p.category,
     examMode: p.exam_mode,

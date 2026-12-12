@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { createSupabaseServerClient, createSupabaseAdminClient } from "@/lib/supabase/server";
 import { isAdminRole } from "@/lib/auth/roles";
 import { applyCertSyncPlan } from "@/lib/automation/workflows/cert-sync-apply";
+import { REVOKE_REASON_MAX } from "@/lib/cert-revocation";
 
 // Certification lifecycle actions for the member-detail page. Closes parity gap
 // B5: admins can ISSUE a cert (issue-cert-form) but previously could not
@@ -20,8 +21,15 @@ type ActionResult = { ok: true } | { ok: false; error: string };
 
 const MEMBER_PAGE = (memberId: string) => `/admin/members/${memberId}`;
 
-const VALID_STATUSES = ["active", "expired", "revoked"] as const;
+// Statuses settable through the plain lifecycle control. 'revoked' is NOT one
+// of them: revocation is destructive from the member's point of view (their
+// certificate and wallet card stop being downloadable and the credential drops
+// out of public verification), so it has its own action below which records a
+// reason and a timestamp. Routing it through one action means a revocation can
+// never be written without that stamp.
+const VALID_STATUSES = ["active", "expired"] as const;
 type CertStatus = (typeof VALID_STATUSES)[number];
+
 
 /** Editable scalar fields on a certification (lifecycle edit, not re-issue). */
 export type CertEditableFields = {
@@ -108,9 +116,18 @@ export async function updateCertification(
 }
 
 /**
- * Set a certification's status to active | expired | revoked. ADMIN-GATED.
- * Scoped by id AND member_id and audited (old/new transition is recorded via
- * the new status; the page revalidates to reflect the change).
+ * Set a certification's status to active | expired. ADMIN-GATED. Scoped by id
+ * AND member_id and audited (old/new transition is recorded via the new
+ * status; the page revalidates to reflect the change).
+ *
+ * Setting a credential back to 'active' is the REINSTATE half of revoke: it
+ * clears the revocation stamp (revoked_at / revoked_reason / revoked_by) so
+ * the row is current again and the public directory view — which requires both
+ * status='active' AND revoked_at IS NULL (migration 062) — lets it through.
+ * The credential's own history (number, dates, generated documents) is never
+ * touched, so nothing is lost either way.
+ *
+ * 'revoked' is rejected here on purpose; use revokeCertification().
  */
 export async function setCertStatus(
   memberId: string,
@@ -118,6 +135,7 @@ export async function setCertStatus(
   status: string,
 ): Promise<ActionResult> {
   if (!memberId || !id) return { ok: false, error: "bad_request" };
+  if (status === "revoked") return { ok: false, error: "use_revoke_action" };
   if (!VALID_STATUSES.includes(status as CertStatus)) {
     return { ok: false, error: "bad_request" };
   }
@@ -134,13 +152,95 @@ export async function setCertStatus(
     .eq("member_id", memberId);
   if (error) return { ok: false, error: error.message };
 
+  // Clearing the revocation stamp is a SECOND write on purpose. The three
+  // columns arrive with migration 062, and PostgREST rejects a whole statement
+  // that names a column the deployed database does not have yet — so folding
+  // them into the status update above would break this long-standing control
+  // on a database where 062 has not been applied. Separated and ignored on
+  // failure, the status flip always lands and the stamp is cleared as soon as
+  // the migration is in place.
+  if (status === "active") {
+    const { error: clearErr } = await admin
+      .from("certifications")
+      .update({ revoked_at: null, revoked_reason: null, revoked_by: null })
+      .eq("id", id)
+      .eq("member_id", memberId);
+    if (clearErr) {
+      console.error(`[cert-actions.reinstate] could not clear the revocation stamp: ${clearErr.message}`);
+    }
+  }
+
   try {
     await admin.from("admin_audit_log").insert({
       admin_id: caller.userId,
       action: "certification_status_changed",
       target_table: "certifications",
       target_id: id,
-      details: { member_id: memberId, status },
+      details: { member_id: memberId, status, reinstated: status === "active" },
+    });
+  } catch {
+    /* best-effort */
+  }
+
+  revalidatePath(MEMBER_PAGE(memberId));
+  return { ok: true };
+}
+
+/**
+ * REVOKE a certification. ADMIN-GATED, scoped by id AND member_id, audited.
+ *
+ * Nothing is deleted. The row keeps its credential type, number, dates and
+ * generated documents and gains a revocation stamp — status='revoked' plus
+ * revoked_at, the staff reason, and the admin who did it (migration 062) — so
+ * the history survives and setCertStatus(memberId, id, "active") reverses it.
+ *
+ * Effects of the stamp, all of which follow from the status/revoked_at pair:
+ *   • the public /verify and /directory pages read public.directory_credentials,
+ *     which selects only status='active' AND revoked_at IS NULL, so the
+ *     credential stops verifying publicly;
+ *   • the credential_verification automation rule skips revoked rows, so a
+ *     third party's verification request can no longer be AUTO-confirmed
+ *     against a pulled credential (it escalates to a human instead);
+ *   • the member's portal page stops offering the certificate and wallet-card
+ *     downloads and stops showing the certificate document.
+ *
+ * A reason is required: a revocation with no recorded reason is not auditable.
+ */
+export async function revokeCertification(
+  memberId: string,
+  id: string,
+  reason: string,
+): Promise<ActionResult> {
+  if (!memberId || !id) return { ok: false, error: "bad_request" };
+  const trimmedReason = (reason ?? "").trim();
+  if (!trimmedReason) return { ok: false, error: "reason_required" };
+  if (trimmedReason.length > REVOKE_REASON_MAX) return { ok: false, error: "reason_too_long" };
+
+  const caller = await requireCaller();
+  if (!caller.ok) return caller;
+  if (!isAdminRole(caller.role)) return { ok: false, error: "forbidden" };
+
+  const admin = createSupabaseAdminClient();
+  const revokedAt = new Date().toISOString();
+  const { error } = await admin
+    .from("certifications")
+    .update({
+      status: "revoked",
+      revoked_at: revokedAt,
+      revoked_reason: trimmedReason,
+      revoked_by: caller.userId,
+    })
+    .eq("id", id)
+    .eq("member_id", memberId);
+  if (error) return { ok: false, error: error.message };
+
+  try {
+    await admin.from("admin_audit_log").insert({
+      admin_id: caller.userId,
+      action: "certification_revoked",
+      target_table: "certifications",
+      target_id: id,
+      details: { member_id: memberId, reason: trimmedReason, revoked_at: revokedAt },
     });
   } catch {
     /* best-effort */
