@@ -119,6 +119,16 @@ describe("checkoutErrorMessage", () => {
       // requests race for the same record, so "try again in a moment" is both
       // true and useful — unlike a settled error, a retry here works.
       "checkout_in_progress",
+      // The payer form on the public product page.
+      "payment_form_required",
+      "payment_form_save_failed",
+      // The member must do something else first, somewhere else in the portal.
+      // These used to share the generic sentence below, which told a member to
+      // retry a button that could never succeed.
+      "certification_required",
+      "workflow_required",
+      "application_required",
+      "application_type_mismatch",
       // Deliberately generic — the member's next step is the same for all of
       // these: try again, then contact ABCAC. They are bad requests or server
       // faults the member cannot act on.
@@ -126,12 +136,6 @@ describe("checkoutErrorMessage", () => {
       "missing invoice_id",
       "missing_slug",
       "checkout_failed",
-      "payment_form_save_failed",
-      "payment_form_required",
-      "workflow_required",
-      "certification_required",
-      "application_required",
-      "application_type_mismatch",
       "invalid_testing_mode",
       "invalid_sync_product",
     ]);
@@ -143,5 +147,59 @@ describe("checkoutErrorMessage", () => {
     expect(found.size).toBeGreaterThan(5);
     const undecided = [...found].filter((code) => !decided.has(code));
     expect(undecided).toEqual([]);
+  });
+
+  // -------------------------------------------------------------------------
+  // The six codes that used to fall through to "try again".
+  //
+  // Each one means the member has to do something specific, so sharing the
+  // generic sentence was not merely vague: it was wrong advice. A member told
+  // to retry a button the route will refuse again presses it until they give
+  // up or telephone the office.
+  // -------------------------------------------------------------------------
+  const ACTIONABLE = [
+    "payment_form_required",
+    "payment_form_save_failed",
+    "certification_required",
+    "workflow_required",
+    "application_required",
+    "application_type_mismatch",
+  ];
+
+  it("gives each actionable code its own sentence, not the generic fallback", () => {
+    const fallback = checkoutErrorMessage("checkout_failed");
+    const seen = new Map<string, string>();
+    for (const code of ACTIONABLE) {
+      const message = checkoutErrorMessage(code);
+      expect(message, code).not.toBe(fallback);
+      expect(message, code).not.toContain("_");
+      // Two codes sharing one sentence is how this regresses quietly: it looks
+      // decided and reads generic.
+      const twin = [...seen.entries()].find(([, text]) => text === message);
+      expect(twin, `${code} reuses the sentence written for ${twin?.[0]}`).toBeUndefined();
+      seen.set(code, message);
+    }
+  });
+
+  it("sends the member somewhere, for the three codes whose next step is elsewhere in the portal", () => {
+    for (const code of ["workflow_required", "application_required", "application_type_mismatch"]) {
+      const message = checkoutErrorMessage(code);
+      expect(message, code).toMatch(/portal/i);
+      // "Try again" is the specific wrong answer these three used to get.
+      expect(message, code).not.toMatch(/try again/i);
+    }
+  });
+
+  it("keeps the workflow sentence free of the path, which the caller links instead", () => {
+    // The route returns the portal path alongside the code; a path baked into
+    // this sentence would go stale the moment a workflow moves.
+    expect(checkoutErrorMessage("workflow_required")).not.toContain("/account");
+  });
+
+  it("names the form for the two payer-form codes", () => {
+    expect(checkoutErrorMessage("payment_form_required")).toMatch(/form/i);
+    expect(checkoutErrorMessage("payment_form_save_failed")).toMatch(/form|detail/i);
+    // Saving failed on our side, so a retry IS the right advice here.
+    expect(checkoutErrorMessage("payment_form_save_failed")).toMatch(/try again/i);
   });
 });
