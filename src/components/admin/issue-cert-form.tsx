@@ -12,7 +12,9 @@ import {
   generateWalletCardPdf,
   type CertificatePdfData,
 } from "@/lib/certificate-pdf";
+
 import { todayInDisplayZone } from "@/lib/format";
+import { surfaceLabel } from "@/lib/admin-read-truth";
 
 const SAVE_FAILED = "That could not be saved. Please try again, and contact ABCAC if it keeps happening.";
 
@@ -43,6 +45,143 @@ function addMonthsISO(dateISO: string, months: number): string {
   return d.toISOString().slice(0, 10);
 }
 
+
+// ── The renewal cycle a prefilled expiration date is computed from ──────────
+//
+// THIS FORM WRITES. The expiration date it puts on a credential drives renewal
+// reminders, lapse calculations and CEU requirements for the rest of that
+// credential's life, so a wrong date is worse than a missing one.
+//
+// The cycle used to arrive as a bare `scheduleMonths: Record<string, number>`
+// defaulting to `{}`, and `{}` carried two meanings this form could not tell
+// apart:
+//
+//   • ABCAC has published no renewal cycle for the credential. A real state,
+//     and the 24-month default below is the behaviour it has always had.
+//   • Nobody could READ cert_schedules. supabase-js RESOLVES a failed query —
+//     `const { data } = await sb.from("cert_schedules").select(...)` throws
+//     nothing, discards the `error` and leaves `data` null, and postgrest-js
+//     only throws under `throwOnError`, which this repo never sets — so a
+//     refused read and an empty table arrive identically and
+//     `Object.fromEntries` built `{}` from either one.
+//
+// On the second one the quick-issue shortcut filled the expiration date from
+// `?? 24`, staff confirmed the certificate number and issued, and a real
+// member's credential got an expiration date computed from a guess with
+// nothing on the screen saying so.
+//
+// So the read's status travels WITH the figures, in the house shape from
+// src/lib/admin-read-truth.ts: `unreadable: string[]`, always present, `[]`
+// when the read answered, never optional — so this form cannot read it as
+// "probably fine" by forgetting to look.
+
+/** The surfaces a renewal cycle's figures came from, and whether they answered. */
+export interface RenewalCycleRead {
+  /**
+   * credential_type -> renewal_cycle_months, from cert_schedules. `{}` means
+   * the table holds no row for any credential — NOT that it could not be read.
+   * Consult `unreadable` before concluding anything from a missing entry.
+   */
+  months: Record<string, number>;
+  /**
+   * The surfaces whose read did not answer: `[]` or `["cert_schedules"]`.
+   * Always present, never optional.
+   */
+  unreadable: string[];
+}
+
+/** The surface key cert_schedules is read under (src/lib/admin-read-truth.ts). */
+const CYCLE_SURFACE = "cert_schedules";
+
+/**
+ * The cycle for a credential ABCAC has published none for. Unchanged: a
+ * genuinely unpublished cycle keeps exactly the behaviour it has today.
+ */
+export const DEFAULT_RENEWAL_CYCLE_MONTHS = 24;
+
+/**
+ * What a page that never read cert_schedules hands this form.
+ *
+ * `/admin/members` mounts the form without the cycle and offers no
+ * quick-issue shortcuts, so nothing there is ever computed from it. The
+ * default is the REFUSING state rather than an empty-but-fine one, so a future
+ * caller that forgets to pass the cycle cannot be handed a guessed date.
+ */
+const CYCLE_NOT_READ: RenewalCycleRead = { months: {}, unreadable: [CYCLE_SURFACE] };
+
+/** True when the cycle could not be READ — not "ABCAC has published none". */
+export function renewalCycleUnreadable(cycle: RenewalCycleRead): boolean {
+  return cycle.unreadable.includes(CYCLE_SURFACE);
+}
+
+/**
+ * Staff-voiced, because this is a staff console: it names the surface that
+ * failed and what must not be concluded from it. No constraint name, no SQL,
+ * no PostgREST code — that detail goes to the server log through logAndMask.
+ */
+export const RENEWAL_CYCLE_UNREADABLE_NOTE =
+  `No expiration date is filled in below: ${surfaceLabel(CYCLE_SURFACE)} could not be read just now. ` +
+  "That is not a statement that ABCAC has published no renewal cycle for this credential — the published " +
+  "cycle may be there and correct. A date worked out from a default cycle would be a guess written onto a " +
+  "real credential, and it would drive renewal reminders, lapse dates and CEU requirements from then on. " +
+  "Reload to read the renewal cycle again, or type the expiration date from ABCAC's published cycle. " +
+  "The detail is in the server log.";
+
+/** The refusal when the shortcut was used and no date could be worked out. */
+export const EXPIRATION_NOT_COMPUTED_NOTE =
+  `Enter the expiration date before issuing: ${surfaceLabel(CYCLE_SURFACE)} could not be read, so this ` +
+  "form cannot work the date out and will not issue a credential with an expiration date it could not " +
+  "compute. Reload to try that read again, or type the date from ABCAC's published cycle.";
+
+/** What the quick-issue shortcut puts in the expiration field, and why. */
+export interface ExpirationPrefill {
+  /** The date for the field. `""` when none could be computed. */
+  expirationDate: string;
+  /** The staff notice, or null when the cycle answered. */
+  notice: string | null;
+}
+
+/**
+ * The expiration date the shortcut may prefill — or nothing, with a reason.
+ *
+ * The two branches that must not blur: an unreadable cycle prefills NOTHING,
+ * and a credential ABCAC has published no cycle for still gets
+ * `DEFAULT_RENEWAL_CYCLE_MONTHS`, exactly as before. Refusing to make a true
+ * statement is as much a bug as making a false one.
+ */
+export function prefillExpiration(
+  issuedDate: string,
+  certType: string,
+  cycle: RenewalCycleRead,
+): ExpirationPrefill {
+  if (renewalCycleUnreadable(cycle)) {
+    return { expirationDate: "", notice: RENEWAL_CYCLE_UNREADABLE_NOTE };
+  }
+  const months = cycle.months[certType] ?? DEFAULT_RENEWAL_CYCLE_MONTHS;
+  return { expirationDate: addMonthsISO(issuedDate, months), notice: null };
+}
+
+/**
+ * Why this issue must not be written, or null when it may be.
+ *
+ * Narrow on purpose. It bites only where the form itself was supposed to
+ * supply the date — the quick-issue shortcut — and only while the cycle is
+ * unreadable and the field is still empty. A staff member who typed a date has
+ * supplied it themselves, and the ordinary manual path, where the form never
+ * computed a date in the first place, is not blocked at all.
+ */
+export function issueBlockedReason(args: {
+  /** True when the dates on the form came from a quick-issue shortcut. */
+  fromShortcut: boolean;
+  expirationDate: string;
+  cycle: RenewalCycleRead;
+}): string | null {
+  if (!args.fromShortcut) return null;
+  if (!renewalCycleUnreadable(args.cycle)) return null;
+  if (args.expirationDate.trim()) return null;
+  return EXPIRATION_NOT_COMPUTED_NOTE;
+}
+
 /** Historical credential names can contain path separators ("CAC/ADC"). */
 function fileSafe(value: string | null | undefined) {
   return (value ?? "credential").replace(/[^\w.-]+/g, "-");
@@ -60,15 +199,20 @@ interface IssuedDocuments {
 function IssueCertFormControl({
   members,
   defaultMemberId,
+
   pendingApplications = [],
-  scheduleMonths = {},
+  renewalCycle = CYCLE_NOT_READ,
 }: {
   members: { id: string; label: string }[];
   defaultMemberId?: string;
   /** Approved applications for this member still awaiting a certificate. */
   pendingApplications?: PendingIssuance[];
-  /** credential_type -> renewal_cycle_months, from cert_schedules (falls back to 24). */
-  scheduleMonths?: Record<string, number>;
+  /**
+   * The renewal cycle a prefilled expiration date may be computed from, WITH
+   * whether the table it came from answered. Not a bare figure map: see
+   * RenewalCycleRead above.
+   */
+  renewalCycle?: RenewalCycleRead;
 }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
@@ -78,16 +222,23 @@ function IssueCertFormControl({
   const [credential, setCredential] = useState("");
   const [issuedDate, setIssuedDate] = useState("");
   const [expirationDate, setExpirationDate] = useState("");
+
   const [issued, setIssued] = useState<IssuedDocuments | null>(null);
+
+  /** The cycle could not be READ. Not "ABCAC has published none". */
+  const cycleUnreadable = renewalCycleUnreadable(renewalCycle);
 
   function quickIssue(app: PendingIssuance) {
     const issued = todayISO();
-    const months = scheduleMonths[app.certType] ?? 24;
+    // No date at all rather than one computed from a default cycle: an
+    // unreadable cert_schedules is not an unpublished one.
+    const prefill = prefillExpiration(issued, app.certType, renewalCycle);
     setSourceApplicationId(app.id);
     setCredential(app.certType);
     setIssuedDate(issued);
-    setExpirationDate(addMonthsISO(issued, months));
+    setExpirationDate(prefill.expirationDate);
     setMsg(null);
+    setIsError(false);
   }
 
   async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
@@ -102,8 +253,26 @@ function IssueCertFormControl({
     const icRcLevel = (f.elements.namedItem("ic_rc_level") as HTMLInputElement).value.trim();
     const file = (f.elements.namedItem("certificate_file") as HTMLInputElement).files?.[0];
 
+
     if (!memberId || !credential) {
       setMsg("Select a member and a credential.");
+      setIsError(true);
+      return;
+    }
+
+    // The WRITE gate. The shortcut was used, the renewal cycle could not be
+    // read, and the expiration field is still empty — so there is no date here
+    // that anyone computed or typed, and `expiration_date: expirationDate ||
+    // null` below would write the credential without one. Nothing recomputes
+    // it afterwards: this form inserts the row itself and the admin cert
+    // actions only patch whatever dates they are handed.
+    const blocked = issueBlockedReason({
+      fromShortcut: sourceApplicationId !== null,
+      expirationDate,
+      cycle: renewalCycle,
+    });
+    if (blocked) {
+      setMsg(blocked);
       setIsError(true);
       return;
     }
@@ -281,7 +450,18 @@ function IssueCertFormControl({
               </button>
             ))}
           </div>
-          <p className="mt-2 text-xs text-muted">Fills the credential, issue date, and expiration below from that application. Confirm the certificate number, then issue.</p>
+
+          {/* Amber, because in this repo a load fault is amber and an absence
+              is slate or red. Rendered before anything is clicked, so staff
+              read it while deciding — and in place of the ordinary hint,
+              which promises an expiration date this form cannot supply. */}
+          {cycleUnreadable ? (
+            <p className="mt-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+              {RENEWAL_CYCLE_UNREADABLE_NOTE}
+            </p>
+          ) : (
+            <p className="mt-2 text-xs text-muted">Fills the credential, issue date, and expiration below from that application. Confirm the certificate number, then issue.</p>
+          )}
         </div>
       )}
 
