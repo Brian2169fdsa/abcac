@@ -23,6 +23,8 @@ function setup(opts: {
   record?: { id: string; claimed_by: string | null } | null;
   readError?: unknown;
   updateError?: unknown;
+  /** Rows the claim UPDATE reports back. `[]` means another account won it. */
+  linkedRows?: unknown[];
 }) {
   const user = opts.user === undefined ? { id: "admin-1" } : opts.user;
   serverRef.current = makeClient(user, (table) =>
@@ -32,7 +34,9 @@ function setup(opts: {
     if (table === "legacy_members" && op === "select") {
       return { data: opts.record === undefined ? { id: RECORD, claimed_by: null } : opts.record, error: opts.readError };
     }
-    if (table === "legacy_members" && op === "update") return { data: null, error: opts.updateError };
+    if (table === "legacy_members" && op === "update") {
+      return { data: opts.linkedRows ?? [{ id: RECORD }], error: opts.updateError };
+    }
     return { data: null };
   };
   adminRef.current = makeClient(user, adminResult);

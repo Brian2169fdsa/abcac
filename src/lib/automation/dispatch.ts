@@ -19,6 +19,7 @@ import { REGISTRY, isWhitelisted, crossCheckArgs, type ExecResult, type RunConte
 import { getRule, getAgent, registerRule, registerAgent, type RuleFn, type AgentFn } from "./registrar";
 import { registerWorkflows } from "./workflows";
 import type { DispatchInput, DispatchOutcome, StagedAction } from "./types";
+import { writeLanded } from "@/lib/scoped-write";
 
 // Re-export the registrar surface so existing importers keep working.
 export { registerRule, registerAgent };
@@ -273,10 +274,18 @@ export async function executeApprovedRun(
 /** Reject a pending proposal (no action runs). Caller must verify admin. */
 export async function rejectRun(runId: string, approverId: string): Promise<{ ok: boolean; error?: string }> {
   const admin = createSupabaseAdminClient();
-  const { error } = await admin
+  const { data: rejected, error } = await admin
     .from("automation_runs")
     .update({ status: "rejected", resolved_at: new Date().toISOString(), resolved_by: approverId })
     .eq("id", runId)
-    .eq("status", "pending_approval");
-  return { ok: !error, error: error?.message };
+    .eq("status", "pending_approval")
+    .select("id");
+  if (error) return { ok: false, error: error.message };
+  // executeApprovedRun() above CLAIMS its run and answers already_claimed when
+  // the claim matches nothing. Rejection carried the same guard but not the
+  // same answer: a run approved and executed a moment earlier still matched
+  // zero rows here, which is not an error, so the console reported "rejected"
+  // for a run that had in fact run.
+  if (!writeLanded(rejected)) return { ok: false, error: "not_escalated" };
+  return { ok: true };
 }

@@ -682,3 +682,70 @@ export function resolveString(expr: string, _file: string, localCode: string): s
   if (unresolved || filled.includes("${")) return null;
   return filled;
 }
+
+// ── Write chains, for the scoped-write guard ────────────────────────────────
+//
+// `extractQueries` above answers "which columns does this ask for", and
+// truncates each chain's text for failure messages. The scoped-write guard
+// needs a different thing: the WHOLE chain of every UPDATE/DELETE, so it can
+// see whether the statement asked for the rows it touched. Separate function,
+// same primitives, no truncation.
+
+export interface WriteChain {
+  table: string;
+  op: "update" | "delete";
+  file: string;
+  /** 1-based line of the `.from("table")` that starts the chain. */
+  line: number;
+  /** The whole chain text, from after `.from(...)` to the end of the statement. */
+  text: string;
+  /** Filter columns applied in the chain, in order: `.eq`/`.is`/`.in`/`.neq`/… */
+  filters: string[];
+  /** True when the chain asks for the affected rows back. */
+  hasSelect: boolean;
+}
+
+/** Every UPDATE / DELETE chain in one source file. */
+export function extractWriteChains(file: string, source?: string): WriteChain[] {
+  const code = blankComments(source ?? readFileSync(file, "utf8"));
+  const out: WriteChain[] = [];
+
+  const fromRe = /\.from\(\s*(["'])([a-z_][a-z0-9_]*)\1\s*\)/g;
+  for (let m = fromRe.exec(code); m; m = fromRe.exec(code)) {
+    if (/\.storage\s*$/.test(code.slice(Math.max(0, m.index - 40), m.index))) continue;
+    const chainStart = m.index + m[0].length;
+    const chain = code.slice(chainStart, statementEnd(code, chainStart));
+
+    const methods: string[] = [];
+    const filters: string[] = [];
+    let hasSelect = false;
+    const callRe = /\.([a-zA-Z_][a-zA-Z0-9_]*)\(/g;
+    for (let c = callRe.exec(chain); c; c = callRe.exec(chain)) {
+      const method = c[1];
+      methods.push(method);
+      const open = chainStart + c.index + c[0].length - 1;
+      const call = balancedCall(code, open);
+      if (method === "select") hasSelect = true;
+      if (call && COLUMN_FIRST_ARG.has(method)) {
+        const literal = soleLiteral(splitArgs(call.body)[0] ?? "");
+        filters.push(literal ?? "<dynamic>");
+      }
+      if (call) callRe.lastIndex = call.end - chainStart;
+    }
+
+    const op = methods.find((x) => x === "update" || x === "delete" || x === "insert" || x === "select" || x === "upsert");
+    if (op !== "update" && op !== "delete") continue;
+
+    out.push({
+      table: m[2],
+      op,
+      file,
+      line: lineOf(code, m.index),
+      text: chain,
+      filters,
+      hasSelect,
+    });
+  }
+
+  return out;
+}

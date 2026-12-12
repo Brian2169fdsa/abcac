@@ -13,12 +13,24 @@ import {
 
 const MEMBER = "m1";
 
-/** A resultFor where the open-requests select returns `rows` and updates succeed. */
-function withOpenRequests(rows: Array<{ id: string; document_type: string | null }>, updateError?: unknown): ResultFor {
+/**
+ * A resultFor where the open-requests select returns `rows` and updates match
+ * one row.
+ *
+ * The update answers `[{ id }]`, not `null`: `fulfilledIds` is the list of
+ * requests this function CLOSED, and `status = open` in the write's scope means
+ * a zero-row match is an ordinary outcome that PostgREST does not report as an
+ * error. Pass `updateRows: []` for that case.
+ */
+function withOpenRequests(
+  rows: Array<{ id: string; document_type: string | null }>,
+  updateError?: unknown,
+  updateRows: unknown[] = [{ id: "closed" }],
+): ResultFor {
   return (table, op): QueryResult => {
     if (table === "document_requests" && op === "select") return { data: rows };
     if (table === "document_requests" && op === "update") {
-      return updateError ? { data: null, error: updateError } : { data: null };
+      return updateError ? { data: null, error: updateError } : { data: updateRows };
     }
     return { data: null };
   };
@@ -212,6 +224,33 @@ describe("fulfillMatchingDocumentRequests — request_id path", () => {
     );
     const res = await fulfillMatchingDocumentRequests(fake.client as never, MEMBER, { requestId: "req-1" });
     expect(res.fulfilledIds).toEqual([]);
+  });
+
+  it("reports nothing fulfilled when the request was no longer open", async () => {
+    // The `status = open` scope lost its match — another upload, or the admin
+    // Fulfill button, closed the request first. That is not a database error:
+    // the UPDATE simply touched nothing, so the id must not be reported closed.
+    const fake = makeClient({ id: MEMBER }, withOpenRequests([], undefined, []));
+    const res = await fulfillMatchingDocumentRequests(fake.client as never, MEMBER, { requestId: "req-1" });
+    expect(res.fulfilledIds).toEqual([]);
+    // It still TRIED — this is a row-count read, not a skipped write.
+    expect(fake.callsFor("document_requests", "update")).toHaveLength(1);
+  });
+
+  it("drops only the requests whose update matched nothing, in the fallback path", async () => {
+    const fake = makeClient({ id: MEMBER }, withOpenRequests(
+      [
+        { id: "req-a", document_type: "Education Verification" },
+        { id: "req-b", document_type: "Education Verification" },
+      ],
+      undefined,
+      [],
+    ));
+    const res = await fulfillMatchingDocumentRequests(fake.client as never, MEMBER, {
+      documentType: "Education Verification",
+    });
+    expect(res.fulfilledIds).toEqual([]);
+    expect(fake.callsFor("document_requests", "update")).toHaveLength(2);
   });
 
   it("still matches on document_type when the upload carries no request id", async () => {

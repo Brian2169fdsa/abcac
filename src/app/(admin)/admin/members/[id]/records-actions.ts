@@ -5,6 +5,7 @@ import { createSupabaseServerClient, createSupabaseAdminClient } from "@/lib/sup
 import { isAdminRole } from "@/lib/auth/roles";
 import { logAndMask } from "@/lib/member-safe-error";
 import { ADMIN_ACTION_FAILED } from "@/lib/admin-action-error";
+import { missedWrite, writeLanded } from "@/lib/scoped-write";
 
 // Admin management of a member's employment history and "other certifications".
 // Closes parity gap B3 (the admin view was previously read-only). Each action
@@ -129,12 +130,19 @@ export async function deleteEmployment(
   if (!isAdminRole(caller.role)) return { ok: false, error: "forbidden" };
 
   const admin = createSupabaseAdminClient();
-  const { error } = await admin
+  const { data: removed, error } = await admin
     .from("employment_records")
     .delete()
     .eq("id", id)
-    .eq("member_id", memberId);
+    .eq("member_id", memberId)
+    .select("id");
   if (error) return { ok: false, error: logAndMask("admin/member:records", error, ADMIN_ACTION_FAILED) };
+  // The two UPDATE paths above already answer "not_found" when no row comes
+  // back; the deletes did not, and wrote an `employment_deleted` audit row for
+  // a row they never removed.
+  if (!writeLanded(removed)) {
+    return { ok: false, error: missedWrite("admin/member:records", `employment=${id} member=${memberId}`) };
+  }
 
   await audit(admin, caller.userId, "employment_deleted", "employment_records", id, {
     member_id: memberId,
@@ -227,12 +235,16 @@ export async function deleteOtherCert(
   if (!isAdminRole(caller.role)) return { ok: false, error: "forbidden" };
 
   const admin = createSupabaseAdminClient();
-  const { error } = await admin
+  const { data: removed, error } = await admin
     .from("other_certifications")
     .delete()
     .eq("id", id)
-    .eq("member_id", memberId);
+    .eq("member_id", memberId)
+    .select("id");
   if (error) return { ok: false, error: logAndMask("admin/member:records", error, ADMIN_ACTION_FAILED) };
+  if (!writeLanded(removed)) {
+    return { ok: false, error: missedWrite("admin/member:records", `other_cert=${id} member=${memberId}`) };
+  }
 
   await audit(admin, caller.userId, "other_cert_deleted", "other_certifications", id, {
     member_id: memberId,

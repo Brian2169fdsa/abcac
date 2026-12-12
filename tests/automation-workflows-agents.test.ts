@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { makeClient, type FakeClient, type Op, type QueryResult } from "./helpers/supabase-fake";
+import { makeClient, writesLand, type FakeClient, type Op, type QueryResult } from "./helpers/supabase-fake";
 
 /**
  * Tests for the first two MODEL-EVALUATED workflows (account_approval,
@@ -44,8 +44,15 @@ import {
 import { REGISTRY, parseFullName } from "@/lib/automation/registry";
 import { sweepAccountApproval, sweepNameChange } from "@/lib/automation/sweep";
 
+/**
+ * A fake admin client. Writes LAND by default (`writesLand`): the registry's
+ * compare-and-set executors read the row count their `.eq("status", …)` guard
+ * returned, because losing that race matches zero rows and PostgREST reports no
+ * error. A test about the lost race answers `{ data: [] }` for that table
+ * itself and is passed through untouched.
+ */
 function client(map: (t: string, op: Op) => QueryResult): FakeClient {
-  return makeClient({ id: "admin" }, map);
+  return makeClient({ id: "admin" }, writesLand(map));
 }
 
 /** Build a fake Anthropic message response with a single text block. */

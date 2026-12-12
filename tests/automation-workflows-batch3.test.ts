@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { makeClient, type FakeClient, type Op, type QueryResult } from "./helpers/supabase-fake";
+import { makeClient, writesLand, type FakeClient, type Op, type QueryResult } from "./helpers/supabase-fake";
 
 let active: FakeClient;
 vi.mock("@/lib/supabase/server", () => ({
@@ -33,8 +33,15 @@ import {
 const daysAhead = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
 const daysAgo = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString().slice(0, 10);
 
+/**
+ * A fake admin client. Writes LAND by default (`writesLand`): the registry's
+ * compare-and-set executors read the row count their `.eq("status", …)` guard
+ * returned, because losing that race matches zero rows and PostgREST reports no
+ * error. A test about the lost race answers `{ data: [] }` for that table
+ * itself and is passed through untouched.
+ */
 function client(map: (t: string, op: Op) => QueryResult): FakeClient {
-  return makeClient({ id: "admin" }, map);
+  return makeClient({ id: "admin" }, writesLand(map));
 }
 
 // ── payment_reconciliation rule ───────────────────────────────────────────────

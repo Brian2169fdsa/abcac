@@ -5,6 +5,7 @@ import { siteConfig } from "@/lib/site-config";
 import { isAdminRole } from "@/lib/auth/roles";
 import { logAndMask } from "@/lib/member-safe-error";
 import { ADMIN_ACTION_FAILED } from "@/lib/admin-action-error";
+import { missedWrite } from "@/lib/scoped-write";
 
 // Admin approve/deny decisions for the request tables that are NOT verification
 // (verification keeps its dedicated one-click decideVerification flow). This
@@ -82,6 +83,13 @@ export async function decideRequest(
     .select("*")
     .maybeSingle();
   if (error) return { ok: false, error: logAndMask("admin/requests:decide", error, ADMIN_ACTION_FAILED) };
+  // The update already asked for the row back; nothing read the null. A stale id
+  // matched nothing, PostgREST reported no error, and the action went on to
+  // audit a decision on a request it never touched (silently skipping the
+  // member email, because `row` was null, so staff had no hint either).
+  if (!row) {
+    return { ok: false, error: missedWrite("admin/requests:decide", `${table}=${id}`) };
+  }
 
   // 2b. Approving a name change must also write the requested new name back to
   //     the member's canonical profile — otherwise approval is cosmetic and the

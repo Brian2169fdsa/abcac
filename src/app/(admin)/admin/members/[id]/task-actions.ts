@@ -5,6 +5,7 @@ import { createSupabaseServerClient, createSupabaseAdminClient } from "@/lib/sup
 import { isAdminRole } from "@/lib/auth/roles";
 import { logAndMask } from "@/lib/member-safe-error";
 import { ADMIN_ACTION_FAILED } from "@/lib/admin-action-error";
+import { missedWrite, writeLanded } from "@/lib/scoped-write";
 
 // Per-member task actions — the ClickUp replacement. Admins create/edit/complete/
 // delete tasks on a member's record. Every action RE-CHECKS the caller's
@@ -124,12 +125,16 @@ export async function setMemberTaskStatus(
   if (!isAdminRole(caller.role)) return { ok: false, error: "forbidden" };
 
   const admin = createSupabaseAdminClient();
-  const { error } = await admin
+  const { data: changed, error } = await admin
     .from("member_tasks")
     .update({ status })
     .eq("id", taskId)
-    .eq("member_id", memberId);
+    .eq("member_id", memberId)
+    .select("id");
   if (error) return { ok: false, error: logAndMask("admin/member:task", error, ADMIN_ACTION_FAILED) };
+  if (!writeLanded(changed)) {
+    return { ok: false, error: missedWrite("admin/member:task", `task=${taskId} member=${memberId}`) };
+  }
 
   try {
     await admin.from("admin_audit_log").insert({
@@ -163,7 +168,7 @@ export async function updateMemberTask(
   if (!isAdminRole(caller.role)) return { ok: false, error: "forbidden" };
 
   const admin = createSupabaseAdminClient();
-  const { error } = await admin
+  const { data: changed, error } = await admin
     .from("member_tasks")
     .update({
       title,
@@ -173,8 +178,12 @@ export async function updateMemberTask(
       visible_to_member: Boolean(fields.visibleToMember),
     })
     .eq("id", taskId)
-    .eq("member_id", memberId);
+    .eq("member_id", memberId)
+    .select("id");
   if (error) return { ok: false, error: logAndMask("admin/member:task", error, ADMIN_ACTION_FAILED) };
+  if (!writeLanded(changed)) {
+    return { ok: false, error: missedWrite("admin/member:task", `task=${taskId} member=${memberId}`) };
+  }
 
   try {
     await admin.from("admin_audit_log").insert({
@@ -206,12 +215,16 @@ export async function deleteMemberTask(
   if (!isAdminRole(caller.role)) return { ok: false, error: "forbidden" };
 
   const admin = createSupabaseAdminClient();
-  const { error } = await admin
+  const { data: removed, error } = await admin
     .from("member_tasks")
     .delete()
     .eq("id", taskId)
-    .eq("member_id", memberId);
+    .eq("member_id", memberId)
+    .select("id");
   if (error) return { ok: false, error: logAndMask("admin/member:task", error, ADMIN_ACTION_FAILED) };
+  if (!writeLanded(removed)) {
+    return { ok: false, error: missedWrite("admin/member:task", `task=${taskId} member=${memberId}`) };
+  }
 
   try {
     await admin.from("admin_audit_log").insert({
