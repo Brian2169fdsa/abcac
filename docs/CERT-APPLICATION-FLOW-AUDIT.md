@@ -52,8 +52,9 @@ defect list was re-decided one entry at a time. Eleven PRs merged between
 - **#251** rewrote `portal-sidebar.tsx` and shifted all three citations into it
   (§0.1, §0.2, §3.1).
 
-#254, #257, #258, #259 and #260 touch no file cited here. #248 was the previous
-pass on this document.
+#254, #257, #258, #259 and #260 touch no file cited in §1 or §2; #260, and #261
+to #263 which merged while this pass was being gated, are recorded in **§5** so
+nobody has to re-measure them. #248 was the previous pass on this document.
 
 **Where the thirteen defects stand at `6880039`.** Six are no longer what the
 first pass described, which is the whole reason for this pass: a tester who
@@ -143,7 +144,7 @@ links (`digital-application-workspace.tsx:541`), `/account/payments` disappears
 from the sidebar (`portal-sidebar.tsx:16`, `PAID_ONLY_HREFS`), and `/api/stripe/checkout` answers
 `503 payments_paused` (`checkout/route.ts:146`). The application then stays at
 `submitted` forever, because only the Stripe webhook moves it to `under_review`
-(`src/lib/checkout-settle.ts:302-311`). Steps 9–12 become "not applicable" and an
+(`src/lib/checkout-settle.ts:332-341`). Steps 9–12 become "not applicable" and an
 admin has to advance the status by hand — which triggers defect **D4**.
 
 ### 0.3 Migrations 074, 075, 076 and 077 are **not applied**
@@ -174,7 +175,7 @@ Migration **078** (`handle_new_user`'s `search_path`, #262) landed after this
 pass began and is unapplied for the same reason. It is security hardening, not a
 feature: its own catalogue entry records that "no part of the portal waits on
 it" and that it may be run at any time (`:7-11`). Nothing in this flow reads it,
-and it changes no step or defect below.
+and it changes no step or defect below — see §5.3.
 
 **Migration 076 matters more now than when this was written.** It creates
 `application_messages`, and it is not applied
@@ -466,7 +467,7 @@ settles depends on live Stripe keys, a reachable webhook and
 **What a settled payment does:** the webhook marks the intake row paid, then
 `settleWorkflowRecord` moves the application `submitted → under_review` with a
 compare-and-set on `status = 'submitted'`
-(`checkout-settle.ts:302-311`), writes the member an in-app notification, stamps
+(`checkout-settle.ts:332-341`), writes the member an in-app notification, stamps
 the Stripe session on the row and releases the reservation.
 
 ### Step 11 — Abandon Stripe Checkout and come back
@@ -1190,16 +1191,93 @@ And should the limit be visible? The bound lives only in the server action
 
 ---
 
+## 5. Verified at `main` `677a505` — changes next to this flow
+
+Five changes were put to this pass for the record. Each was read at `677a505`
+before being written down, and each line below cites what was read. Four of the
+five are real; the fifth is not on `main` yet, and saying so is the point of
+checking.
+
+**They are listed separately because four of them are not in this flow.** §1 is
+a script for the certification application; the staff planner, the invoice
+automation and the signup trigger are neighbouring code. Nothing here changes a
+step or a verdict in §1 or §2 — recorded so that the next person does not have
+to re-measure them, and so the header's claim that "#260 touches no file cited
+here" is qualified rather than quietly wrong.
+
+**5.1 — The staff planner refuses to plan on a table it could not read (#260).**
+`src/lib/assistant/planning-tools.ts`. `gather()` issues six reads in one
+`Promise.all` and binds every error (`:580-588`); five of them —  `profiles`,
+`certifications`, `ceu_records`, `documents`, `applications` — are collected into
+an `unreadable: string[]` with the Postgres text going to `console.error` and
+never into a tool result, because the model would read it out to whoever asked
+(`:593-604`). `cert_schedules` keeps the separate degraded form #234 gave it
+(`scheduleReadFailed`). `create_plan` then answers `plan_unavailable` rather than
+building a plan, excluding `profiles` because no step names a field of it
+(`:708-715`); `draft_message` answers `draft_unavailable`, and widens its
+blockers to the whole list when a plan is requested inside the letter
+(`:750-758`). Before this, `?? []` made every failed read look like an empty
+table, and ABCAC's signature went on a letter telling a member to do work they
+may already have done.
+
+**5.2 — `mark_invoice_paid` tells a failed read from a missing invoice, and
+re-checks the Stripe reference it stamps (#261).**
+`src/lib/automation/registry.ts:222-282`. The pre-read binds its error and
+returns `read_failed` (`:236-237`), distinct from the `not_found` a genuinely
+absent row gets (`:239`) — a distinction the rest of the registry still makes
+only on the second half (`:87`, `:145`, `:303`, and others). And the staged
+`stripeSessionId` is re-validated at execute time through
+`isRealStripeReference`, refusing with `bad_args` rather than dropping silently
+(`:267-268`), because `stripe_payment_intent` is the column every money surface
+reads to tell a Stripe-collected payment from one the office marked by hand, and
+a receipt asserting ABCAC collected money nobody collected is the one document
+that cannot be taken back. The column is still only written when it is empty
+(`:269`).
+
+**5.3 — Migration 078 pins the signup trigger's `search_path` (#262).**
+`supabase/migrations/078_handle_new_user_search_path.sql`. **Not applied**, like
+074 to 077 — already recorded in §0.3 with its catalogue citation. It is security
+hardening rather than a feature, its own entry states that no part of the portal
+waits on it, and nothing in this flow reads it.
+
+**5.4 — `checkout-settle` stops writing the empty string into
+`invoices.stripe_payment_intent` (#263).** `src/lib/checkout-settle.ts:302-309`.
+The column is now set only when the session actually carried an intent. **It was
+not a live defect and should not be re-escalated as one:** the same update stamps
+a real `stripe_session_id`, and `invoiceSettledThroughStripe` is an OR over the
+two columns, so the invoice always read as settled through Stripe and no receipt
+or revenue figure was ever wrong — the code says so itself, measured
+(`:283-292`). Note for anyone comparing it with 5.2: this value is **not** put
+through `isRealStripeReference`, deliberately, because it comes straight back
+from the Stripe API and is real by construction, whereas the registry's arrives
+on a staged action a dispatcher executes later (`:294-301`). The one citation
+this pass had to move for it is the `submitted → under_review` compare-and-set,
+now `checkout-settle.ts:332-341` (§0.2 and §1 step 10).
+
+**5.5 — A named, ordered `DRAFT_WINDOW` for the draft-reuse read: NOT ON `main`.**
+Put to this pass as landed, and it is not there. At `677a505` there is no
+`DRAFT_WINDOW` anywhere under `src/` (`grep -rn DRAFT_WINDOW src/` returns
+nothing), and the draft-reuse read in `saveDigitalApplication` is unchanged:
+`.eq("status", "draft").limit(5)` with no `.order(...)`
+(`forms/actions.ts:152-159`). So the second half of **D12** stands exactly as
+that entry describes it — a member with more than five draft rows for one
+workflow can still get a duplicate insert instead of a reuse, silently. If that
+work is in flight on a branch, this section should be re-read when it merges;
+until then, do not treat D12's remainder as closed.
+
+---
+
 ## Appendix — verified by running, not by reading
 
-- `npx tsc --noEmit` — clean at `main` `6880039`, and on the merge with
-  `cbe4486` that this pass was gated on (and at `d1bb07b` before both).
+- `npx tsc --noEmit` — clean at `main` `6880039`, and again on the merge with
+  `677a505` that this pass was finally gated on (and at `d1bb07b` before both).
 - `npx vitest run --dir tests` and `npx vitest run` (the whole suite, as CI runs
-  it) — **203 files, 4425 tests at `main` `6880039`**, and **205 files, 4470
-  tests on the merge with `cbe4486`**, all passing. It was 194 files and 4200
-  tests at `d1bb07b`; the files between them are #251 to #262,
+  it) — **203 files, 4425 tests at `main` `6880039`**, and **206 files, 4484
+  tests on the merge with `677a505`**, all passing. It was 194 files and 4200
+  tests at `d1bb07b`; the files between them are #251 to #263,
   `tests/packet-autosave.test.ts` among them. A documentation pass should not
-  move these numbers, and it did not — the growth is other people's PRs.
+  move these numbers, and it did not — every one of those tests belongs to
+  somebody else's PR.
 - `npx next lint` — no warnings or errors.
 - `npx next build` — 130/130 static pages.
 - Native field counts per form (`listNativeFields`): initial-general 93,
