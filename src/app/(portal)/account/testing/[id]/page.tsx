@@ -5,7 +5,7 @@ import { Section } from "@/components/section";
 import { PageHero } from "@/components/page-hero";
 import { ApplicationThread } from "@/components/application-thread";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { logAndMask, MEMBER_LOAD_ERROR } from "@/lib/member-safe-error";
+import { logAndMask, MEMBER_READ_ERROR } from "@/lib/member-safe-error";
 import { listThreadMessages, markThreadRead } from "@/lib/application-threads-server";
 import { memberTestingStatus } from "@/lib/testing-requests";
 import { formatDate } from "@/lib/format";
@@ -53,7 +53,7 @@ export default async function TestingThreadPage({ params }: { params: { id: stri
     .maybeSingle();
 
   const headerError = error
-    ? logAndMask("account/testing/[id]:load", error, MEMBER_LOAD_ERROR)
+    ? logAndMask("account/testing/[id]:load", error, MEMBER_READ_ERROR)
     : null;
   const request = (data as TestingHeader | null) ?? null;
 

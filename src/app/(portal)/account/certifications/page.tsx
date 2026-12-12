@@ -8,7 +8,7 @@ import { AddOtherCertForm } from "@/components/portal-forms";
 import { ViewFileButton } from "@/components/view-file-button";
 import { buttonVariants } from "@/components/ui/button";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { logAndMask, MEMBER_LOAD_ERROR } from "@/lib/member-safe-error";
+import { logAndMask, MEMBER_READ_ERROR } from "@/lib/member-safe-error";
 import { siteConfig } from "@/lib/site-config";
 import { formatDate as fmt } from "@/lib/format";
 
@@ -122,7 +122,7 @@ export default async function CertificationsPage() {
       ? logAndMask(
           "account/certifications:load",
           certsError ?? otherCertsError ?? profileError,
-          MEMBER_LOAD_ERROR,
+          MEMBER_READ_ERROR,
         )
       : null;
   const memberName = [profile?.first_name, profile?.last_name].filter(Boolean).join(" ") || "Member";
@@ -152,7 +152,7 @@ export default async function CertificationsPage() {
         const { data, error } = await supabase.storage.from("member-documents").createSignedUrl(path, 3600);
         if (error || !data?.signedUrl) {
           previewFailures += 1;
-          if (error) logAndMask("account/certifications:sign-certificate", error, MEMBER_LOAD_ERROR);
+          if (error) logAndMask("account/certifications:sign-certificate", error, MEMBER_READ_ERROR);
           return;
         }
         const ext = path.split(".").pop()?.toLowerCase() ?? "";

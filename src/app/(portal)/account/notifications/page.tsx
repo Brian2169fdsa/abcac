@@ -4,7 +4,7 @@ import { Section } from "@/components/section";
 import { PageHero } from "@/components/page-hero";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { readNotifications, readUnreadCount } from "@/lib/notifications";
-import { MEMBER_LOAD_ERROR } from "@/lib/member-safe-error";
+import { MEMBER_READ_ERROR } from "@/lib/member-safe-error";
 import { NotificationRow } from "@/components/portal/notification-row";
 import { MarkAllReadButton } from "@/components/portal/mark-all-read-button";
 import {
@@ -77,7 +77,7 @@ export default async function NotificationsPage({
       <Section compact>
         {loadFailed && (
           <div className="mb-6 rounded-xl border border-amber-300 bg-amber-50 px-5 py-4 text-sm text-amber-900">
-            {MEMBER_LOAD_ERROR}
+            {MEMBER_READ_ERROR}
           </div>
         )}
         <div className="mb-6 flex flex-wrap items-center justify-between gap-4">

@@ -352,7 +352,11 @@ describe("a failed read is never rendered as 'you have nothing'", () => {
     for (const file of READ_SURFACES) {
       const src = read(file);
       expect(src, file).toMatch(/error:\s*\w*[Ee]rror|\.error\b/);
-      expect(src, file).toMatch(/MEMBER_LOAD_ERROR|loadError/);
+      // The MASK, named: `loadError` alone proved only that a variable exists,
+      // so this passed while every one of these five surfaces was masked with
+      // the PACKET sentence. None of them has a packet on it.
+      expect(src, file).toMatch(/MEMBER_READ_ERROR|MEMBER_MESSAGES_LOAD_ERROR/);
+      expect(src, file).not.toMatch(/\bMEMBER_LOAD_ERROR\b/);
     }
   });
 });

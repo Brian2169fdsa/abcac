@@ -63,7 +63,7 @@ vi.mock("next/headers", () => ({
   cookies: () => ({ get: () => undefined, getAll: () => [], set: () => {} }),
 }));
 
-import { MEMBER_LOAD_ERROR } from "@/lib/member-safe-error";
+import { MEMBER_READ_ERROR } from "@/lib/member-safe-error";
 import {
   requirementClaim,
   claimIsScored,
@@ -248,7 +248,7 @@ describe("requirementClaim — the fourth state outranks the other three", () =>
 describe("/account/ceus with an unreadable cert_schedules (production today)", () => {
   it("does not blame ABCAC for a read it could not make", async () => {
     const printed = await printedBy(CeusPage as MemberPage, scheduleUnreadable({}));
-    expect(printed).toContain(MEMBER_LOAD_ERROR);
+    expect(printed).toContain(MEMBER_READ_ERROR);
     expect(printed).not.toMatch(BLAMES_ABCAC);
   });
 
@@ -285,7 +285,7 @@ describe("/account/ceus with an unreadable certifications table", () => {
 
   it("does not tell the member they hold no credential", async () => {
     const printed = await printedBy(CeusPage as MemberPage, resolve);
-    expect(printed).toContain(MEMBER_LOAD_ERROR);
+    expect(printed).toContain(MEMBER_READ_ERROR);
     expect(printed).not.toMatch(DENIES_CREDENTIAL);
     expect(printed).not.toMatch(BLAMES_ABCAC);
   });
@@ -299,7 +299,7 @@ describe("/account/ceus with an unreadable ceu_records table", () => {
       if (table === "cert_schedules") return { data: [CAC_ROW] };
       return {};
     });
-    expect(printed).toContain(MEMBER_LOAD_ERROR);
+    expect(printed).toContain(MEMBER_READ_ERROR);
     expect(printed).not.toMatch(DENIES_CEU_RECORDS);
   });
 });
@@ -315,7 +315,7 @@ describe("/account/ceus keeps the sentences that are TRUE", () => {
       return {};
     });
     expect(printed).toMatch(BLAMES_ABCAC);
-    expect(printed).not.toContain(MEMBER_LOAD_ERROR);
+    expect(printed).not.toContain(MEMBER_READ_ERROR);
     expect(printed).not.toContain(REQUIREMENT_UNAVAILABLE_NOTE);
   });
 
@@ -325,7 +325,7 @@ describe("/account/ceus keeps the sentences that are TRUE", () => {
       return {};
     });
     expect(printed).toMatch(DENIES_CREDENTIAL);
-    expect(printed).not.toContain(MEMBER_LOAD_ERROR);
+    expect(printed).not.toContain(MEMBER_READ_ERROR);
     expect(printed).not.toContain(REQUIREMENT_UNAVAILABLE_NOTE);
   });
 
@@ -356,7 +356,7 @@ describe("/account/ceus keeps the sentences that are TRUE", () => {
 describe("/account/renewals with an unreadable cert_schedules (production today)", () => {
   it("does not badge the requirement 'not yet set'", async () => {
     const printed = await printedBy(RenewalsPage as MemberPage, scheduleUnreadable({}));
-    expect(printed).toContain(MEMBER_LOAD_ERROR);
+    expect(printed).toContain(MEMBER_READ_ERROR);
     expect(printed).not.toMatch(REQUIREMENT_NOT_SET_BADGE);
     expect(printed).toContain(REQUIREMENT_UNAVAILABLE_LABEL);
     expect(printed).toContain(REQUIREMENT_UNAVAILABLE_NOTE);
@@ -380,7 +380,7 @@ describe("/account/renewals with an unreadable certifications table", () => {
 
   it("does not say the member holds no credential, and does not offer a new initial application", async () => {
     const printed = await printedBy(RenewalsPage as MemberPage, resolve);
-    expect(printed).toContain(MEMBER_LOAD_ERROR);
+    expect(printed).toContain(MEMBER_READ_ERROR);
     expect(printed).not.toMatch(NO_CREDENTIAL_BADGE);
     expect(printed).not.toMatch(DENIES_ACTIVE_CERT);
     expect(printed).not.toMatch(OFFERS_INITIAL_APPLICATION);
@@ -396,7 +396,7 @@ describe("/account/renewals keeps the sentences that are TRUE", () => {
     expect(printed).toMatch(NO_CREDENTIAL_BADGE);
     expect(printed).toMatch(DENIES_ACTIVE_CERT);
     expect(printed).toMatch(OFFERS_INITIAL_APPLICATION);
-    expect(printed).not.toContain(MEMBER_LOAD_ERROR);
+    expect(printed).not.toContain(MEMBER_READ_ERROR);
     expect(printed).not.toContain(CREDENTIALS_UNAVAILABLE_NOTE);
   });
 

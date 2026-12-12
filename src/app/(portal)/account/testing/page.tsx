@@ -5,7 +5,7 @@ import { PageHero } from "@/components/page-hero";
 import { Section } from "@/components/section";
 import { requireUserId } from "@/lib/auth/current-user";
 import { createSupabaseAdminClient } from "@/lib/supabase/server";
-import { logAndMask, MEMBER_LOAD_ERROR } from "@/lib/member-safe-error";
+import { logAndMask, MEMBER_READ_ERROR } from "@/lib/member-safe-error";
 import { ViewFileButton } from "@/components/view-file-button";
 import { MEMBER_TESTING_STAGES, isTestingMode, memberTestingStatus } from "@/lib/testing-requests";
 import { TESTING_DRAFTS_TABLE, TESTING_DRAFT_DISCARDED, TESTING_DRAFT_LOAD_FAILED, testingDraftsTableMissing, toTestingDraftView } from "@/lib/testing-draft";
@@ -36,7 +36,7 @@ export default async function TestingRegistrationPage({ searchParams }: { search
   // second $225-$275 exam fee. Say the requests could not be read.
   const loadError =
     requestsError || profileError
-      ? logAndMask("account/testing:load", requestsError ?? profileError, MEMBER_LOAD_ERROR)
+      ? logAndMask("account/testing:load", requestsError ?? profileError, MEMBER_READ_ERROR)
       : null;
   // A failed draft read is its OWN sentence and never folded into the one
   // above. "You have no saved draft" and "we could not look" are the same blank
@@ -84,7 +84,7 @@ export default async function TestingRegistrationPage({ searchParams }: { search
     // and the line below says "could not check" rather than offering a second
     // accommodations packet as though none existed.
     if (accommodationsError) {
-      logAndMask("account/testing:accommodations-link", accommodationsError, MEMBER_LOAD_ERROR);
+      logAndMask("account/testing:accommodations-link", accommodationsError, MEMBER_READ_ERROR);
     }
     accommodationsUnknown = Boolean(accommodationsError);
     for (const app of accommodationsApplications ?? []) {

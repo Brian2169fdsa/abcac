@@ -6,7 +6,7 @@ import { SectionCard } from "@/components/account/section-card";
 import { DataTable } from "@/components/account/data-table";
 import { StatusChip } from "@/components/account/status-chip";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { logAndMask, MEMBER_LOAD_ERROR } from "@/lib/member-safe-error";
+import { logAndMask, MEMBER_READ_ERROR } from "@/lib/member-safe-error";
 import { formatDate as fmt } from "@/lib/format";
 
 export const metadata = { title: "Experience & Credentials" };
@@ -14,7 +14,7 @@ export const dynamic = "force-dynamic";
 
 /**
  * What a member reads when the supervision recorded FOR them could not be
- * loaded. Section-specific on purpose: MEMBER_LOAD_ERROR speaks about a saved
+ * loaded. Section-specific on purpose: MEMBER_READ_ERROR speaks about a saved
  * packet, and "You are not currently recorded as a supervisee." is a claim
  * about their record that this read did not establish.
  */
@@ -66,7 +66,7 @@ export default async function ExperiencePage() {
       supervisedByError = logAndMask(
         "account/experience:supervision_records:supervisee",
         error,
-        MEMBER_LOAD_ERROR,
+        MEMBER_READ_ERROR,
       );
     } else {
       supervisedBy = (data as SupervisionRecord[] | null) ?? [];
@@ -75,7 +75,7 @@ export default async function ExperiencePage() {
     supervisedByError = logAndMask(
       "account/experience:supervision_records:supervisee",
       err,
-      MEMBER_LOAD_ERROR,
+      MEMBER_READ_ERROR,
     );
   }
 
@@ -95,10 +95,10 @@ export default async function ExperiencePage() {
   // them to ABCAC about a table that answered perfectly well. Refusing to make
   // a true statement is as much a bug as making a false one.
   const employmentError = empError
-    ? logAndMask("account/experience:employment_records", empError, MEMBER_LOAD_ERROR)
+    ? logAndMask("account/experience:employment_records", empError, MEMBER_READ_ERROR)
     : null;
   const supervisionError = supError
-    ? logAndMask("account/experience:supervision_records", supError, MEMBER_LOAD_ERROR)
+    ? logAndMask("account/experience:supervision_records", supError, MEMBER_READ_ERROR)
     : null;
   /** One banner at the top when ANY of the three reads did not answer. */
   const loadError = employmentError ?? supervisionError ?? supervisedByError;

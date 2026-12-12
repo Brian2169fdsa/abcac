@@ -6,7 +6,7 @@ import { ViewFileButton } from "@/components/view-file-button";
 import { RequestsHistoryList, type RequestHistoryRow } from "@/components/account/requests-history-list";
 import { ReciprocityPayButton } from "@/components/account/reciprocity-pay-button";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { logAndMask, MEMBER_LOAD_ERROR } from "@/lib/member-safe-error";
+import { logAndMask, MEMBER_READ_ERROR } from "@/lib/member-safe-error";
 import { currentLegalName, reciprocityStaffStatus } from "@/lib/request-rules";
 
 export const metadata = { title: "Requests" };
@@ -40,7 +40,7 @@ export default async function RequestsPage() {
   // never show the Postgres text (same convention as /account/renewals).
   const readError = reads.find((r) => r.error)?.error ?? null;
   const loadError = readError
-    ? logAndMask("account/requests:load", readError, MEMBER_LOAD_ERROR)
+    ? logAndMask("account/requests:load", readError, MEMBER_READ_ERROR)
     : null;
   // The name the portal holds today, or null when it holds none — the form
   // refuses to file a name change it cannot state a "current" name for.

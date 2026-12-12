@@ -2,7 +2,7 @@ import { PageHero } from "@/components/page-hero";
 import { Section } from "@/components/section";
 import { requireUserId } from "@/lib/auth/current-user";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { logAndMask, MEMBER_LOAD_ERROR } from "@/lib/member-safe-error";
+import { logAndMask, MEMBER_READ_ERROR } from "@/lib/member-safe-error";
 import { CertificationSyncForm } from "./certification-sync-form";
 
 export const metadata = { title: "Certification Sync Request" };
@@ -30,7 +30,7 @@ export default async function CertificationSyncAccountPage({ searchParams }: { s
       ? logAndMask(
           "account/certification-sync:load",
           certificationsError ?? requestError ?? profileError,
-          MEMBER_LOAD_ERROR,
+          MEMBER_READ_ERROR,
         )
       : null;
   const fullName = [profile?.first_name, profile?.last_name].filter(Boolean).join(" ");

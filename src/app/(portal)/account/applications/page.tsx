@@ -5,7 +5,7 @@ import { PageHero } from "@/components/page-hero";
 import { CtaButton } from "@/components/cta-button";
 import { ApplicationsStatusChip } from "@/components/account/applications-status-chip";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { logAndMask, MEMBER_LOAD_ERROR } from "@/lib/member-safe-error";
+import { logAndMask, MEMBER_READ_ERROR } from "@/lib/member-safe-error";
 import { paymentOptionsForApplication } from "@/lib/portal-routing";
 import { getWorkflowForApplication } from "@/lib/form-library";
 import { paymentsEnabled } from "@/lib/feature-flags";
@@ -130,7 +130,7 @@ export default async function ApplicationsPage() {
       ? logAndMask(
           "account/applications:load",
           appsError ?? submissionsError ?? docCountError,
-          MEMBER_LOAD_ERROR,
+          MEMBER_READ_ERROR,
         )
       : null;
   const applications = (apps as Application[]) ?? [];

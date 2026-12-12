@@ -74,7 +74,7 @@ vi.mock("next/headers", () => ({
   cookies: () => ({ get: () => undefined, getAll: () => [], set: () => {} }),
 }));
 
-import { MEMBER_LOAD_ERROR, describeError } from "@/lib/member-safe-error";
+import { MEMBER_LOAD_ERROR, MEMBER_READ_ERROR, describeError } from "@/lib/member-safe-error";
 import {
   isPortalProductVisible,
   productRequiresProviderEndorsement,
@@ -170,6 +170,24 @@ interface Surface {
   empty?: string;
   /** Something the surface always prints — proof the walk read it at all. */
   marker: string;
+  /**
+   * The SHARED sentence this surface masks its failure with — the one word of
+   * the banner that is not written per page.
+   *
+   * It is per-surface and not a constant of this file because the whole point
+   * of #282 is that it differs: MEMBER_LOAD_ERROR is the packet's sentence
+   * ("nothing you have saved has been lost. Do not start over.") and belongs
+   * only to /account/forms, which is not among the surfaces here. Every one of
+   * these pages used to print it anyway, so a member whose certification list
+   * failed to load was told about a packet they were not filling in. Asserted
+   * in BOTH directions below: present when the read failed, absent when it
+   * answered and found nothing.
+   *
+   * `null` for the one surface that masks nothing shared — /account/testing/
+   * checkout logs the detail and writes its own sentence. Stated rather than
+   * omitted, so a new surface cannot arrive without an answer to this.
+   */
+  mask: string | null;
 }
 
 const SURFACES: Surface[] = [
@@ -180,6 +198,7 @@ const SURFACES: Surface[] = [
     failure: "it is showing you no figures rather than zeros",
     empty: "No active certification",
     marker: "Welcome,",
+    mask: MEMBER_READ_ERROR,
   },
   {
     label: "/account/certifications (certificate & wallet card)",
@@ -188,6 +207,7 @@ const SURFACES: Surface[] = [
     failure: "This is not a statement that ABCAC has issued you none",
     empty: "No certifications issued yet.",
     marker: "Certificate & Wallet Card",
+    mask: MEMBER_READ_ERROR,
   },
   {
     label: "/account/invoices",
@@ -197,6 +217,7 @@ const SURFACES: Surface[] = [
     failure: "Your invoices could not be loaded just now",
     empty: "No invoices yet.",
     marker: "Invoices & Receipts",
+    mask: MEMBER_READ_ERROR,
   },
   {
     label: "/account/applications",
@@ -205,6 +226,7 @@ const SURFACES: Surface[] = [
     failure: "Your applications could not be loaded just now",
     empty: "submitted an application yet",
     marker: "Application Status",
+    mask: MEMBER_READ_ERROR,
   },
   {
     label: "/account/requests",
@@ -213,6 +235,7 @@ const SURFACES: Surface[] = [
     failure: "Your reciprocity transfers could not be loaded just now",
     empty: "No reciprocity transfers started yet.",
     marker: "IC&RC reciprocity transfer",
+    mask: MEMBER_READ_ERROR,
   },
   {
     label: "/account/testing (exam pre-registration)",
@@ -221,6 +244,7 @@ const SURFACES: Surface[] = [
     table: "testing_requests",
     failure: "refresh in a moment rather than registering again",
     marker: "New pre-registration request",
+    mask: MEMBER_READ_ERROR,
   },
   {
     // The resume-payment page. Its failure mode was not an empty state but a
@@ -233,6 +257,7 @@ const SURFACES: Surface[] = [
     table: "testing_requests",
     failure: "do not register again",
     marker: "Back to Exam Registration",
+    mask: null,
   },
   {
     label: "/account/certification-sync",
@@ -241,6 +266,7 @@ const SURFACES: Surface[] = [
     table: "certifications",
     failure: "rather than filing a second",
     marker: "Certification Sync Request",
+    mask: MEMBER_READ_ERROR,
   },
   {
     label: "/account/settings",
@@ -248,6 +274,7 @@ const SURFACES: Surface[] = [
     table: "notification_preferences",
     failure: "not your saved",
     marker: "Account Settings",
+    mask: MEMBER_READ_ERROR,
   },
   {
     label: "/account/profile",
@@ -255,6 +282,7 @@ const SURFACES: Surface[] = [
     table: "profiles",
     failure: "because your details could not be read",
     marker: "Profile & Settings",
+    mask: MEMBER_READ_ERROR,
   },
   {
     label: "/account/experience",
@@ -263,6 +291,7 @@ const SURFACES: Surface[] = [
     failure: "Your employment records could not be loaded just now",
     empty: "No employment records yet.",
     marker: "Experience & Credentials",
+    mask: MEMBER_READ_ERROR,
   },
   {
     label: "/account/notifications",
@@ -272,6 +301,7 @@ const SURFACES: Surface[] = [
     failure: "Your notifications could not be loaded just now",
     empty: "No notifications yet.",
     marker: "Notifications",
+    mask: MEMBER_READ_ERROR,
   },
   {
     label: "/account/onboarding",
@@ -279,6 +309,7 @@ const SURFACES: Surface[] = [
     table: "profiles",
     failure: "because your registration could not be read",
     marker: "Complete your registration",
+    mask: MEMBER_READ_ERROR,
   },
 ];
 
@@ -348,6 +379,23 @@ describe("a failed read is distinguishable from an empty account", () => {
     },
   );
 
+  it.each(SURFACES.filter((s) => s.mask).map((s) => [s.label, s] as const))(
+    "%s masks it with the sentence that is TRUE of this page, not the packet's",
+    async (_label, surface) => {
+      // The positive half of #282. `surface.failure` above is the page's own
+      // sentence and was already right; what was wrong was the shared sentence
+      // in front of it, which told a member reading a list of credentials or
+      // invoices that their SAVED PACKET could not be loaded and not to start
+      // over. Both halves are asserted, because a page that printed neither —
+      // or that printed the packet one again — is the regression.
+      const printed = await printedBy(surface.page, failing(surface.table), surface.props ?? {});
+      expect(printed).toContain(surface.mask as string);
+      expect(printed).not.toContain(MEMBER_LOAD_ERROR);
+      expect(printed).not.toContain("saved packet");
+      expect(printed).not.toContain("Do not start over");
+    },
+  );
+
   it.each(SURFACES.filter((s) => s.empty).map((s) => [s.label, s] as const))(
     "%s does NOT print its 'you have none' sentence when the read failed",
     async (_label, surface) => {
@@ -362,6 +410,10 @@ describe("a failed read is distinguishable from an empty account", () => {
       const printed = await printedBy(surface.page, client(), surface.props ?? {});
       if (surface.empty) expect(printed).toContain(surface.empty);
       expect(printed).not.toContain(surface.failure);
+      // The negative half, against the sentence this page NOW shows. Asserting
+      // only the packet one would pass for ever once the masks were swapped,
+      // and would not notice a constant wired in unconditionally.
+      if (surface.mask) expect(printed).not.toContain(surface.mask);
       expect(printed).not.toContain(MEMBER_LOAD_ERROR);
     },
   );
@@ -627,8 +679,27 @@ describe("/account/experience — three reads, three separate claims", () => {
     expect(printed).not.toContain(SUPERVISION_FAILED);
     expect(printed).not.toContain(SUPERVISEE_FAILED);
     expect(printed).not.toContain(SUPERVISEE_SECTION);
+    expect(printed).not.toContain(MEMBER_READ_ERROR);
     expect(printed).not.toContain(MEMBER_LOAD_ERROR);
     expect(printed).not.toContain(AMBER_FAULT);
+  });
+
+  it("masks all three with the page's own sentence and not the packet's", async () => {
+    // The three reads are bound separately (#281) but share one top banner, and
+    // all three masks were MEMBER_LOAD_ERROR — the packet sentence, on a page
+    // with no packet. The supervisee card keeps its own named sentence, which
+    // is more specific than the shared one and so is not replaced by it.
+    for (const c of [
+      failing("employment_records"),
+      supervisionReads({ data: [] }, { error: dbError() }),
+      supervisionReads({ error: dbError() }),
+    ]) {
+      const printed = await experience(c);
+      expect(printed).toContain(MEMBER_READ_ERROR);
+      expect(printed).not.toContain(MEMBER_LOAD_ERROR);
+      expect(printed).not.toContain("saved packet");
+    }
+    expect(await experience(supervisionReads({ error: dbError() }))).toContain(SUPERVISEE_FAILED);
   });
 
   it("still lists the supervision recorded for a member who has some", async () => {

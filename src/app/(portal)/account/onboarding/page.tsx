@@ -4,7 +4,7 @@ import { PageHero } from "@/components/page-hero";
 import { Section } from "@/components/section";
 import { OnboardingFlow, type OnboardingProfile } from "@/components/onboarding-flow";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { logAndMask, MEMBER_LOAD_ERROR } from "@/lib/member-safe-error";
+import { logAndMask, MEMBER_READ_ERROR } from "@/lib/member-safe-error";
 
 export const metadata = { title: "Complete Your Registration" };
 export const dynamic = "force-dynamic";
@@ -22,7 +22,7 @@ export default async function OnboardingPage() {
   // member the onboarding form again (the redirect below cannot fire on a null
   // row) and invite them to retype details ABCAC already holds.
   const loadError = profileError
-    ? logAndMask("account/onboarding:load", profileError, MEMBER_LOAD_ERROR)
+    ? logAndMask("account/onboarding:load", profileError, MEMBER_READ_ERROR)
     : null;
 
   // Approved members don't need onboarding.

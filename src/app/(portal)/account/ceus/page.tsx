@@ -17,7 +17,7 @@ import {
   REQUIREMENT_UNAVAILABLE_NOTE,
   REINSTATEMENT_REQUIREMENT_UNCONFIRMED_NOTE,
 } from "@/lib/ceu-compliance";
-import { logAndMask, MEMBER_LOAD_ERROR } from "@/lib/member-safe-error";
+import { logAndMask, MEMBER_READ_ERROR } from "@/lib/member-safe-error";
 import { CERT_SCHEDULE_SELECT, type CertSchedule, findScheduleFor } from "@/lib/schedules";
 import { formatDate as fmt } from "@/lib/format";
 
@@ -62,7 +62,7 @@ export default async function CeusPage() {
       ? logAndMask(
           "account/ceus load",
           ceuRes.error ?? certRes.error ?? scheduleRes.error,
-          MEMBER_LOAD_ERROR,
+          MEMBER_READ_ERROR,
         )
       : null;
   const records = (ceuRes.data as Ceu[]) ?? [];
@@ -116,7 +116,7 @@ export default async function CeusPage() {
           unreadable
             ? // Says nothing about ABCAC, and nothing about what the member
               // holds: neither is knowable from a read that failed. The amber
-              // banner below carries MEMBER_LOAD_ERROR.
+              // banner below carries MEMBER_READ_ERROR.
               "Log your CEU hours. We could not load your CEU requirement just now, so your hours are recorded but not scored on this page."
             : standing === "none"
             ? "Log your CEU hours. You do not hold an ABCAC credential yet, so there is nothing to renew — your hours are kept on your record and count once your credential is issued."
