@@ -27,13 +27,18 @@ vi.mock("@/lib/paper-extraction", async (importOriginal) => {
 import { PaperExtractionError, summarizeExtraction, type PaperExtractionResult } from "@/lib/paper-extraction";
 import {
   PAPER_EXTRACTION_ERROR_COPY,
+  PAPER_EXTRACTION_JOB_NOT_READ,
+  PAPER_EXTRACTION_READ_ERROR,
   PAPER_EXTRACTION_STATUS_COPY,
+  PAPER_EXTRACTION_TABLE,
   hashRunToken,
   isRetryablePaperExtractionError,
   isStartable,
   latestPaperExtractionJob,
+  loadPaperExtractionJob,
   newRunToken,
   paperExtractionErrorCopy,
+  paperExtractionJobUnreadable,
   runPaperExtractionJob,
   toPaperExtractionJobView,
   type PaperExtractionJobRow,
@@ -88,6 +93,12 @@ function jobRow(overrides: Partial<PaperExtractionJobRow> = {}): PaperExtraction
     ...overrides,
   };
 }
+
+/**
+ * A real PostgREST failure shape. `message` is the string a member must never
+ * read, and is distinctive enough that finding it in one can only mean a leak.
+ */
+const dbError = () => ({ code: "42P01", message: 'relation "paper_extraction_jobs" does not exist', details: null, hint: null });
 
 /** The fake admin client: the shared chainable fake plus a Storage stub. */
 function setup(row: ReturnType<typeof jobRow> | null, download?: ReturnType<typeof vi.fn>) {
@@ -198,6 +209,28 @@ describe("runPaperExtractionJob", () => {
       jobId: JOB_ID,
       code: "not_found",
     });
+  });
+
+  it("does not call a job that could not be READ a job that does not exist", async () => {
+    // 'not_found' is a claim about the row, and the worker route turns it into
+    // a 404. The row is almost certainly there, still 'queued', with the
+    // member's scan beside it — so this answers `job_error`, which leaves the
+    // row alone for the member's next status poll to re-arm.
+    const resultFor: ResultFor = (table, op) =>
+      table === "paper_extraction_jobs" && op === "select" ? { data: null, error: dbError() } : { data: null };
+    const base = makeClient({ id: "m1" }, resultFor);
+    const admin = {
+      ...base.client,
+      storage: { from: vi.fn().mockReturnValue({ download: vi.fn() }) },
+    } as unknown as SupabaseClient;
+    expect(await runPaperExtractionJob(admin, { jobId: JOB_ID, token: TOKEN.token })).toEqual({
+      ok: false,
+      jobId: JOB_ID,
+      code: "job_error",
+    });
+    // Nothing was claimed, nothing was stamped 'failed', and no model was paid.
+    expect(base.callsFor("paper_extraction_jobs", "update").length).toBe(0);
+    expect(runPaperExtraction).not.toHaveBeenCalled();
   });
 
   it("refuses a wrong token, and a job whose token was already used", async () => {
@@ -331,25 +364,119 @@ describe("two workers on one job", () => {
 });
 
 describe("latestPaperExtractionJob", () => {
-  function clientWith(rows: unknown[]) {
-    const resultFor: ResultFor = (table) => (table === "paper_extraction_jobs" ? { data: rows } : { data: null });
+  function clientWith(result: { data?: unknown; error?: unknown }) {
+    const resultFor: ResultFor = (table) => (table === "paper_extraction_jobs" ? result : { data: null });
     return makeClient({ id: "m1" }, resultFor).client as unknown as SupabaseClient;
   }
+  const find = (admin: SupabaseClient) =>
+    latestPaperExtractionJob(admin, { memberId: "m1", applicationId: "app-1", workflowKey: "initial:cac" });
 
   it("prefers the reading linked to this packet", async () => {
-    const admin = clientWith([jobRow({ id: "other", application_id: "app-2" }), jobRow({ application_id: "app-1" })]);
-    const found = await latestPaperExtractionJob(admin, { memberId: "m1", applicationId: "app-1", workflowKey: "initial:cac" });
-    expect(found?.id).toBe(JOB_ID);
+    const admin = clientWith({ data: [jobRow({ id: "other", application_id: "app-2" }), jobRow({ application_id: "app-1" })] });
+    const read = await find(admin);
+    expect(read.row?.id).toBe(JOB_ID);
+    expect(read.unreadable).toEqual([]);
   });
 
   it("falls back to a reading started before the draft was saved", async () => {
-    const admin = clientWith([jobRow({ id: "other", application_id: "app-2" }), jobRow({ application_id: null })]);
-    const found = await latestPaperExtractionJob(admin, { memberId: "m1", applicationId: "app-1", workflowKey: "initial:cac" });
-    expect(found?.application_id).toBeNull();
+    const admin = clientWith({ data: [jobRow({ id: "other", application_id: "app-2" }), jobRow({ application_id: null })] });
+    const read = await find(admin);
+    expect(read.row?.application_id).toBeNull();
+    expect(read.unreadable).toEqual([]);
   });
 
   it("never shows a reading that belongs to another packet", async () => {
-    const admin = clientWith([jobRow({ id: "other", application_id: "app-2" })]);
-    expect(await latestPaperExtractionJob(admin, { memberId: "m1", applicationId: "app-1", workflowKey: "initial:cac" })).toBeNull();
+    const admin = clientWith({ data: [jobRow({ id: "other", application_id: "app-2" })] });
+    expect(await find(admin)).toEqual({ row: null, unreadable: [] });
+  });
+
+  it("reports the table as unreadable when the read did not answer", async () => {
+    // supabase-js RESOLVES a failed select with `data: null` — not `[]` — and
+    // this used to come back as the same bare `null` the three cases above
+    // return, so every caller was told the member has no reading.
+    const admin = clientWith({ data: null, error: dbError() });
+    expect(await find(admin)).toEqual({ row: null, unreadable: [PAPER_EXTRACTION_TABLE] });
+  });
+
+  it("reports NOTHING unreadable when the member simply has no reading", async () => {
+    // The over-firing twin, and the one that matters: every member who has not
+    // uploaded a scan is in this state, and a guard that fired here would make
+    // the warning meaningless. `[]` and `data: null` are different facts.
+    expect(await find(clientWith({ data: [] }))).toEqual({ row: null, unreadable: [] });
+    // A select that answered with an unexpected non-array is still an answer.
+    expect((await find(clientWith({ data: null }))).unreadable).toEqual([]);
+  });
+});
+
+describe("loadPaperExtractionJob", () => {
+  function clientWith(result: { data?: unknown; error?: unknown }) {
+    const resultFor: ResultFor = (table) => (table === "paper_extraction_jobs" ? result : { data: null });
+    return makeClient({ id: "m1" }, resultFor).client as unknown as SupabaseClient;
+  }
+
+  it("hands back the row, with nothing unreadable", async () => {
+    const read = await loadPaperExtractionJob(clientWith({ data: jobRow() }), JOB_ID, "m1");
+    expect(read.row?.id).toBe(JOB_ID);
+    expect(read.unreadable).toEqual([]);
+  });
+
+  it("tells a failed read apart from a member who has no such job", async () => {
+    // `maybeSingle()` sets BOTH data and error to null for zero rows, so the
+    // bound error is the only thing that separates these two.
+    expect(await loadPaperExtractionJob(clientWith({ data: null, error: dbError() }), JOB_ID, "m1")).toEqual({
+      row: null,
+      unreadable: [PAPER_EXTRACTION_TABLE],
+    });
+    expect(await loadPaperExtractionJob(clientWith({ data: null, error: null }), JOB_ID, "m1")).toEqual({
+      row: null,
+      unreadable: [],
+    });
+  });
+
+  it("logs the database's own words and never returns them", async () => {
+    const seen: string[] = [];
+    const spy = vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => {
+      seen.push(args.map((a) => (typeof a === "string" ? a : JSON.stringify(a))).join(" "));
+    });
+    const read = await loadPaperExtractionJob(clientWith({ data: null, error: dbError() }), JOB_ID, "m1");
+    spy.mockRestore();
+    // console.error JSON-escapes quotes, so the fragment asserted on is unquoted.
+    expect(seen.join("\n")).toContain("does not exist");
+    expect(JSON.stringify(read)).not.toMatch(/does not exist|42P01|constraint/i);
+  });
+});
+
+describe("the read report's shape", () => {
+  it("defaults to REFUSING, so a caller that never read cannot be handed a guess", () => {
+    expect(PAPER_EXTRACTION_JOB_NOT_READ.row).toBeNull();
+    expect(paperExtractionJobUnreadable(PAPER_EXTRACTION_JOB_NOT_READ)).toBe(true);
+    // The entry IS the exported table name, so it cannot drift from the table.
+    expect(PAPER_EXTRACTION_JOB_NOT_READ.unreadable).toEqual([PAPER_EXTRACTION_TABLE]);
+  });
+
+  it("says nothing is unreadable for a read that answered", () => {
+    expect(paperExtractionJobUnreadable({ unreadable: [] })).toBe(false);
+    // A different surface is not this one.
+    expect(paperExtractionJobUnreadable({ unreadable: ["applications"] })).toBe(false);
+  });
+});
+
+describe("what a member reads when the job table could not be read", () => {
+  it("never sends them back to the file picker", () => {
+    // The defect this copy replaces: "We could not find that upload. Please
+    // upload your packet again." A member who follows it files a SECOND
+    // extraction job over the same scan.
+    expect(PAPER_EXTRACTION_READ_ERROR).not.toMatch(/upload (your|it|the) packet again|upload it again|try again\b/i);
+  });
+
+  it("says in so many words that the upload is not missing", () => {
+    expect(PAPER_EXTRACTION_READ_ERROR).toContain("not a statement that your upload is missing");
+    expect(PAPER_EXTRACTION_READ_ERROR).toContain("still saved");
+  });
+
+  it("carries no database or provider words", () => {
+    for (const copy of [PAPER_EXTRACTION_READ_ERROR, ...Object.values(PAPER_EXTRACTION_ERROR_COPY)]) {
+      expect(copy).not.toMatch(/relation "|does not exist|constraint|PGRST|supabase|postgres/i);
+    }
   });
 });

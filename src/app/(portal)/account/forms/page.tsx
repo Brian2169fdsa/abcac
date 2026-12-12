@@ -3,7 +3,12 @@ import { requireUserId } from "@/lib/auth/current-user";
 import { appTypeAliases, choosePacket, packetCandidates } from "@/lib/digital-packet-rows";
 import { getFormWorkflow, getWorkflowForms } from "@/lib/form-library";
 import { MEMBER_LOAD_ERROR, describeError, logAndMask } from "@/lib/member-safe-error";
-import { latestPaperExtractionJob, toPaperExtractionJobView } from "@/lib/paper-extraction-jobs";
+import {
+  PAPER_EXTRACTION_TABLE,
+  latestPaperExtractionJob,
+  paperExtractionJobUnreadable,
+  toPaperExtractionJobView,
+} from "@/lib/paper-extraction-jobs";
 import { createSupabaseAdminClient } from "@/lib/supabase/server";
 import { DigitalApplicationWorkspace } from "@/components/digital-application-workspace";
 import Link from "next/link";
@@ -187,14 +192,21 @@ export default async function FormsPage({ searchParams }: { searchParams: { cred
 
   // The member's most recent reading of an uploaded paper packet, so the page
   // comes back showing where it got to (and the lines they still have to
-  // check) instead of offering to start again. Read failures degrade to "no
-  // reading yet" — the job row and the uploaded file are untouched either way.
-  const extractionRow = await latestPaperExtractionJob(admin, {
+  // check) instead of offering to start again.
+  //
+  // This read used to degrade to "no reading yet", which is the same shape the
+  // panel shows a member who has uploaded nothing: a "Read my uploaded packet"
+  // button over a reading that may already be running, and nothing saying the
+  // page could not look. Pressing it files a SECOND job against the same scan.
+  // So the surface joins `unreadable` and is named on screen; `extractionJob`
+  // stays null, and the notice says which of the two kinds of null it is.
+  const extraction = await latestPaperExtractionJob(admin, {
     memberId,
     applicationId: application?.id ?? null,
     workflowKey: workflow.key,
   });
-  const extractionJob = extractionRow ? toPaperExtractionJobView(extractionRow) : null;
+  if (paperExtractionJobUnreadable(extraction)) unreadable.push(PAPER_EXTRACTION_TABLE);
+  const extractionJob = extraction.row ? toPaperExtractionJobView(extraction.row) : null;
   const packet = getWorkflowForms(workflow);
   const canStartNew = !inFlight && Boolean(application) && application?.status !== "draft";
 
@@ -273,11 +285,11 @@ export default async function FormsPage({ searchParams }: { searchParams: { cred
 }
 
 /**
- * The two secondary reads on this page, by the surface a member would see them
- * as.
+ * The three secondary reads on this page, by the surface a member would see
+ * them as.
  *
  * The packet read itself is told apart from an empty one above: on its bound
- * error the page returns and renders no form. These two were logged and then
+ * error the page returns and renders no form. These were logged and then
  * DROPPED into the shapes that read as "none":
  *
  *   * `application_signer_requests` → `signers ?? []`, which the workspace
@@ -288,6 +300,13 @@ export default async function FormsPage({ searchParams }: { searchParams: { cred
  *   * `testing_requests` → an empty picker, which reads as "you have no exam
  *     pre-registrations", and silently drops a `?testingRequestId=` the member
  *     arrived with.
+ *   * `paper_extraction_jobs` → `extractionJob: null`, which the panel prints
+ *     as its opening offer, "Read my uploaded packet". A member whose packet is
+ *     already being read, and whose job row simply could not be read, presses
+ *     it — and that files a second extraction job over the same scan, which is
+ *     a second paid model read of a 15-30 page packet. Its key is the exported
+ *     `PAPER_EXTRACTION_TABLE`, not a copy of the name, so the entry below and
+ *     the table that was read cannot drift.
  *
  * A failed `select` resolves in supabase-js with `data: null` and the error
  * discarded unless it is bound, so `?? []` is where a refused read becomes an
@@ -306,6 +325,25 @@ export default async function FormsPage({ searchParams }: { searchParams: { cred
 const SURFACE_LABELS: Record<string, string> = {
   application_signer_requests: "the outside signers invited on this packet",
   testing_requests: "your exam pre-registrations",
+  [PAPER_EXTRACTION_TABLE]: "the reading of the packet you uploaded",
+};
+
+/**
+ * What a member must not conclude from each unreadable surface, and the one
+ * thing not to do about it.
+ *
+ * Each entry is the action a member takes when the empty state is believed,
+ * and each costs something that cannot be taken back: a second email to a
+ * supervisor who already holds the form, or a second paid reading of a packet
+ * that is already uploaded. `testing_requests` has NO entry — an empty picker
+ * costs a member nothing but the wait — which is also what keeps this table
+ * from being decoration on the end of every sentence.
+ */
+const SURFACE_CAVEATS: Record<string, string> = {
+  application_signer_requests: "do not re-invite a signer you have already invited — they may already have your form",
+  [PAPER_EXTRACTION_TABLE]:
+    "do not upload your packet again — this is not a statement that your upload is missing, and the file you "
+    + "uploaded is still saved",
 };
 
 /**
@@ -318,9 +356,15 @@ const SURFACE_LABELS: Record<string, string> = {
 function unreadableNotice(unreadable: string[]): string | null {
   const named = unreadable.map((key) => SURFACE_LABELS[key]).filter(Boolean);
   if (named.length === 0) return null;
+  // Joined for ANY number of surfaces. The old two-surface conditional printed
+  // only the first name as soon as a third read could fail, and a notice that
+  // names the wrong thing is worse than none.
+  const subject = named.length === 1 ? named[0] : `${named.slice(0, -1).join(", ")} or ${named[named.length - 1]}`;
+  const caveats = unreadable.map((key) => SURFACE_CAVEATS[key]).filter(Boolean);
   return (
-    `We could not load ${named.length === 2 ? `${named[0]} or ${named[1]}` : named[0]} just now, so this page cannot `
-    + "show you what is there. Everything you have saved is safe. Refresh in a moment rather than re-entering "
-    + "anything, and do not re-invite a signer you have already invited — they may already have your form."
+    `We could not load ${subject} just now, so this page cannot show you what is there. Everything you have `
+    + "saved is safe. Refresh in a moment rather than re-entering anything"
+    + (caveats.length ? `, and ${caveats.join(", and ")}` : "")
+    + "."
   );
 }

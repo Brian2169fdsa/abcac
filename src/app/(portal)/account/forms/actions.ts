@@ -24,12 +24,15 @@ import { getPaperExtractionSchema } from "@/lib/paper-extraction-schema";
 import { paperScanMediaType } from "@/lib/paper-extraction";
 import { applyExtractionToDocuments } from "@/lib/paper-extraction-apply";
 import {
+  PAPER_EXTRACTION_READ_ERROR,
+  PAPER_EXTRACTION_STALE_REFRESH,
   PAPER_EXTRACTION_STATUS_COPY,
   PAPER_EXTRACTION_TABLE,
   armPaperExtractionJob,
   isStartable,
   loadPaperExtractionJob,
   newRunToken,
+  paperExtractionJobUnreadable,
   toPaperExtractionJobView,
   type PaperExtractionJobView,
 } from "@/lib/paper-extraction-jobs";
@@ -819,11 +822,26 @@ export async function startPaperExtraction(input: {
   }
 
   await kickPaperExtractionWorker(data.id, token);
-  const row = await loadPaperExtractionJob(admin, data.id, memberId);
+  // The read-back exists only to hand the panel the row it will poll. The
+  // insert above already asked `.select("id").single()`, which errors on zero
+  // rows, so BY HERE THE JOB EXISTS AND THE WORKER HAS BEEN KICKED. Neither
+  // branch below may therefore say the reading did not start, and neither may
+  // say "please try again" — a member who tries again files a second job over
+  // the same scan, which is a second paid read of 15-30 pages. The two nulls
+  // are not split because the insert's own returned id has already ruled out
+  // "there is no such row": a read-back that cannot see it did not answer, in
+  // substance, whichever way supabase-js reported it.
+  const read = await loadPaperExtractionJob(admin, data.id, memberId);
   revalidatePath("/account/forms");
-  return row
-    ? { ok: true, job: toPaperExtractionJobView(row), message: PAPER_EXTRACTION_STATUS_COPY.queued }
-    : { ok: false, error: "We could not start reading your packet just now. Your upload is saved — please try again." };
+  return read.row
+    ? { ok: true, job: toPaperExtractionJobView(read.row), message: PAPER_EXTRACTION_STATUS_COPY.queued }
+    : {
+        ok: false,
+        error:
+          "We have started reading your packet and your upload is saved, but we could not show you its progress "
+          + "just now. This is not a statement that your upload is missing. Refresh this page in a moment to see "
+          + "where the reading got to — please do not upload your packet again.",
+      };
 }
 
 /**
@@ -835,7 +853,16 @@ export async function startPaperExtraction(input: {
 export async function getPaperExtractionStatus(jobId: string): Promise<PaperExtractionActionResult> {
   const memberId = await requireUserId();
   const admin = createSupabaseAdminClient();
-  const row = await loadPaperExtractionJob(admin, clean(jobId, 80), memberId);
+  const read = await loadPaperExtractionJob(admin, clean(jobId, 80), memberId);
+  // A read that did not answer is NOT an absent upload. "Please upload your
+  // packet again" over it sends a member who has uploaded nothing wrong back to
+  // the file picker, and the upload they make files a second extraction job
+  // against the same scan. It also must not re-arm and re-kick: nothing here
+  // knows what state the row is in, so `isStartable` has nothing to decide on.
+  if (paperExtractionJobUnreadable(read)) return { ok: false, error: PAPER_EXTRACTION_READ_ERROR };
+  const row = read.row;
+  // Genuinely no such job for this member — unchanged, and still the true
+  // sentence for it.
   if (!row) return { ok: false, error: "We could not find that upload. Please upload your packet again." };
 
   if (isStartable(row)) {
@@ -843,15 +870,34 @@ export async function getPaperExtractionStatus(jobId: string): Promise<PaperExtr
     if (token) await kickPaperExtractionWorker(row.id, token);
   }
 
-  const current = (await loadPaperExtractionJob(admin, row.id, memberId)) ?? row;
-  return { ok: true, job: toPaperExtractionJobView(current) };
+  // A REFRESH read: `row` has already been read from the database in this
+  // request, so falling back to it is real data and not a guess — it may only
+  // predate the arm just above by milliseconds. Kept as the fallback for that
+  // reason. What is NOT kept is silence about it: the status this returns is
+  // then one poll stale, and `message` says so rather than letting a stale
+  // panel read as a fresh one. `armPaperExtractionJob`'s UPDATE asks for no row
+  // back, so this cannot instead report the status it set — a zero-row UPDATE
+  // reports no error, and that would be an invented status.
+  const refreshed = await loadPaperExtractionJob(admin, row.id, memberId);
+  const stale = paperExtractionJobUnreadable(refreshed) || !refreshed.row;
+  return {
+    ok: true,
+    job: toPaperExtractionJobView(refreshed.row ?? row),
+    ...(stale ? { message: PAPER_EXTRACTION_STALE_REFRESH } : {}),
+  };
 }
 
 /** Try a failed reading again. The uploaded file is reused, never re-requested. */
 export async function retryPaperExtraction(jobId: string): Promise<PaperExtractionActionResult> {
   const memberId = await requireUserId();
   const admin = createSupabaseAdminClient();
-  const row = await loadPaperExtractionJob(admin, clean(jobId, 80), memberId);
+  const read = await loadPaperExtractionJob(admin, clean(jobId, 80), memberId);
+  // As in the status read: a refusal here is about the READ, and it must not
+  // arm anything. Re-queueing a job whose row could not be read would re-run a
+  // model read of the whole packet on a status nobody has seen, which is the
+  // one failure in this file that costs real money.
+  if (paperExtractionJobUnreadable(read)) return { ok: false, error: PAPER_EXTRACTION_READ_ERROR };
+  const row = read.row;
   if (!row) return { ok: false, error: "We could not find that upload. Please upload your packet again." };
   if (row.status === "running" && !isStartable(row)) {
     return { ok: false, error: "We are still reading this packet. Give it a moment." };
@@ -861,9 +907,24 @@ export async function retryPaperExtraction(jobId: string): Promise<PaperExtracti
     return { ok: false, error: "We could not start reading your packet again just now. Your upload is saved — please try again shortly." };
   }
   await kickPaperExtractionWorker(row.id, token);
-  const current = (await loadPaperExtractionJob(admin, row.id, memberId)) ?? row;
+  // The same refresh read, and the same fallback to the row already in hand —
+  // but here the staleness is VISIBLE, and so it is said. `row` is the row as
+  // it was BEFORE the retry, which is 'failed': the panel would show the
+  // failure and its "Try reading it again" button beside a message saying the
+  // packet is queued, and stop polling, because it only polls a job that is
+  // queued or running. The member would press retry a second time. So the
+  // message carries both facts — the retry has started, and what is on screen
+  // is a moment behind.
+  const refreshed = await loadPaperExtractionJob(admin, row.id, memberId);
+  const stale = paperExtractionJobUnreadable(refreshed) || !refreshed.row;
   revalidatePath("/account/forms");
-  return { ok: true, job: toPaperExtractionJobView(current), message: PAPER_EXTRACTION_STATUS_COPY.queued };
+  return {
+    ok: true,
+    job: toPaperExtractionJobView(refreshed.row ?? row),
+    message: stale
+      ? `${PAPER_EXTRACTION_STATUS_COPY.queued} ${PAPER_EXTRACTION_STALE_REFRESH}`
+      : PAPER_EXTRACTION_STATUS_COPY.queued,
+  };
 }
 
 export type ApplyPaperExtractionResult =
@@ -894,7 +955,14 @@ export type ApplyPaperExtractionResult =
 export async function applyPaperExtraction(jobId: string): Promise<ApplyPaperExtractionResult> {
   const memberId = await requireUserId();
   const admin = createSupabaseAdminClient();
-  const row = await loadPaperExtractionJob(admin, clean(jobId, 80), memberId);
+  const read = await loadPaperExtractionJob(admin, clean(jobId, 80), memberId);
+  // The member has pressed "Put these answers in my application" over a
+  // reading the panel has already shown them as finished. Telling them their
+  // upload cannot be found, and to upload it again, is the least believable
+  // place in the flow to say it — and the answers they were shown are still
+  // there to apply once the read works.
+  if (paperExtractionJobUnreadable(read)) return { ok: false, error: PAPER_EXTRACTION_READ_ERROR };
+  const row = read.row;
   if (!row) return { ok: false, error: "We could not find that upload. Please upload your packet again." };
   if (row.status !== "done" || !row.result) {
     return { ok: false, error: "We have not finished reading this packet yet. Check back in a moment." };
@@ -970,7 +1038,16 @@ export async function applyPaperExtraction(jobId: string): Promise<ApplyPaperExt
   // The answers are in the draft either way; the stamp is only bookkeeping.
   if (stampError) console.error(`[account/forms:stamp-extraction-applied] ${describeError(stampError)}`);
 
-  const refreshed = (await loadPaperExtractionJob(admin, row.id, memberId)) ?? row;
+  // The answers are already in the member's draft: `saveDigitalApplication`
+  // above proved its own write. This read only picks up the applied_at stamp,
+  // so the fallback to `row` — read from the database earlier in this request —
+  // costs nothing a member can act on wrongly: the panel's worst case is
+  // offering "Put these answers in my application" once more, and a second
+  // apply fills only still-empty lines and answers "there was nothing new to
+  // add". No staleness note either, because the success message below already
+  // says exactly what was written, counted from the merge rather than from
+  // this read.
+  const refreshed = (await loadPaperExtractionJob(admin, row.id, memberId)).row ?? row;
   revalidatePath("/account/forms");
   return {
     ok: true,
