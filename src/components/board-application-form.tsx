@@ -51,6 +51,15 @@ export function BoardApplicationForm() {
       setErrorMsg("Please complete all required fields and confirm the acknowledgment.");
       return;
     }
+    // The two availability questions used to arrive pre-answered "Yes" because
+    // both radio groups rendered with defaultChecked — ABCAC read a commitment
+    // the applicant had never made. Neither group has a default now, so an
+    // unanswered question has to be caught rather than silently submitted.
+    if (!get("quarterlyMeetings") || !get("committees")) {
+      setStatus("error");
+      setErrorMsg("Please answer both availability questions (quarterly meetings and board committees).");
+      return;
+    }
     if (!(resumeFile instanceof File) || resumeFile.size === 0) {
       setStatus("error");
       setErrorMsg("Please attach your resume or CV.");
@@ -201,18 +210,18 @@ export function BoardApplicationForm() {
 
       <Fieldset title="Availability">
         <div>
-          <p className={label}>Are you available to attend quarterly board meetings (in person or virtually)?</p>
+          <p className={label}>Are you available to attend quarterly board meetings (in person or virtually)? *</p>
           <div className="flex gap-6 text-sm">
-            <label className="flex min-h-[44px] items-center gap-2"><input type="radio" name="quarterlyMeetings" value="Yes" className="h-5 w-5 accent-brand" defaultChecked /> Yes</label>
-            <label className="flex min-h-[44px] items-center gap-2"><input type="radio" name="quarterlyMeetings" value="No" className="h-5 w-5 accent-brand" /> No</label>
+            <label className="flex min-h-[44px] items-center gap-2"><input type="radio" name="quarterlyMeetings" value="Yes" className="h-5 w-5 accent-brand" required /> Yes</label>
+            <label className="flex min-h-[44px] items-center gap-2"><input type="radio" name="quarterlyMeetings" value="No" className="h-5 w-5 accent-brand" required /> No</label>
           </div>
           <input name="quarterlyExplain" className={`${field} mt-2`} placeholder="If no, please explain" />
         </div>
         <div>
-          <p className={label}>Are you willing to participate in board committees or special projects as needed?</p>
+          <p className={label}>Are you willing to participate in board committees or special projects as needed? *</p>
           <div className="flex gap-6 text-sm">
-            <label className="flex min-h-[44px] items-center gap-2"><input type="radio" name="committees" value="Yes" className="h-5 w-5 accent-brand" defaultChecked /> Yes</label>
-            <label className="flex min-h-[44px] items-center gap-2"><input type="radio" name="committees" value="No" className="h-5 w-5 accent-brand" /> No</label>
+            <label className="flex min-h-[44px] items-center gap-2"><input type="radio" name="committees" value="Yes" className="h-5 w-5 accent-brand" required /> Yes</label>
+            <label className="flex min-h-[44px] items-center gap-2"><input type="radio" name="committees" value="No" className="h-5 w-5 accent-brand" required /> No</label>
           </div>
           <input name="committeesExplain" className={`${field} mt-2`} placeholder="If no, please explain" />
         </div>

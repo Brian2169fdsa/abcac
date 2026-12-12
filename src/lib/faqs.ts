@@ -1,3 +1,5 @@
+import { siteConfig } from "@/lib/site-config";
+
 export interface Faq {
   q: string;
   a: string;
@@ -19,7 +21,7 @@ export const FAQS: Faq[] = [
   },
   {
     q: "Is ABCAC certification recognized in other states?",
-    a: "Yes. ABCAC is a member of the International Certification & Reciprocity Consortium (IC&RC), which allows certified professionals to transfer their credentials to 57 other member boards across the U.S. and internationally through a formal reciprocity process.",
+    a: `Yes. ABCAC is a member of the International Certification & Reciprocity Consortium (IC&RC), which allows certified professionals to transfer their credentials to ${siteConfig.icrcMemberBoards} other member boards across the U.S. and internationally through a formal reciprocity process.`,
   },
   {
     q: "How do I start the certification process?",
@@ -64,3 +66,16 @@ export const TESTIMONIALS: Testimonial[] = [
     author: "A. Thompson, CPRS Applicant",
   },
 ];
+
+/**
+ * The small ordinal shown beside an FAQ question ("01", "02", … "12").
+ *
+ * The accordion used to build this as `0${i + 1}`, which reads correctly only
+ * for the first nine rows: the FAQ page concatenates FAQS + EXTRA_FAQS, so
+ * rows ten through twelve rendered as "010", "011" and "012". Zero-padding to
+ * a fixed two digits keeps every label two characters wide and leaves a list
+ * longer than 99 entries unpadded rather than truncated.
+ */
+export function faqNumberLabel(index: number): string {
+  return String(index + 1).padStart(2, "0");
+}

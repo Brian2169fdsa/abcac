@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { createSupabaseAdminClient } from "@/lib/supabase/server";
 import { checkRateLimit, getClientIp } from "@/lib/public-rate-limit";
@@ -8,6 +9,64 @@ export const runtime = "nodejs";
 interface Attachment {
   filename: string;
   content: string; // base64
+}
+
+/** One stored file, as recorded in contact_messages.attachments. */
+interface StoredAttachment {
+  name: string;
+  path: string;
+}
+
+/** Private bucket created by migration 063. */
+const ATTACHMENT_BUCKET = "board-applications";
+
+const MIME_BY_EXTENSION: Record<string, string> = {
+  pdf: "application/pdf",
+  doc: "application/msword",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+};
+
+function attachmentContentType(filename: string): string {
+  const extension = filename.split(".").pop()?.toLowerCase() ?? "";
+  return MIME_BY_EXTENSION[extension] ?? "application/octet-stream";
+}
+
+/**
+ * Store the submitted resume / references so the admin Inbox can link to them.
+ *
+ * The files used to exist only as Resend email attachments, which the console
+ * cannot read and which are lost whenever the (best-effort) email send fails.
+ * Uploading is likewise best-effort: a storage failure must never cost ABCAC
+ * the application itself, so this resolves to whatever it managed to store and
+ * the caller still persists the text summary.
+ */
+async function storeAttachments(
+  admin: ReturnType<typeof createSupabaseAdminClient>,
+  attachments: Attachment[],
+): Promise<StoredAttachment[]> {
+  if (!attachments.length) return [];
+  const folder = `${new Date().toISOString().slice(0, 10)}/${randomUUID()}`;
+  const stored: StoredAttachment[] = [];
+  for (const attachment of attachments) {
+    // Object-key hygiene: the submitted filename is attacker-controlled, so
+    // keep only safe characters and strip leading dots (".." / hidden names).
+    const safeName =
+      attachment.filename.replace(/[^a-zA-Z0-9._-]/g, "_").replace(/^\.+/, "").slice(-120) || "attachment";
+    try {
+      const { error } = await admin.storage
+        .from(ATTACHMENT_BUCKET)
+        .upload(`${folder}/${safeName}`, Buffer.from(attachment.content, "base64"), {
+          contentType: attachmentContentType(safeName),
+          upsert: false,
+        });
+      if (error) throw error;
+      stored.push({ name: attachment.filename, path: `${folder}/${safeName}` });
+    } catch (detail) {
+      // Logged for staff; the application is still recorded below.
+      console.error(`[api/board-application:store-attachment] ${String((detail as { message?: string })?.message ?? detail)}`);
+    }
+  }
+  return stored;
 }
 
 export async function POST(req: Request) {
@@ -80,18 +139,32 @@ export async function POST(req: Request) {
 
   // Source of truth: ALWAYS persist the text summary to contact_messages so the
   // admin Inbox has a record, regardless of the (best-effort) email outcome.
-  // NOTE: attachments (resume/references) are sent only in the email below — the
-  // persisted summary records their filenames but not their content.
+  // The resume and any references are uploaded to private storage first and
+  // indexed on the row, so the Inbox can link to the documents themselves.
   const message = `BOARD MEMBER APPLICATION\n\n${summaryRows.map(([k, v]) => `${k}: ${v ?? "—"}`).join("\n")}${
     validAttachments.length ? `\n\nAttachments submitted: ${validAttachments.map((a) => a.filename).join(", ")}` : ""
   }`;
   let persisted = false;
   try {
     const admin = createSupabaseAdminClient();
+    let storedAttachments: StoredAttachment[] = [];
+    try {
+      storedAttachments = await storeAttachments(admin, validAttachments);
+    } catch (detail) {
+      console.error(`[api/board-application:store-attachments] ${String((detail as { message?: string })?.message ?? detail)}`);
+    }
+    const row = { name: fullName, email, phone: phone ?? null, message };
     const { error } = await admin
       .from("contact_messages")
-      .insert({ name: fullName, email, phone: phone ?? null, message });
-    if (error) throw error;
+      .insert({ ...row, attachments: storedAttachments });
+    if (error) {
+      // Retry without the attachment index: a deployment that has not yet run
+      // migration 063 has no `attachments` column, and losing the links must
+      // never cost ABCAC the application.
+      console.error(`[api/board-application:persist-with-attachments] ${String(error.message ?? error)}`);
+      const { error: fallbackError } = await admin.from("contact_messages").insert(row);
+      if (fallbackError) throw fallbackError;
+    }
     persisted = true;
   } catch {
     // Persistence failed — fall through; we may still notify via email below.
