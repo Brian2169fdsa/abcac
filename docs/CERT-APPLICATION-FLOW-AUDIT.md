@@ -1,7 +1,7 @@
 # Certification application flow — code audit and test script
 
 **Audited:** 2026-12-12, against `main` at `ded1ceb`.
-**Corrected:** 2026-12-12, against `main` at `ccc21e7`. Four PRs merged after
+**Corrected:** 2026-12-12, against `main` at `d1bb07b`. Five PRs merged after
 this was written:
 
 - **#215** fixed the silent-write half of **D1**, which had been the most severe
@@ -16,10 +16,13 @@ this was written:
   field is now labelled for what it is and shows the member's view of it live,
   and nothing in this flow promises an email any more. Both findings below are
   struck through and record what the code says now.
-- **#244** added a per-application message thread, which is the answer to the
-  question §3 asks about D13: with no email on a status change, a member who
-  needs to ask about their application now has somewhere to ask that is tied to
-  the application itself (`src/app/(portal)/account/applications/[id]/page.tsx`).
+- **#244** and **#250** added a per-application message thread — the member's
+  end and ABCAC's end. That is the answer to the question §3 asks about D13:
+  with no email on a status change, a member who needs to ask about their
+  application now has somewhere to ask that is tied to the application itself
+  (`src/app/(portal)/account/applications/[id]/page.tsx`), and staff answer it
+  on the page they review it on. #250 also shifted the two citations into
+  `admin/applications/[id]/page.tsx`, both re-checked below.
 **Method:** code reading only. Nothing was run against production, no migration was
 applied, no member record was read or written. Where a statement depends on
 production state (an applied migration, a Vercel environment variable) it is
@@ -418,12 +421,15 @@ id, a read-only render of every form with the member's answers and the signers'
 annotations overlaid, and the outside-signer status list.
 **Status:** **PASS** for a digital packet. **BREAKS** for anything else: the page
 calls `notFound()` when `member_notes` does not parse as a digital packet
-(`[id]/page.tsx:24`), so a paper-upload row, a `cert_sync` row or a legacy
+(`[id]/page.tsx:27`), so a paper-upload row, a `cert_sync` row or a legacy
 imported application 404s here. (A paper packet that went through this workspace
 *does* parse — `submissionMode: "paper"` is still a digital packet blob — and
-renders the secure file link at `:45`.)
-**There is no field for a reviewer note on this page.** Still true after #215 —
-see the surviving half of defect **D1**.
+renders the secure file link at `:68`.)
+**There is still no `admin_notes` field on this page**, which is the surviving
+half of defect **D1**. #250 did add a message thread to it, so a reviewer can
+now write to the member from here — but that is a conversation, not the
+`admin_notes` the member's own page renders under "Note from ABCAC", and the
+two are different columns in different tables.
 
 ### Step 15 — Admin: set the status
 **What to do:** choose `under_review`, or `approved`, or `rejected`, press
@@ -512,12 +518,21 @@ and now returns `missedWrite(...)` instead of `ok: true`
 
 1. **The reviewer note cannot be written where the decision is made.**
    `applications.admin_notes` is still writable only from `/admin/members/[id]`
-   (`member-application-review.tsx` → `billing-actions.ts:231`), not from
+   (`member-application-review.tsx:78-87` → `billing-actions.ts:231`), not from
    `/admin/applications` or `/admin/applications/[id]`. So a reviewer who rejects
    a packet in the queue has no way to attach the note that the member's own page
    (`applications/page.tsx:66`) and the workspace
    (`digital-application-workspace.tsx:132`) both tell them to go and read. This
    is still live, and it is what makes step 17's rejected path read as BREAKS.
+
+   **Narrowed, not closed, by #250.** The detail page now carries the
+   application's message thread, so a reviewer who rejects a packet there can
+   tell the member why in the same visit. What they still cannot do from that
+   page is fill in the field the member's own page points them at: a thread
+   message and `admin_notes` are different columns, and the member's "Note from
+   ABCAC" block stays empty until somebody opens `/admin/members/[id]`. A
+   reviewer who writes only in the thread has told the member, and left the
+   page the member was told to read blank.
 2. **`ensureNotification`'s result is still discarded**
    (`app-status-control.tsx:52-56`), so a failed notification insert is silent.
    Much less serious now that the status write is verified first: the decision is
