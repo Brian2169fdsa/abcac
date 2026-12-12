@@ -73,6 +73,11 @@ describe("decideRequest", () => {
         return { data: { member_id: "m1", new_name: "Jane Q Doe" } };
       }
       if (table === "profiles" && op === "select") return { data: { email: null } };
+      // The profile write now reads its row back, because a PostgREST update
+      // that matches nothing is not an error — and a name that never reached
+      // the profile is the name the certificate keeps printing. A fixture that
+      // returns no row is the failure case, covered in tests/person-name.test.ts.
+      if (table === "profiles" && op === "update") return { data: { id: "m1" } };
       return { data: null };
     };
     setup({ user: { id: "admin1" }, callerRole: "admin", adminResult });
@@ -90,7 +95,8 @@ describe("decideRequest", () => {
     expect(upd.payload).not.toHaveProperty("decided_at");
     expect(upd.filters).toContainEqual({ col: "id", val: "r1" });
 
-    // Canonical profile name written: "Jane Q Doe" -> first "Jane", last "Q Doe".
+    // Canonical profile name written through the one shared rule in
+    // @/lib/person-name: "Jane Q Doe" -> first "Jane", middle "Q", last "Doe".
     const profUpd = adminRef.current!.callsFor("profiles", "update")[0];
     expect(profUpd.payload).toEqual({ first_name: "Jane", middle_name: "Q", last_name: "Doe" });
     expect(profUpd.filters).toContainEqual({ col: "id", val: "m1" });

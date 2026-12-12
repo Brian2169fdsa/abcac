@@ -170,7 +170,15 @@ describe("the preview label matches the email the server action actually sends",
     const occurrences = [...action.matchAll(new RegExp(DENIAL_NOTE_LABEL, "g"))];
     // One for name_change_requests, one for reciprocity_requests.
     expect(occurrences).toHaveLength(2);
-    expect(action).toContain("note ? { note } : null");
+    // The note reaches the audit details only when there IS one. The spelling
+    // moved when a second, independent marker joined it there —
+    // `profile_name_write`, set when an approved name change did not reach the
+    // member's profile — so `details` became a pair of spreads with a null
+    // when neither applies. tests/person-name.test.ts pins the payload itself.
+    expect(action).toContain("...(note ? { note } : {})");
+    expect(action).toContain("note || nameWriteFailed");
+    // Still null, not an empty object, when there is nothing to record.
+    expect(action).toMatch(/:\s*null,\n\s*\}\);/);
   });
 
   it("and the control hands the normalized reason to that action", () => {
