@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
+import Link from "next/link";
 import { MessageCircle, X, Loader2, Send, Sparkles, Paperclip } from "lucide-react";
 import { Markdown } from "@/components/assistant/markdown";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
@@ -215,14 +216,17 @@ export function ChatWidget({ surface }: { surface: Surface }) {
     return (
       <div className="fixed bottom-5 right-5 z-50 flex items-end gap-3">
         {isWebsite && (
-          <button
-            type="button"
-            onClick={() => setOpen(true)}
-            className="hidden max-w-56 rounded-xl border border-line bg-surface px-4 py-3 text-left shadow-lg sm:block"
+          /* Reaching a human is a DIFFERENT job from asking the AI: this tile
+             used to open the AI chat, so there was no route to staff at all. It
+             now goes to /contact, whose form posts to /api/contact and lands in
+             the admin Inbox. The AI assistant stays on the icon button. */
+          <Link
+            href="/contact"
+            className="hidden max-w-56 rounded-xl border border-line bg-surface px-4 py-3 text-left shadow-lg transition-colors hover:border-brand sm:block"
           >
             <span className="block text-sm font-semibold text-ink">Need help?</span>
             <span className="mt-0.5 block text-xs text-muted">Send a message to our team.</span>
-          </button>
+          </Link>
         )}
         <button
           type="button"

@@ -24,12 +24,14 @@ describe("portal routing", () => {
     expect(authHref("signup", "/account/testing")).toBe("/signup?next=%2Faccount%2Ftesting");
   });
 
+  // Destinations now carry the visitor's choice (package / exam mode / CEU
+  // tier) so it is not lost at sign-in — see tests/public-choice-params.test.ts.
   it("routes operational products to their owning portal workflow", () => {
-    expect(getProductPortalDestination("initial-certification-full-application-exam-fee")).toBe("/account/certification");
+    expect(getProductPortalDestination("initial-certification-full-application-exam-fee")).toBe("/account/certification?package=in_person");
     expect(getProductPortalDestination("certification-renewal-2-year-credential-renewal-fee")).toBe("/account/certification");
     expect(getProductPortalDestination("certification-sync")).toBe("/account/certification-sync");
     expect(getProductPortalDestination("icrc-reciprocity-transfer")).toBe("/account/requests");
-    expect(getProductPortalDestination("testing-for-licensure-with-azbbhe-remote-proctored-exam")).toBe("/account/testing");
+    expect(getProductPortalDestination("testing-for-licensure-with-azbbhe-remote-proctored-exam")).toBe("/account/testing?mode=remote");
     expect(getProductPortalDestination("printed-certificate-copy")).toBe("/account/payments?product=printed-certificate-copy");
   });
 
