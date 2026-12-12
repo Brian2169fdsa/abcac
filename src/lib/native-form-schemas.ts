@@ -441,7 +441,20 @@ export function missingRequiredNativeFields(schema: NativeFormSchema, annotation
     // Signer sections are completed by the invited signer, not the applicant.
     section.signerSection ? [] : (section.fields ?? [])
       .filter((field) => field.required && !(valueByFieldId.get(field.id) ?? "").length)
-      .map((field) => field.label),
+      // THE SECTION AS WELL AS THE LABEL. Nine of the fifteen schemas carry a
+      // required label that is not unique within the form: `initial-general` —
+      // form 1 of every initial packet, 28 required fields across 14 sections —
+      // has four required "Date" fields and four required "Signature" fields, in
+      // eight different sections. The caller joins these with "; ", so the label
+      // alone produced "Complete the required fields before confirming this
+      // form: Date; Date." and named nothing the member could go and find.
+      //
+      // The label comes FIRST because it is what the member is scanning for, and
+      // the section is parenthesised rather than joined with a dash because many
+      // section titles already contain " — " ("Documentation of Experience —
+      // Section I: Applicant Information"), which would make a dash-joined name
+      // ambiguous about where the section ends and the field begins.
+      .map((field) => `${field.label} (${section.title})`),
   );
 }
 
