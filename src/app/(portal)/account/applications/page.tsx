@@ -11,6 +11,11 @@ import { getWorkflowForApplication } from "@/lib/form-library";
 import { paymentsEnabled } from "@/lib/feature-flags";
 import { PaymentsPausedNotice } from "@/components/payments-paused-notice";
 import { formatDate as fmt } from "@/lib/format";
+// The ladder and the index this page has always drawn, now shared with the
+// staff console so the member and the administrator read the same stages off
+// the same tuple. Nothing about what this page renders changed: `STEPS` is
+// `APPLICATION_STAGES` and `stageIndex` is the same switch, default included.
+import { APPLICATION_STAGES, stageIndex } from "@/lib/application-stages";
 
 export const metadata = { title: "Application Status" };
 export const dynamic = "force-dynamic";
@@ -25,16 +30,7 @@ function title(s: string | null) {
   return (s ?? "").replace(/_/g, " ").replace(/\b\w/g, (l) => l.toUpperCase());
 }
 
-const STEPS = ["Submitted", "Under Review", "Approved"] as const;
-
-function stageIndex(status: string | null): number {
-  switch (status) {
-    case "submitted": return 0;
-    case "under_review": return 1;
-    case "approved": return 2;
-    default: return 0;
-  }
-}
+const STEPS = APPLICATION_STAGES;
 
 // Exact match only: a payment_submissions row whose linked_record_id is this
 // exact application, paid. (Every application-fee checkout requires this link
