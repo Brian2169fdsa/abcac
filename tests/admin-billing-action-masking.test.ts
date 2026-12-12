@@ -122,6 +122,20 @@ const BAD_DATE_RANGE = {
   hint: null,
 };
 
+/**
+ * 08006 connection_failure — the database did not answer at all.
+ *
+ * The shape behind both findings here. It is deliberately NOT a constraint or
+ * a typo: there is nothing for a staff member to correct and nothing it says
+ * about whether the row, or the caller's role, is what they think it is.
+ */
+const CONNECTION_LOST = {
+  code: "08006",
+  message: "could not connect to server: Connection refused",
+  details: null,
+  hint: null,
+};
+
 /** 42501 insufficient_privilege — an RLS refusal, which is nobody's typo. */
 const RLS_REFUSAL = {
   code: "42501",
@@ -137,11 +151,26 @@ type Pg = typeof MISSING_RELATION;
  * provider error; everything else succeeds, and every write that nothing
  * answers for lands one row (writesLand), because a zero-row write is its own
  * branch and not the subject here.
+ *
+ * `op` includes "select" because the READS are a subject too: the
+ * invoice-status pre-read and the caller's role read each used to discard
+ * their error, and the only way to pin that is to make the read fail.
+ *
+ * `caller` overrides the cookie-session side. `role` is what the `profiles`
+ * read answers with; `roleError` makes that read fail instead, which is the
+ * case `role_check_failed` exists for. `user: null` is no session at all.
  */
-function setup(fail?: { table: string; op: "update" | "delete"; error: Pg }) {
-  serverRef.current = makeClient({ id: "admin-1" }, (table) =>
-    table === "profiles" ? { data: { portal_role: "admin" } } : { data: null },
-  );
+function setup(
+  fail?: { table: string; op: "select" | "update" | "delete"; error: Pg },
+  caller: { user?: { id: string } | null; role?: string | null; roleError?: Pg } = {},
+) {
+  const user = caller.user === undefined ? { id: "admin-1" } : caller.user;
+  const role = caller.role === undefined ? "admin" : caller.role;
+  serverRef.current = makeClient(user, (table) => {
+    if (table !== "profiles") return { data: null };
+    if (caller.roleError) return { error: caller.roleError };
+    return { data: { portal_role: role } };
+  });
   const inner: ResultFor = (table, op): QueryResult => {
     if (fail && table === fail.table && op === fail.op) return { error: fail.error };
     // The invoice-status pre-read, and the document's storage-path lookup.
@@ -149,7 +178,20 @@ function setup(fail?: { table: string; op: "update" | "delete"; error: Pg }) {
     if (table === "documents" && op === "select") return { data: { file_path: "synthetic/doc.pdf" } };
     return { data: null };
   };
-  adminRef.current = makeClient({ id: "admin-1" }, writesLand(inner));
+  adminRef.current = makeClient(user, writesLand(inner));
+}
+
+/** The invoice-status pre-read answering "no such row for this member". */
+function setupNoInvoice() {
+  serverRef.current = makeClient({ id: "admin-1" }, (table) =>
+    table === "profiles" ? { data: { portal_role: "admin" } } : { data: null },
+  );
+  adminRef.current = makeClient(
+    { id: "admin-1" },
+    writesLand((table, op) =>
+      table === "invoices" && op === "select" ? { data: null } : { data: null },
+    ),
+  );
 }
 
 let logged: ReturnType<typeof vi.spyOn>;
@@ -355,11 +397,154 @@ describe("deleteDocument masks, and claims nothing it does not know", () => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
-// The two new sentences
+// The invoice-status pre-read — a read that did not answer is not a missing row
+//
+// supabase-js RESOLVES a failed query, so readInvoiceStatus's
+// `const { data } = await ...` saw no error and returned the same `undefined`
+// it returns for "no such row". Both callers map that to `invoice_not_found`,
+// whose sentence is "That invoice is no longer there. Reload the page." — a
+// claim about a row nobody had looked at, made to the one person whose job is
+// to correct the office's billing.
+//
+// Both directions below: the read-failure case must NOT say the invoice is
+// gone, and a genuinely missing invoice must STILL say so. A fix that made
+// every miss read as a database failure would be the same bug facing the other
+// way, and it is the one a careless `if (!current.ok) return read_failed`
+// would introduce.
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe("a failed invoice read is never reported as an invoice that is gone", () => {
+  for (const [name, run] of [
+    ["setInvoiceStatus", () => setInvoiceStatus(MEMBER, INVOICE, "paid")],
+    ["updateInvoice", () => updateInvoice(MEMBER, INVOICE, { amount: 25 })],
+  ] as const) {
+    it(`${name} answers read_failed, not invoice_not_found`, async () => {
+      setup({ table: "invoices", op: "select", error: CONNECTION_LOST });
+      const res = await run();
+      expect(res).toEqual({ ok: false, error: "read_failed" });
+      const shown = leaksNothing((res as { error: string }).error, CONNECTION_LOST);
+      // The sentence staff actually read must make no claim about the row.
+      expect(shown).not.toBe(adminActionMessage("invoice_not_found"));
+      expect(shown).not.toBe(adminActionMessage("not_found"));
+      expect(shown).not.toMatch(/no longer there|has been deleted|was deleted|does not exist/i);
+    });
+
+    it(`${name} writes nothing when the pre-read did not answer`, async () => {
+      // Fail closed. The whole point of the pre-read is to refuse a write it
+      // could not check, so a read failure must not fall through to the update.
+      setup({ table: "invoices", op: "select", error: CONNECTION_LOST });
+      await run();
+      expect(adminRef.current!.callsFor("invoices", "update")).toHaveLength(0);
+      expect(adminRef.current!.callsFor("admin_audit_log", "insert")).toHaveLength(0);
+    });
+
+    it(`${name} sends the real read failure to the server log`, async () => {
+      setup({ table: "invoices", op: "select", error: CONNECTION_LOST });
+      await run();
+      // Unquoted fragments: console.error escapes quotes in an object.
+      expect(logText()).toContain("could not connect");
+      expect(logText()).toContain("08006");
+      expect(logText()).toContain("admin/member:invoice-read");
+    });
+
+    it(`${name} STILL reports a genuinely missing invoice as missing`, async () => {
+      // The over-firing twin. `data: null` with NO error is the real "no such
+      // row for this member", and that sentence is the correct one there.
+      setupNoInvoice();
+      expect(await run()).toEqual({ ok: false, error: "invoice_not_found" });
+      expect(adminActionMessage("invoice_not_found")).toMatch(/no longer there/i);
+      expect(logText()).toBe("");
+    });
+
+    it(`${name} STILL goes through when the pre-read answers`, async () => {
+      // The other over-firing twin: a read branch added in front of a write is
+      // exactly where a working action gets broken by accident.
+      setup();
+      expect(await run()).toEqual({ ok: true });
+      expect(adminRef.current!.callsFor("invoices", "update")).toHaveLength(1);
+      expect(logText()).toBe("");
+    });
+  }
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// The caller's role read — "we could not check" is not "you are not allowed"
+//
+// requireCaller discarded the `profiles` error the same way, so a role lookup
+// that did not answer left `role` null, `isAdminRole(null)` false, and every
+// one of the four actions answered `forbidden`: "Your access level cannot make
+// this change. Ask an administrator." Said to an administrator, about their
+// own account, with the wrong next step attached.
+//
+// Failing closed is correct and is pinned below. Only the sentence moves.
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe("a failed role read is not reported as a refusal", () => {
+  const CALLS = [
+    ["setInvoiceStatus", () => setInvoiceStatus(MEMBER, INVOICE, "paid")],
+    ["updateInvoice", () => updateInvoice(MEMBER, INVOICE, { amount: 25 })],
+    ["setApplicationReview", () => setApplicationReview(MEMBER, APPLICATION, { admin_notes: "x" })],
+    ["deleteDocument", () => deleteDocument(MEMBER, DOCUMENT)],
+  ] as const;
+
+  for (const [name, run] of CALLS) {
+    it(`${name} answers role_check_failed, not forbidden`, async () => {
+      setup(undefined, { roleError: CONNECTION_LOST });
+      const res = await run();
+      expect(res).toEqual({ ok: false, error: "role_check_failed" });
+      const shown = leaksNothing((res as { error: string }).error, CONNECTION_LOST);
+      expect(shown).not.toBe(adminActionMessage("forbidden"));
+      // `forbidden` sends them to find a colleague; this one must not, because
+      // nobody has established that their access is the problem.
+      expect(shown).not.toMatch(/ask an administrator/i);
+      expect(shown).toMatch(/try again/i);
+    });
+
+    it(`${name} still fails CLOSED when the role read did not answer`, async () => {
+      setup(undefined, { roleError: CONNECTION_LOST });
+      await run();
+      // Not one call on the service-role client: the action returns before it
+      // is even constructed.
+      expect(adminRef.current!.calls).toHaveLength(0);
+    });
+
+    it(`${name} sends the real role-read failure to the server log`, async () => {
+      setup(undefined, { roleError: CONNECTION_LOST });
+      await run();
+      expect(logText()).toContain("could not connect");
+      expect(logText()).toContain("08006");
+      expect(logText()).toContain("admin/member:caller-role");
+    });
+
+    it(`${name} STILL forbids a caller whose role really is too low`, async () => {
+      // The over-firing twin. The role read ANSWERS, and it answers "member" —
+      // that is a refusal, and it must keep saying so.
+      setup(undefined, { role: "member" });
+      expect(await run()).toEqual({ ok: false, error: "forbidden" });
+      expect(adminRef.current!.calls).toHaveLength(0);
+      expect(logText()).toBe("");
+    });
+
+    it(`${name} STILL answers unauthorized with no session at all`, async () => {
+      setup(undefined, { user: null, role: null });
+      expect(await run()).toEqual({ ok: false, error: "unauthorized" });
+      expect(logText()).toBe("");
+    });
+  }
+
+  it("a real admin is still let through", async () => {
+    setup(undefined, { role: "admin" });
+    expect(await setInvoiceStatus(MEMBER, INVOICE, "paid")).toEqual({ ok: true });
+    expect(logText()).toBe("");
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// The four new sentences
 // ─────────────────────────────────────────────────────────────────────────────
 
 describe("the tokens these sites introduce read as staff copy", () => {
-  for (const token of ["amount_too_large", "invalid_date"]) {
+  for (const token of ["amount_too_large", "invalid_date", "read_failed", "role_check_failed"]) {
     it(`${token} has a sentence that names a next step`, () => {
       const shown = adminActionMessage(token);
       expect(shown).not.toBe(token);
@@ -371,6 +556,32 @@ describe("the tokens these sites introduce read as staff copy", () => {
       expect(shown).toMatch(/\.$/);
     });
   }
+});
+
+describe("the read-failure sentences are not the sentences they used to be", () => {
+  it("read_failed and invoice_not_found are different sentences", () => {
+    // If these ever collapse into one, the defect is back whatever the token
+    // says: the staff member is told the invoice is gone on a read nobody
+    // completed.
+    expect(adminActionMessage("read_failed")).not.toBe(adminActionMessage("invoice_not_found"));
+    expect(adminActionMessage("invoice_not_found")).toMatch(/no longer there/i);
+    expect(adminActionMessage("read_failed")).not.toMatch(/no longer there/i);
+  });
+
+  it("role_check_failed and forbidden are different sentences", () => {
+    expect(adminActionMessage("role_check_failed")).not.toBe(adminActionMessage("forbidden"));
+    expect(adminActionMessage("forbidden")).toMatch(/ask an administrator/i);
+    expect(adminActionMessage("role_check_failed")).not.toMatch(/ask an administrator/i);
+  });
+
+  it("neither of them is the generic sentence either", () => {
+    // The generic copy would be a regression in the other direction: it says
+    // "That change could not be saved", which is true but drops the one fact
+    // staff need — that nothing was established about the record or the caller.
+    for (const token of ["read_failed", "role_check_failed"]) {
+      expect(adminActionMessage(token), token).not.toBe(ADMIN_ACTION_FAILED);
+    }
+  });
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -405,14 +616,73 @@ describe("billing-actions.ts reads no provider message at any site", () => {
     expect(code()).not.toMatch(/\.\s*message\b/);
   });
 
-  it("masks at four writes and logs at both translate branches", () => {
+  it("masks at four writes and logs at every translate branch", () => {
     // Four `logAndMask` calls — one per write, including the fallback under
     // each translate branch — and a console.error beside each translation, so
     // no site can fail without the office getting a log line.
+    //
+    // Was `toBe(2)`: the two SQLSTATE translations at the writes
+    // (`amount_too_large`, `invalid_date`). It is four now because the two
+    // READS translate as well — `read_failed` in readInvoiceStatus and
+    // `role_check_failed` in requireCaller — and each logs the provider reason
+    // the same way. The count is the point: a translate branch that returned a
+    // token without logging would leave the office nothing to diagnose.
     expect((code().match(/logAndMask\(/g) ?? []).length).toBe(4);
-    expect((code().match(/console\.error\(/g) ?? []).length).toBe(2);
+    expect((code().match(/console\.error\(/g) ?? []).length).toBe(4);
     expect(code()).toContain("ADMIN_ACTION_FAILED");
     expect(code()).toContain("describeError(error)");
+  });
+
+  /**
+   * One function's text, so an absence assertion can be scoped to the read it
+   * is about.
+   *
+   * File-wide absence would be wrong here: deleteDocument's storage-path
+   * lookup is a THIRD `const { data } = await ...`, and that one is deliberate
+   * — it is wrapped in try/catch, marked best-effort, and its result only
+   * decides whether an object is cleaned out of the bucket. It makes no
+   * statement to a staff member, so it is not this change's subject and must
+   * not be banned by a rule aimed at the two reads that did.
+   */
+  function fnBody(name: string): string {
+    const src = code();
+    const at = src.indexOf(`async function ${name}(`);
+    expect(at, `${name} is no longer in this file`).toBeGreaterThan(-1);
+    const rest = src.slice(at + 1);
+    const end = rest.search(/\n(?:export async function|async function|function|type |const )/);
+    return rest.slice(0, end === -1 ? rest.length : end);
+  }
+
+  it("binds the error on BOTH reads, which is what made them lie", () => {
+    // The defect in one line each: `const { data } = await ...` resolves with
+    // `{ data: null, error }` on failure and binds nothing, so the failure was
+    // indistinguishable from an absent row / an absent role. Pinned as the
+    // destructures themselves, because that is where it has to be fixed — a
+    // later `if (error)` is unreachable if the error was never bound.
+    const invoiceRead = fnBody("readInvoiceStatus");
+    expect(invoiceRead).toContain("const { data, error } = await admin");
+    expect(invoiceRead).toContain('return { ok: false, error: "read_failed" }');
+    expect(invoiceRead).toContain('return { ok: false, error: "invoice_not_found" }');
+    // And it may not go back to dropping it.
+    expect(invoiceRead).not.toContain("const { data } = await admin");
+
+    const callerRead = fnBody("requireCaller");
+    expect(callerRead).toContain("const { data: profile, error } = await sb");
+    expect(callerRead).toContain('return { ok: false, error: "role_check_failed" }');
+    expect(callerRead).not.toContain("const { data: profile } = await sb");
+  });
+
+  it("still fails closed on a role read that did not answer", () => {
+    // The refusal has to come BEFORE the role gate, not instead of it: the
+    // sentence changed, the authorization did not. `isAdminRole` must still be
+    // the only thing that lets a caller past.
+    const roleCheck = code().indexOf('error: "role_check_failed"');
+    const adminClient = code().indexOf("createSupabaseAdminClient()", roleCheck);
+    expect(roleCheck).toBeGreaterThan(-1);
+    // Every gate still reads the role through isAdminRole.
+    expect((code().match(/isAdminRole\(caller\.role\)/g) ?? []).length).toBe(4);
+    // and the role-check refusal is inside requireCaller, above every action.
+    expect(adminClient).toBeGreaterThan(roleCheck);
   });
 
   it("decides on the SQLSTATE, never on the provider's prose", () => {
@@ -425,12 +695,23 @@ describe("billing-actions.ts reads no provider message at any site", () => {
 
   it("logs ids only, never a member's name or email", () => {
     // The rule missedWrite() in scoped-write.ts already follows.
+    //
+    // Was two lines, both at the writes, and both required to carry
+    // `member=${memberId}`. There are four now, and the fourth is the caller's
+    // role read, which happens before any member is in scope — it identifies
+    // the SIGNED-IN STAFF MEMBER instead, as `caller=${user.id}`. So the
+    // requirement is "names a subject by id", which is the rule that was
+    // actually meant, and the name/email ban below is unchanged and applies to
+    // all four.
     const logs = [...code().matchAll(/console\.error\(\s*`([^`]*)`/g)].map((m) => m[1]);
-    expect(logs.length).toBe(2);
+    expect(logs.length).toBe(4);
     for (const line of logs) {
       expect(line).not.toMatch(/email|first_name|last_name|\bname\b/i);
-      expect(line).toMatch(/member=\$\{memberId\}/);
+      expect(line, line).toMatch(/(?:member=\$\{memberId\}|caller=\$\{user\.id\})/);
     }
+    // Three of the four are about a member's record and still say which member.
+    expect(logs.filter((l) => /member=\$\{memberId\}/.test(l))).toHaveLength(3);
+    expect(logs.filter((l) => /caller=\$\{user\.id\}/.test(l))).toHaveLength(1);
   });
 });
 
