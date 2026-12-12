@@ -746,8 +746,12 @@ const ALLOWED_UNGUARDED: Record<string, string> = {
     "server ACTION, not a render: the member gets an explicit masked failure from logAndMask at :105, never an empty state.",
   "src/app/(portal)/account/certification-sync/save-certification-sync.ts:79":
     "server action pre-check; the same masked failure path as above.",
-  "src/app/(portal)/account/testing/testing-registration-form.tsx:86":
-    "client component reading its own auth user before checkout; failure surfaces inline on the form.",
+  // Line moved 86 -> 89 when the form gained its member-safe error imports.
+  // This allowlist is keyed by line number, so an unrelated edit above a listed
+  // read makes the entry stale AND the read look unguarded — two failures that
+  // name neither the edit nor its author. Worth making line-insensitive.
+  "src/app/(portal)/account/testing/testing-registration-form.tsx:89":
+    "client component reading its own auth user before checkout; a failed read yields no user and the next line throws MemberMessageError(\"Your session expired...\"), which the form shows inline — it cannot read as an empty state.",
   "src/app/(portal)/account/forms/actions.ts:104":
     "server action pre-check; every branch returns a masked sentence to the member.",
   "src/app/(portal)/account/forms/actions.ts:227":

@@ -6,6 +6,9 @@ import Link from "next/link";
 import { ArrowRight, CheckCircle2, Loader2, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
+import { checkoutErrorMessage, isSettledCheckoutError } from "@/lib/checkout-error-copy";
+import { logAndMask } from "@/lib/member-safe-error";
+import { MemberMessageError } from "@/lib/member-message-error";
 import { ACCOMMODATION_OPTIONS, CREDENTIAL_OPTIONS, EXAM_OPTIONS, type TestingMode } from "@/lib/testing-requests";
 import { attachAzbbheLetter, attachTestingDocuments, createTestingRequest, type TestingRequestInput } from "./actions";
 
@@ -79,19 +82,19 @@ export function TestingRegistrationForm({ defaults, initialMode }: { defaults: P
     if (!result.ok) { setError(result.error); setResumeId(result.duplicateId ?? null); setLoading(false); return; }
     try {
       const supportingFiles = data.getAll("supportingDocuments").filter((item): item is File => item instanceof File && item.size > 0);
-      if (supportingFiles.length > 10) throw new Error("Upload no more than 10 supporting files.");
-      if (supportingFiles.some((file) => file.size > 10 * 1024 * 1024)) throw new Error("Each supporting file must be under 10MB.");
+      if (supportingFiles.length > 10) throw new MemberMessageError("Upload no more than 10 supporting files.");
+      if (supportingFiles.some((file) => file.size > 10 * 1024 * 1024)) throw new MemberMessageError("Each supporting file must be under 10MB.");
       if (azbbheLetter || supportingFiles.length) {
         const supabase = createSupabaseBrowserClient();
         const { data: auth } = await supabase.auth.getUser();
-        if (!auth.user) throw new Error("Your session expired. Sign in and resume payment from Exam Registration.");
+        if (!auth.user) throw new MemberMessageError("Your session expired. Sign in and resume payment from Exam Registration.");
         if (azbbheLetter) {
           const safeName = azbbheLetter.name.replace(/[^a-zA-Z0-9._-]/g, "-");
           const path = `${auth.user.id}/testing/${result.id}/azbbhe-${crypto.randomUUID()}-${safeName}`;
           const { error: letterError } = await supabase.storage.from("member-documents").upload(path, azbbheLetter);
           if (letterError) throw letterError;
           const attachedLetter = await attachAzbbheLetter(result.id, { name: azbbheLetter.name, path });
-          if (!attachedLetter.ok) throw new Error(attachedLetter.error ?? "Could not attach your AZBBHE approval letter.");
+          if (!attachedLetter.ok) throw new MemberMessageError(attachedLetter.error ?? "Could not attach your AZBBHE approval letter.");
         }
         const uploaded: { name: string; path: string }[] = [];
         for (const file of supportingFiles) {
@@ -103,7 +106,7 @@ export function TestingRegistrationForm({ defaults, initialMode }: { defaults: P
         }
         if (uploaded.length) {
           const attached = await attachTestingDocuments(result.id, uploaded);
-          if (!attached.ok) throw new Error(attached.error ?? "Could not attach supporting documents.");
+          if (!attached.ok) throw new MemberMessageError(attached.error ?? "Could not attach supporting documents.");
         }
       }
       if (!paymentsEnabled) {
@@ -115,11 +118,40 @@ export function TestingRegistrationForm({ defaults, initialMode }: { defaults: P
       const response = await fetch("/api/stripe/checkout", {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ testingRequestId: result.id }),
       });
-      const checkout = await response.json();
-      if (!response.ok || !checkout.url) throw new Error(checkout.error ?? "checkout_failed");
+      const checkout = await response.json().catch(() => ({}));
+      if (!response.ok || !checkout.url) {
+        // The route answers with a machine code (`already_paid`,
+        // `price_not_found`, `workflow_required`, …). It is for this client,
+        // never for the member, and the shared helper is what the other three
+        // pay buttons use. Resuming is the right advice for most codes but
+        // NOT for a record the guard just refused as settled: pointing a
+        // member back at the button there invites the second charge.
+        const settled = isSettledCheckoutError(checkout.error);
+        setError(
+          checkoutErrorMessage(checkout.error, {
+            alreadyPaid:
+              "This exam registration has already been paid. Open Exam Registration to see its status.",
+            fallback:
+              "Your request was saved, but payment could not start. Open Exam Registration from your portal to try again.",
+          }) + (settled ? "" : " Your request was saved; you can resume from Exam Registration."),
+        );
+        setLoading(false);
+        return;
+      }
       window.location.href = checkout.url;
     } catch (checkoutError) {
-      setError(checkoutError instanceof Error ? `${checkoutError.message} Your request was saved; you can resume from Exam Registration.` : "Your request was saved, but payment could not start. Open Exam Registration from your portal to try again.");
+      // A Supabase Storage failure lands here as a provider error object, and
+      // its text must not reach the screen — logAndMask puts it in the browser
+      // console instead. Only copy we marked as ours is shown verbatim.
+      setError(
+        checkoutError instanceof MemberMessageError
+          ? `${checkoutError.message} Your request was saved; you can resume from Exam Registration.`
+          : logAndMask(
+              "account/testing:registration_upload",
+              checkoutError,
+              "Your request was saved, but we could not finish attaching your files or start payment. Open Exam Registration from your portal to try again.",
+            ),
+      );
       setLoading(false);
     }
   }
