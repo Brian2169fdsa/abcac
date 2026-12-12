@@ -447,6 +447,19 @@ export function invoicesOutstandingCents(invoices: InvoiceFigureRow[]): number {
  * clicks "Pay invoice" (migration 068) and the webhook stamps
  * `stripe_payment_intent` when the money lands, so a PAID invoice with neither
  * was marked paid by hand — an office cheque with no `payments` row behind it.
+ *
+ * BOTH columns are checked on purpose. `invoices.stripe_payment_intent` has
+ * existed since migration 001 and is live; `invoices.stripe_session_id` arrives
+ * with migration 068, which production has NOT run yet
+ * (APPLY-PENDING-MIGRATIONS.sql). Reading whichever is present means this is
+ * correct before and after that migration: `select("*")` simply does not return
+ * a column that does not exist, and the payment-intent half carries it today.
+ *
+ * KNOWN EDGE (flagged, not papered over): the webhook writes
+ * `String(session.payment_intent ?? "")`, so a Checkout session that carries no
+ * payment intent — a zero-amount or subscription-mode session — stamps an empty
+ * string. Until 068 is applied such an invoice reads as hand-marked and would
+ * be added on top of its own payment row. Applying 068 closes it.
  */
 export function invoiceSettledThroughStripe(invoice: InvoiceFigureRow): boolean {
   return (

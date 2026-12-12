@@ -77,7 +77,7 @@ export function MemberInvoicesPanel({
         <div className="rounded-xl border border-line bg-surface p-5">
           <div className="text-xs font-semibold uppercase tracking-wide text-muted">Total paid</div>
           <div className="mt-1 font-display text-2xl font-bold text-brand">{money(totalPaid)}</div>
-          <div className="mt-1 text-sm text-muted">across invoices &amp; payments</div>
+          <div className="mt-1 text-sm text-muted">money received, net of refunds</div>
         </div>
         <div className="rounded-xl border border-line bg-surface p-5">
           <div className="text-xs font-semibold uppercase tracking-wide text-muted">Invoices on file</div>

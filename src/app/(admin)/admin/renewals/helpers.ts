@@ -5,10 +5,12 @@
 
 import {
   STAGE_META,
+  type InvoiceInput,
   type RenewalPipeline,
   type RenewalRow,
   type RenewalStage,
 } from "@/lib/renewals";
+import { countsTowardRevenue, type PaymentFigureRow } from "@/lib/figures";
 
 /** The actionable pipeline stages, in display order. "current" is excluded. */
 export const ACTIONABLE_STAGES: RenewalStage[] = [
@@ -72,4 +74,40 @@ export function stageTabs(
       count: pipeline.counts[s],
     })),
   ];
+}
+
+// ── Self-serve renewal fees ──────────────────────────────────────────────────
+
+/** A `payments` row as the renewals page selects it. */
+export interface RenewalPaymentRow extends PaymentFigureRow {
+  member_id?: string | null;
+  product_name?: string | null;
+}
+
+/**
+ * Turn paid portal renewal fees into pipeline "invoices", so a member who
+ * renewed by paying online advances past `invoiced` without staff having issued
+ * an invoice by hand.
+ *
+ * THE FILTER LIVES HERE. This was the one revenue read on the site still taking
+ * `payments` at face value, so the seeded `cs_demo_*` fabrications were being
+ * credited to "Collected renewal revenue" and fabricated members were showing
+ * as paid-processing. It uses the one shared predicate (`countsTowardRevenue`
+ * → `isRealPayment`, src/lib/figures.ts) that every other read site uses, and
+ * it is a pure function in this file rather than inline in page.tsx so a test
+ * can pin it — the page is a server component and cannot be rendered here.
+ */
+export function selfServeRenewalInvoices(payments: RenewalPaymentRow[]): InvoiceInput[] {
+  return payments
+    .filter((payment) => countsTowardRevenue(payment))
+    .map((payment) => ({
+      member_id: payment.member_id ?? null,
+      invoice_number: "Stripe checkout",
+      // `buildRenewalPipeline` recognises a renewal invoice by its description,
+      // so the fallback must contain the word "renewal".
+      description: payment.product_name ?? "Certification renewal fee",
+      amount_cents: payment.amount_cents ?? null,
+      status: "paid",
+      created_at: payment.created_at ?? null,
+    }));
 }

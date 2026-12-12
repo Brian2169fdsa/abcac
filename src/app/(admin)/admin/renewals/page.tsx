@@ -15,13 +15,14 @@ import {
   feeStatusForRecords,
   type FeeStatus,
 } from "@/lib/payment-linkage";
-import { countsTowardRevenue, type PaymentFigureRow } from "@/lib/figures";
 import {
   parseStageFilter,
   rowsForStage,
+  selfServeRenewalInvoices,
   stageTabs,
   urgencyColorClass,
   relativeDays,
+  type RenewalPaymentRow,
 } from "./helpers";
 
 export const dynamic = "force-dynamic";
@@ -129,18 +130,12 @@ export default async function AdminRenewalsPage({
     return feeStatusFor(renewalFeeByApplication, application.id);
   }
 
-  // Real money only. The 63 pre-existing `payments` rows are seeded `cs_demo_`
-  // fabrications; counting them here credited renewals nobody paid for.
-  const selfServeRenewals: InvoiceInput[] = (renewalPaymentsData.data ?? [])
-    .filter((payment: any) => countsTowardRevenue(payment as PaymentFigureRow))
-    .map((payment: any) => ({
-      member_id: payment.member_id,
-      invoice_number: "Stripe checkout",
-      description: payment.product_name ?? "Certification renewal fee",
-      amount_cents: payment.amount_cents,
-      status: "paid",
-      created_at: payment.created_at,
-    }));
+  // Real money only — seeded `cs_demo_*` fabrications credited renewals nobody
+  // paid for. The filter is in ./helpers (selfServeRenewalInvoices) so a test
+  // can pin it; this page is a server component and cannot be rendered in one.
+  const selfServeRenewals = selfServeRenewalInvoices(
+    (renewalPaymentsData.data ?? []) as RenewalPaymentRow[],
+  );
   const invoices = [...((invoicesData.data ?? []) as InvoiceInput[]), ...selfServeRenewals];
   const profiles = (profilesData.data ?? []) as ProfileInput[];
 
@@ -171,8 +166,12 @@ export default async function AdminRenewalsPage({
           <StatCard label="Invoiced" value={counts.invoiced} />
           <StatCard label="Paid — processing" value={counts.paid_processing} />
           <StatCard label="Renewed" value={counts.renewed} />
-          <StatCard label="Outstanding renewal revenue" value={formatCents(outstandingCents)} />
-          <StatCard label="Collected renewal revenue" value={formatCents(collectedCents)} />
+          {/* Both figures are all-time totals over renewal invoices and paid
+              portal renewal fees, each counted once (src/lib/renewals.ts). The
+              period is in the label because "Collected renewal revenue" with no
+              period reads as "this year" to anyone shown this page. */}
+          <StatCard label="Outstanding renewal revenue (all time)" value={formatCents(outstandingCents)} />
+          <StatCard label="Collected renewal revenue (all time)" value={formatCents(collectedCents)} />
         </div>
       </section>
 

@@ -40,16 +40,34 @@ import path from "node:path";
 import { describe, it, expect } from "vitest";
 
 import { loadSchema, resolveEmbed } from "./helpers/db-schema";
-import { extractQueries, parseSelectList, type Query } from "./helpers/supabase-queries";
+import {
+  extractQueries,
+  parseLogicalFilter,
+  parseSelectList,
+  type Query,
+} from "./helpers/supabase-queries";
 import { PROFILE_EMBEDS } from "@/lib/profile-embed";
 
 const ROOT = path.join(__dirname, "..");
 
-/** The admin console: its routes, its components, and its API routes. */
+/**
+ * What gets scanned.
+ *
+ * It started as the admin route tree, the admin components and the admin API
+ * routes — and missed a real one: `src/lib/admin-analytics.ts` selected
+ * `created_at` from `ceu_records`, which has `submitted_at` and has never had a
+ * `created_at`. The whole select 400s, so every CEU trend on the AI Agent
+ * workspace read zero. It sat outside the scan because the query lives in a
+ * shared library module, not in a page.
+ *
+ * So the scan is the whole application now. A query is checkable wherever it
+ * is written, the parse is cheap, and the alternative is a list of directories
+ * that has to be remembered every time a query moves into a helper.
+ */
 const SCANNED_ROOTS = [
-  "src/app/(admin)",
-  "src/components/admin",
-  "src/app/api/admin",
+  "src/app",
+  "src/components",
+  "src/lib",
 ];
 
 function walk(dir: string): string[] {
@@ -86,13 +104,13 @@ const QUERIES: Query[] = FILES.flatMap((file) => extractQueries(file));
 
 describe("the scan itself reaches the console", () => {
   it("found the admin sources", () => {
-    // A refactor that moves the console must move this list, not silently
-    // reduce the test to checking nothing.
-    expect(FILES.length).toBeGreaterThan(80);
+    // A refactor that moves the code must move this list, not silently reduce
+    // the test to checking nothing.
+    expect(FILES.length).toBeGreaterThan(250);
   });
 
   it("found the queries in them", () => {
-    expect(QUERIES.length).toBeGreaterThan(200);
+    expect(QUERIES.length).toBeGreaterThan(400);
   });
 
   it("parsed a schema worth checking against", () => {
@@ -204,6 +222,12 @@ describe("no admin query hides its columns behind an expression", () => {
       // .eq(column, true) — `column` comes from the AUDIENCES map, whose two
       // values are checked against notification_preferences just below.
       "src/app/api/admin/announcements/route.ts — notification_preferences.eq()",
+      // .or(buildMemberSearchFilter(q)) again — the AI agent's find_member uses
+      // the same builder as the admin search page, on purpose.
+      "src/lib/assistant/admin-tools.ts — profiles.or()",
+      // .eq(column, value) over a literal list of three Stripe reference
+      // columns, which are checked against `payments` just below.
+      "src/app/api/stripe/webhook/route.ts — payments.eq()",
     ]);
 
     const opaque = QUERIES.flatMap((q) =>
@@ -348,6 +372,50 @@ describe("the one computed admin filter still names real columns", () => {
     const prefs = loadSchema().tables.get("notification_preferences")!;
     for (const column of columns) {
       expect(prefs.has(column), `notification_preferences.${column}`).toBe(true);
+    }
+  });
+});
+
+describe("the other computed filters also name real columns", () => {
+  it("the Stripe webhook's payment-lookup columns exist on payments", () => {
+    // The webhook tries three Stripe references in turn, from a literal array,
+    // so the column names are in TypeScript and the scan cannot read them. A
+    // renamed reference column would make refund and dispute events silently
+    // match no payment — the money would move in Stripe and the ledger would
+    // not follow.
+    const source = readFileSync(
+      path.join(ROOT, "src/app/api/stripe/webhook/route.ts"),
+      "utf8",
+    );
+    const block = /const attempts: Array<\[string, string\]> = \[\];([\s\S]*?)\n\s*for \(/.exec(
+      source,
+    );
+    expect(block, "the attempts list has moved — re-point this test").not.toBeNull();
+    const columns = [...block![1].matchAll(/push\(\["([a-z_]+)"/g)].map((m) => m[1]);
+    expect(columns.length).toBe(3);
+
+    const payments = loadSchema().tables.get("payments")!;
+    for (const column of columns) {
+      expect(payments.has(column), `payments.${column}`).toBe(true);
+    }
+  });
+
+  it("buildMemberSearchFilter only ever names profiles columns", async () => {
+    // Used by the admin search page AND the AI agent's find_member, so one
+    // wrong column name there breaks member lookup in two places at once.
+    const { buildMemberSearchFilter } = await import("@/lib/member-search");
+    const filter = buildMemberSearchFilter("ada lovelace", { extraColumns: ["cert_number"] });
+    expect(filter).toBeTruthy();
+
+    const profiles = loadSchema().tables.get("profiles")!;
+    const legacy = loadSchema().tables.get("legacy_members")!;
+    for (const column of parseLogicalFilter(filter!)) {
+      // `cert_number` is passed in by the legacy-roster page, which queries
+      // legacy_members rather than profiles.
+      expect(
+        profiles.has(column) || legacy.has(column),
+        `${column} is on neither profiles nor legacy_members`,
+      ).toBe(true);
     }
   });
 });

@@ -122,8 +122,15 @@ describe("/admin/renewals counts only real renewal money", () => {
   const page = source("src/app/(admin)/admin/renewals/page.tsx");
 
   it("reads the session id and filters the payments it folds in", () => {
-    expect(page).toContain("countsTowardRevenue(");
+    // The filter itself moved out of the page and into ./helpers, so that it is
+    // a pure function a test can call (this page is a server component and
+    // cannot be rendered under the node-only vitest setup). The page must still
+    // select the session id and must route its payments through that helper
+    // rather than folding them in raw.
     expect(page).toContain("stripe_session_id");
+    expect(page).toContain("selfServeRenewalInvoices(");
+    const helpers = source("src/app/(admin)/admin/renewals/helpers.ts");
+    expect(helpers).toContain("countsTowardRevenue(");
   });
 
   it("drops a seeded cs_demo_ renewal payment and keeps a real one", () => {

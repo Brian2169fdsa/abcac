@@ -6,6 +6,8 @@ import {
   relativeDays,
   stageTabs,
   ACTIONABLE_STAGES,
+  selfServeRenewalInvoices,
+  type RenewalPaymentRow,
 } from "@/app/(admin)/admin/renewals/helpers";
 import {
   buildRenewalPipeline,
@@ -148,5 +150,85 @@ describe("stageTabs", () => {
     expect(byKey.invoiced).toBe(1);
     expect(byKey.paid_processing).toBe(0);
     expect(byKey.renewed).toBe(0);
+  });
+});
+
+// ── selfServeRenewalInvoices ─────────────────────────────────────────────────
+//
+// The renewals page's "Collected renewal revenue" card was the figure the audit
+// caught adding fabricated money. These pin the filter that stops it. Every
+// fixture is synthetic: made-up member ids, made-up amounts, made-up session
+// ids — no real member or charge data.
+
+describe("selfServeRenewalInvoices", () => {
+  const RENEWAL_SLUG_NAME = "Certification Renewal — 2 Year Credential Renewal Fee";
+  const pay = (over: Partial<RenewalPaymentRow> = {}): RenewalPaymentRow => ({
+    member_id: "member-syn-1",
+    product_name: RENEWAL_SLUG_NAME,
+    amount_cents: 15000,
+    status: "paid",
+    created_at: "2026-06-01T00:00:00Z",
+    stripe_session_id: "cs_live_syn1",
+    ...over,
+  });
+
+  it("keeps a real paid renewal fee", () => {
+    const out = selfServeRenewalInvoices([pay()]);
+    expect(out).toHaveLength(1);
+    expect(out[0].member_id).toBe("member-syn-1");
+    expect(out[0].amount_cents).toBe(15000);
+    expect(out[0].status).toBe("paid");
+  });
+
+  it("DROPS the seeded demo fabrications — the bug this filter exists for", () => {
+    expect(selfServeRenewalInvoices([pay({ stripe_session_id: "cs_demo_syn2" })])).toEqual([]);
+  });
+
+  it("drops a NEW flavour of fake without needing a new rule", () => {
+    expect(selfServeRenewalInvoices([pay({ stripe_session_id: "cs_sample_syn3" })])).toEqual([]);
+    expect(selfServeRenewalInvoices([pay({ stripe_session_id: "seed-1" })])).toEqual([]);
+  });
+
+  it("drops a row with no Stripe reference at all", () => {
+    expect(selfServeRenewalInvoices([pay({ stripe_session_id: null })])).toEqual([]);
+  });
+
+  it("drops anything that is not paid", () => {
+    for (const status of ["unpaid", "refunded", "cancelled", null]) {
+      expect(selfServeRenewalInvoices([pay({ status })])).toEqual([]);
+    }
+  });
+
+  it("keeps a subscription renewal, whose session column holds an invoice id", () => {
+    expect(selfServeRenewalInvoices([pay({ stripe_session_id: "in_syn4" })])).toHaveLength(1);
+  });
+
+  it("falls back to a description containing 'renewal' so the pipeline sees it", () => {
+    // buildRenewalPipeline recognises a renewal invoice by its description.
+    const out = selfServeRenewalInvoices([pay({ product_name: null })]);
+    expect(out[0].description?.toLowerCase()).toContain("renewal");
+  });
+
+  it("keeps fabricated money out of 'Collected renewal revenue' end to end", () => {
+    const syntheticCerts: CertInput[] = [
+      { member_id: "member-syn-1", cert_type: "CADC", cert_number: "SYN-1", status: "active", expiration_date: iso(30) },
+      { member_id: "member-syn-2", cert_type: "CADC", cert_number: "SYN-2", status: "active", expiration_date: iso(30) },
+    ];
+    const fees = [
+      pay({ member_id: "member-syn-1", amount_cents: 15000, stripe_session_id: "cs_live_syn1" }),
+      pay({ member_id: "member-syn-2", amount_cents: 8825, stripe_session_id: "cs_demo_syn2" }),
+    ];
+    const pipeline = buildRenewalPipeline(
+      syntheticCerts,
+      selfServeRenewalInvoices(fees),
+      [
+        { id: "member-syn-1", first_name: "A", last_name: "B", email: null },
+        { id: "member-syn-2", first_name: "C", last_name: "D", email: null },
+      ],
+      NOW,
+    );
+    expect(pipeline.collectedCents).toBe(15000); // not 15000 + 8825
+    // And the fabricated payer is not shown to staff as having paid.
+    expect(pipeline.counts.paid_processing).toBe(1);
   });
 });

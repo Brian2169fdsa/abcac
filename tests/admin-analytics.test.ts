@@ -115,7 +115,10 @@ describe("computeTrends", () => {
         invoices: [{ amount_cents: 10000, status: "paid", paid_at: "2026-06-03" }],
         payments: [{ amount_cents: 2000, status: "paid", created_at: "2026-06-09", stripe_session_id: "cs_live_syn05" }],
         profiles: [{ created_at: "2026-06-01" }],
-        ceus: [{ completion_date: "2026-05-01" }, { created_at: "2026-06-12" }],
+        // ceu_records has no created_at — migration 001 calls the insert
+        // timestamp `submitted_at`. The fixture used the column that does not
+        // exist, which is how the live query selecting it went unnoticed.
+        ceus: [{ completion_date: "2026-05-01" }, { submitted_at: "2026-06-12" }],
       },
       12,
       NOW,
