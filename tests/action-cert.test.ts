@@ -1,3 +1,4 @@
+import { REVOKE_REASON_MAX } from "@/lib/cert-revocation";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { makeClient, type ResultFor, type QueryResult } from "./helpers/supabase-fake";
 
@@ -16,7 +17,6 @@ import {
   setCertStatus,
   toggleCertSync,
   revokeCertification,
-  REVOKE_REASON_MAX,
 } from "@/app/(admin)/admin/members/[id]/cert-actions";
 
 beforeEach(() => {
