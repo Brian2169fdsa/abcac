@@ -1,9 +1,13 @@
 "use client";
 
+import { logAndMask } from "@/lib/member-safe-error";
+import { useCanWrite, ReadOnlyNotice } from "@/components/admin/admin-capabilities";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
+
+const SAVE_FAILED = "That could not be saved. Please try again, and contact ABCAC if it keeps happening.";
 
 const field =
   "h-11 w-full rounded-lg border border-line bg-bg px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";
@@ -32,7 +36,7 @@ function addMonthsISO(dateISO: string, months: number): string {
   return d.toISOString().slice(0, 10);
 }
 
-export function IssueCertForm({
+function IssueCertFormControl({
   members,
   defaultMemberId,
   pendingApplications = [],
@@ -132,7 +136,7 @@ export function IssueCertForm({
         .single();
 
       if (error) {
-        setMsg("Failed: " + error.message);
+        setMsg(logAndMask("admin-issue-cert", error, SAVE_FAILED));
         setIsError(true);
         return;
       }
@@ -241,4 +245,17 @@ export function IssueCertForm({
       <Button type="submit" disabled={busy}>Issue Certification</Button>
     </form>
   );
+}
+
+/**
+ * Write gate. Calls the one hook unconditionally and then mounts the control or
+ * the notice, so IssueCertFormControl's own hook order is untouched. The limited-staff
+ * tier holds SELECT-only RLS policies: its writes here would fail, and an
+ * UPDATE would fail SILENTLY (no rows matched, no error), so the control is not
+ * drawn for it at all.
+ */
+export function IssueCertForm(props: React.ComponentProps<typeof IssueCertFormControl>) {
+  const canWrite = useCanWrite();
+  if (!canWrite) return <ReadOnlyNotice action="Issuing credentials" />;
+  return <IssueCertFormControl {...props} />;
 }

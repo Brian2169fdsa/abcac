@@ -32,13 +32,16 @@ const MAX_TERMS = 4;
 /**
  * Strip everything that is PostgREST `or=` syntax or an ILIKE wildcard.
  *
- * Removed: `, ( ) . : " \` (filter grammar) and `% _` (wildcards, which would
- * otherwise let a typed `%` match every row). Whitespace is collapsed. What
- * survives is plain text safe to drop between two `%` in an `ilike`.
+ * Removed: `, ( ) . : " \` (filter grammar) and `% _ *` (wildcards). `*` matters
+ * as much as `%`: PostgREST documents `*` as the wildcard for its `like`/`ilike`
+ * operators ("use * in place of %") and expands it server-side, so a query of
+ * `*` would otherwise reach Postgres as `ILIKE '%%%'` and match every member —
+ * the exact widening this function exists to prevent. Whitespace is collapsed.
+ * What survives is plain text safe to drop between two `%` in an `ilike`.
  */
 export function sanitizeSearchTerm(raw: string): string {
   return raw
-    .replace(/[,().:"'\\%_]/g, " ")
+    .replace(/[,().:"'\\%_*]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
 }

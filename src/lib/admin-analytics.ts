@@ -34,8 +34,16 @@ export interface AdminKpis {
   revenueYtdCents: number;
   /** Paid invoices. BILLING, NOT REVENUE — overlaps the payments above. */
   invoicesPaidCents: number;
-  /** Cents of fabricated `cs_demo_` rows kept out of the revenue figures. */
+  /**
+   * ALL-TIME cents of fabricated `cs_demo_` rows kept out of every revenue
+   * figure. Deliberately not year-scoped: it answers "how much phantom money is
+   * in the table?", which has one answer, and the Finance page reports the same
+   * all-time total. A year-scoped value here would have made the AI Agent and
+   * Finance disagree about a single named quantity.
+   */
   excludedFabricatedCents: number;
+  /** How many fabricated rows that total covers, all-time. */
+  excludedFabricatedCount: number;
   /** Total open items needing staff attention. */
   openItems: number;
 }
@@ -115,6 +123,9 @@ export function computeKpis(args: {
   const payments = args.payments as PaymentFigureRow[];
   const mtd = computeRevenue(payments, inMonth(ym));
   const ytd = computeRevenue(payments, inYear(year));
+  // No window: the fabricated-row total is an all-time property of the table,
+  // and must match what the Finance page shows for it.
+  const allTime = computeRevenue(payments);
 
   return {
     certsYtd,
@@ -125,7 +136,8 @@ export function computeKpis(args: {
     revenueMtdCents: mtd.netCents,
     revenueYtdCents: ytd.netCents,
     invoicesPaidCents: invoicesMarkedPaidCents(args.invoices),
-    excludedFabricatedCents: ytd.excludedFabricatedCents,
+    excludedFabricatedCents: allTime.excludedFabricatedCents,
+    excludedFabricatedCount: allTime.excludedFabricatedCount,
     openItems: args.needsAttention.total,
   };
 }

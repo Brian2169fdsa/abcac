@@ -1,16 +1,22 @@
 "use client";
 
+import { useCanWrite, ReadOnlyNotice } from "@/components/admin/admin-capabilities";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
+import { logAndMask } from "@/lib/member-safe-error";
 import { sendApprovalCredentialsEmail } from "@/app/(admin)/admin/approvals/approve-account";
+
+const APPROVE_FAILED = "This account could not be approved. Please try again, and contact ABCAC if it keeps happening.";
+const REJECT_FAILED = "This account could not be rejected. Please try again, and contact ABCAC if it keeps happening.";
 
 // Approve/reject a new member account. On approval, the member's self-reported
 // certifications are activated, and the member is emailed via admin-notify.
-export function AccountApprovalActions({ memberId }: { memberId: string }) {
+function AccountApprovalActionsControl({ memberId }: { memberId: string }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
 
   async function notify(subject: string, message: string) {
     try {
@@ -26,12 +32,13 @@ export function AccountApprovalActions({ memberId }: { memberId: string }) {
 
   async function approve() {
     setBusy(true);
+    setNotice(null);
     try {
       const supabase = createSupabaseBrowserClient();
       const { error } = await supabase.from("profiles")
         .update({ account_status: "approved", account_reviewed_at: new Date().toISOString(), account_review_notes: null })
         .eq("id", memberId);
-      if (error) { alert("Approve failed: " + error.message); return; }
+      if (error) { setNotice(logAndMask("admin-approve-account", error, APPROVE_FAILED)); return; }
       await supabase.from("certifications").update({ status: "active" }).eq("member_id", memberId).eq("status", "pending");
       notify("Your ABCAC account is approved", "Welcome! Your member portal account has been approved. You can now sign in and access the full portal.");
       // Send the credentials email (admin-gated server action; fetches the
@@ -57,12 +64,13 @@ export function AccountApprovalActions({ memberId }: { memberId: string }) {
   async function reject() {
     const note = window.prompt("What needs to change before approval? (shared with the member)") ?? "";
     setBusy(true);
+    setNotice(null);
     try {
       const supabase = createSupabaseBrowserClient();
       const { error } = await supabase.from("profiles")
         .update({ account_status: "rejected", account_reviewed_at: new Date().toISOString(), account_review_notes: note || null })
         .eq("id", memberId);
-      if (error) { alert("Reject failed: " + error.message); return; }
+      if (error) { setNotice(logAndMask("admin-reject-account", error, REJECT_FAILED)); return; }
       notify("Your ABCAC account needs changes", "Your registration needs updates before approval." + (note ? " Note: " + note : "") + " Please sign in to update and resubmit.");
       try {
         const { data: { user } } = await supabase.auth.getUser();
@@ -81,9 +89,25 @@ export function AccountApprovalActions({ memberId }: { memberId: string }) {
   }
 
   return (
-    <div className="flex gap-2">
-      <Button size="sm" onClick={approve} disabled={busy}>Approve</Button>
-      <Button size="sm" variant="outline" onClick={reject} disabled={busy}>Reject</Button>
+    <div className="flex flex-col gap-1">
+      <div className="flex gap-2">
+        <Button size="sm" onClick={approve} disabled={busy}>Approve</Button>
+        <Button size="sm" variant="outline" onClick={reject} disabled={busy}>Reject</Button>
+      </div>
+      {notice && <p className="text-xs text-red-600">{notice}</p>}
     </div>
   );
+}
+
+/**
+ * Write gate. Calls the one hook unconditionally and then mounts the control or
+ * the notice, so AccountApprovalActionsControl's own hook order is untouched. The limited-staff
+ * tier holds SELECT-only RLS policies: its writes here would fail, and an
+ * UPDATE would fail SILENTLY (no rows matched, no error), so the control is not
+ * drawn for it at all.
+ */
+export function AccountApprovalActions(props: React.ComponentProps<typeof AccountApprovalActionsControl>) {
+  const canWrite = useCanWrite();
+  if (!canWrite) return <ReadOnlyNotice action="Approving accounts" />;
+  return <AccountApprovalActionsControl {...props} />;
 }

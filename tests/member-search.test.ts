@@ -28,6 +28,15 @@ describe("sanitizeSearchTerm", () => {
     expect(sanitizeSearchTerm("Ja%ne")).toBe("Ja ne");
   });
 
+  it("strips `*`, which PostgREST expands to `%` in like/ilike", () => {
+    // PostgREST documents `*` as the wildcard for its like/ilike operators, so
+    // leaving it in sent `ILIKE '%%%'` to Postgres and matched every member.
+    expect(sanitizeSearchTerm("*")).toBe("");
+    expect(sanitizeSearchTerm("***")).toBe("");
+    expect(sanitizeSearchTerm("Ja*ne")).toBe("Ja ne");
+    expect(sanitizeSearchTerm("*a*")).toBe("a");
+  });
+
   it("collapses whitespace and trims", () => {
     expect(sanitizeSearchTerm("  Jane   Smith  ")).toBe("Jane Smith");
     expect(sanitizeSearchTerm("\t\nJane\n")).toBe("Jane");
@@ -109,8 +118,24 @@ describe("buildMemberSearchFilter", () => {
     expect(filter).not.toContain("%Smith,");
   });
 
+  it("returns null for a query that is only wildcards", () => {
+    // Every wildcard form must collapse to null so the caller runs no query at
+    // all, rather than one that matches everyone.
+    for (const query of ["%", "_", "*", "***", "* *", "%*_"]) {
+      expect(buildMemberSearchFilter(query)).toBeNull();
+    }
+  });
+
+  it("never emits a wildcard that PostgREST would widen to every member", () => {
+    for (const query of ["%", "% %", "_", "*", "**", "*a*", "Jane*", "Jane", "Jane Smith", "a b c d e f"]) {
+      const filter = buildMemberSearchFilter(query);
+      if (filter === null) continue;
+      expect(filter).not.toContain("*");
+    }
+  });
+
   it("never emits a bare wildcard clause that would match every member", () => {
-    for (const query of ["%", "% %", "_", "Jane", "Jane Smith", "a b c d e f"]) {
+    for (const query of ["%", "% %", "_", "*", "Jane", "Jane Smith", "a b c d e f"]) {
       const filter = buildMemberSearchFilter(query);
       if (filter === null) continue;
       expect(filter).not.toContain("ilike.%%");

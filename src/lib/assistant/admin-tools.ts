@@ -44,7 +44,7 @@ export function getAdminTools(): AssistantTool[] {
     {
       name: "get_analytics_trends",
       description:
-        "Get real organization analytics for answering trend/reporting questions: headline KPIs (certs issued YTD, active members, credential holders, net revenue MTD & YTD, open work items), a 12-month time series (revenue, certifications issued, new members, CEU hours logged per month), the active credential mix by type, and the breakdown of open work needing attention. Use this for any question about revenue/certification/member/CEU trends or 'how are we doing' — the numbers match the Trends panel, Reports and Finance, because all of them use the one shared definition. `active_members` is the member count (approved accounts); `credential_holders` is how many hold an active credential; `total_profiles` is the raw table size and is NOT a member count. Revenue is NET of refunds and comes from the payments ledger only — `invoices_paid_usd` is billing, overlaps those payments, and must never be added to revenue. Dollar amounts are returned in whole dollars.",
+        "Get real organization analytics for answering trend/reporting questions: headline KPIs (certs issued YTD, active members, credential holders, net revenue MTD & YTD, open work items), a 12-month time series (revenue, certifications issued, new members, CEU hours logged per month), the active credential mix by type, and the breakdown of open work needing attention. Use this for any question about revenue/certification/member/CEU trends or 'how are we doing' — the numbers match the Trends panel, Reports and Finance, because all of them use the one shared definition. `active_members` is the member count (approved accounts); `credential_holders` is how many hold an active credential; `total_profiles` is the raw table size and is NOT a member count. Revenue is NET of refunds and comes from the payments ledger only — `invoices_paid_usd` is billing, overlaps those payments, and must never be added to revenue. `excluded_fabricated_usd`/`_count` are the ALL-TIME seeded demo rows held out of every revenue figure, and match the Finance page; the revenue figures themselves are MTD and YTD. Dollar amounts are returned in whole dollars.",
       input_schema: { type: "object", properties: {} },
     },
     {
@@ -243,6 +243,7 @@ export function getAdminExecutors(ctx: AdminToolContext): Record<string, ToolExe
           revenue_ytd_usd: dollars(a.kpis.revenueYtdCents),
           invoices_paid_usd: dollars(a.kpis.invoicesPaidCents),
           excluded_fabricated_usd: dollars(a.kpis.excludedFabricatedCents),
+          excluded_fabricated_count: a.kpis.excludedFabricatedCount,
           open_work_items: a.kpis.openItems,
         },
         monthly_trends: a.trends.map((t) => ({

@@ -1,5 +1,6 @@
 "use client";
 
+import { useCanWrite, ReadOnlyNotice } from "@/components/admin/admin-capabilities";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
@@ -31,7 +32,7 @@ const ACCOUNT = ["pending", "approved", "rejected"];
  * control keeps the job it does well — moving an account between pending,
  * approved and rejected.
  */
-export function MemberManage({ id, accountStatus }: { id: string; accountStatus: string | null }) {
+function MemberManageControl({ id, accountStatus }: { id: string; accountStatus: string | null }) {
   const router = useRouter();
   const [acct, setAcct] = useState(accountStatus ?? "approved");
   const [busy, setBusy] = useState(false);
@@ -85,4 +86,17 @@ export function MemberManage({ id, accountStatus }: { id: string; accountStatus:
       {error && <p className="text-xs text-red-600">{error}</p>}
     </div>
   );
+}
+
+/**
+ * Write gate. Calls the one hook unconditionally and then mounts the control or
+ * the notice, so MemberManageControl's own hook order is untouched. The limited-staff
+ * tier holds SELECT-only RLS policies: its writes here would fail, and an
+ * UPDATE would fail SILENTLY (no rows matched, no error), so the control is not
+ * drawn for it at all.
+ */
+export function MemberManage(props: React.ComponentProps<typeof MemberManageControl>) {
+  const canWrite = useCanWrite();
+  if (!canWrite) return <ReadOnlyNotice action="Changing account status" />;
+  return <MemberManageControl {...props} />;
 }

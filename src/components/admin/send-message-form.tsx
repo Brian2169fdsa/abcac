@@ -1,14 +1,18 @@
 "use client";
 
+import { useCanWrite, ReadOnlyNotice } from "@/components/admin/admin-capabilities";
 import { useState } from "react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
+import { logAndMask } from "@/lib/member-safe-error";
+
+const SAVE_FAILED = "That could not be saved. Please try again, and contact ABCAC if it keeps happening.";
 
 const field = "h-11 w-full rounded-lg border border-line bg-bg px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";
 
 export interface MemberOption { id: string; label: string; }
 
-export function SendMessageForm({ members, defaultMemberId }: { members: MemberOption[]; defaultMemberId?: string }) {
+function SendMessageFormControl({ members, defaultMemberId }: { members: MemberOption[]; defaultMemberId?: string }) {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
 
@@ -24,7 +28,7 @@ export function SendMessageForm({ members, defaultMemberId }: { members: MemberO
     try {
       const supabase = createSupabaseBrowserClient();
       const { error } = await supabase.from("messages").insert({ member_id: memberId, from_name: "ABCAC Admin", subject, body, is_read: false });
-      if (error) { setMsg("Failed: " + error.message); return; }
+      if (error) { setMsg(logAndMask("admin-send-message", error, SAVE_FAILED)); return; }
       try {
         const { data: { user } } = await supabase.auth.getUser();
         await supabase.from("admin_audit_log").insert({
@@ -58,4 +62,17 @@ export function SendMessageForm({ members, defaultMemberId }: { members: MemberO
       <Button type="submit" disabled={busy}>Send Message</Button>
     </form>
   );
+}
+
+/**
+ * Write gate. Calls the one hook unconditionally and then mounts the control or
+ * the notice, so SendMessageFormControl's own hook order is untouched. The limited-staff
+ * tier holds SELECT-only RLS policies: its writes here would fail, and an
+ * UPDATE would fail SILENTLY (no rows matched, no error), so the control is not
+ * drawn for it at all.
+ */
+export function SendMessageForm(props: React.ComponentProps<typeof SendMessageFormControl>) {
+  const canWrite = useCanWrite();
+  if (!canWrite) return <ReadOnlyNotice action="Sending messages" />;
+  return <SendMessageFormControl {...props} />;
 }

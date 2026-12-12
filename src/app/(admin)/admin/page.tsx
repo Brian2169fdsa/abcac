@@ -57,7 +57,10 @@ export default async function AdminDashboard() {
   const openRequests = ncReq + verReq + recReq;
 
   const stats: OverviewStat[] = [
-    { label: "Active members", value: members, href: "/admin/members" },
+    // Link to the SAME set the figure counts: /admin/members lists every
+    // profile unless a status is given, so the bare link disagreed with the
+    // label.
+    { label: "Active members", value: members, href: "/admin/members?status=approved" },
     { label: "Pending approvals", value: approvals, href: "/admin/approvals", attention: approvals > 0 },
     { label: "Documents pending", value: docsPending, href: "/admin/documents", attention: docsPending > 0 },
     { label: "CEU reviews", value: ceusPending, href: "/admin/ceus", attention: ceusPending > 0 },

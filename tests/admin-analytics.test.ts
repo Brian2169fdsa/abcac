@@ -56,6 +56,25 @@ describe("computeKpis", () => {
     expect(k.invoicesPaidCents).toBe(15000 + 5000);
   });
 
+  it("reports fabricated rows ALL-TIME, not just this year", () => {
+    // The Finance page computes this with no window, so a year-scoped value
+    // here would make the two surfaces disagree about one named quantity.
+    const k = computeKpis({
+      certs: [],
+      invoices: [],
+      payments: [
+        { amount_cents: 1000, status: "paid", created_at: "2026-06-01", stripe_session_id: "cs_demo_a" },
+        { amount_cents: 2000, status: "paid", created_at: "2024-03-01", stripe_session_id: "cs_demo_b" },
+      ],
+      profiles: [],
+      needsAttention: NA,
+      now: NOW,
+    });
+    expect(k.excludedFabricatedCents).toBe(3000); // both years, not just 2026
+    expect(k.excludedFabricatedCount).toBe(2);
+    expect(k.revenueYtdCents).toBe(0);
+  });
+
   it("keeps fabricated cs_demo_ payments out of revenue and reports them", () => {
     const k = computeKpis({ certs, invoices, payments, profiles, needsAttention: NA, now: NOW });
     expect(k.revenueMtdCents).toBe(2500); // the 7777 demo row is in June and excluded
