@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { paymentsEnabled } from "@/lib/feature-flags";
+import { reportStampFailure } from "@/lib/checkout-stamp-log";
 import { requestOrigin } from "@/lib/request-origin";
 import { stripe, isStripeConfigured } from "@/lib/stripe";
 import { createSupabaseServerClient, createSupabaseAdminClient } from "@/lib/supabase/server";
@@ -131,7 +132,19 @@ export async function POST(req: Request) {
         expiresAt: reservationExpiryFromStripe(session.expires_at),
       });
     }
-    await admin.from("payment_submissions").update({ status: "checkout_created", stripe_session_id: session.id }).eq("id", paymentSubmission.id);
+    // Destructured, not discarded: supabase-js resolves a failed update, so
+    // `await` alone threw this error away and a lost `checkout_created` left the
+    // intake row looking as though the member never opened checkout.
+    const { error: submissionStampError } = await admin
+      .from("payment_submissions")
+      .update({ status: "checkout_created", stripe_session_id: session.id })
+      .eq("id", paymentSubmission.id);
+    if (submissionStampError) {
+      reportStampFailure(
+        { table: "payment_submissions", recordId: paymentSubmission.id, sessionId: session.id },
+        submissionStampError,
+      );
+    }
     // Stamp the Checkout session on the invoice itself (migration 068) so
     // Admin → Invoices can show staff which Stripe session a member opened for
     // it, from the moment they click Pay rather than only once the money lands.
@@ -141,13 +154,27 @@ export async function POST(req: Request) {
     // Scoped by member_id and restricted to a still-payable status, so it can
     // never touch an invoice staff have voided or closed out in the meantime.
     try {
-      await admin.from("invoices")
+      // The `catch` below never fired: supabase-js RESOLVES a failed query.
+      // `invoices.stripe_session_id` is added by migration 068, so until that
+      // is applied EVERY invoice stamp fails here — and logged nothing, on the
+      // one record type staff raise by hand and chase by hand.
+      const { error: stampError } = await admin.from("invoices")
         .update({ stripe_session_id: session.id })
         .eq("id", invoice.id)
         .eq("member_id", user.id)
         .eq("status", invoice.status);
-    } catch (stampError) {
-      console.error("invoice session stamp skipped", stampError);
+      if (stampError) {
+        reportStampFailure(
+          { table: "invoices", recordId: invoice.id, sessionId: session.id },
+          stampError,
+        );
+      }
+    } catch (stampThrown) {
+      // Still reachable for a genuine transport failure, which does reject.
+      reportStampFailure(
+        { table: "invoices", recordId: invoice.id, sessionId: session.id },
+        stampThrown,
+      );
     }
     return NextResponse.json({ url: session.url });
   } catch (err) {
