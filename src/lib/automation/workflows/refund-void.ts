@@ -97,7 +97,7 @@ export async function recordRefundVoidIntent(
   intent: RefundVoidIntent,
 ): Promise<string | null> {
   try {
-    const { data } = await admin
+    const { data, error } = await admin
       .from("automation_runs")
       .insert({
         workflow: REFUND_VOID_WORKFLOW,
@@ -113,11 +113,36 @@ export async function recordRefundVoidIntent(
       })
       .select("id")
       .maybeSingle();
+    if (error) {
+      // supabase-js RESOLVES a failed insert, so without reading `error` this
+      // returns null indistinguishably from a write that simply came back
+      // empty. The caller refuses the refund either way; log it so the cause is
+      // recoverable instead of a silent null.
+      console.error("[refund-void] could not record the refund/void intent:", error.message);
+      return null;
+    }
     return (data as { id?: string } | null)?.id ?? null;
-  } catch {
+  } catch (err) {
+    console.error(
+      "[refund-void] could not record the refund/void intent:",
+      err instanceof Error ? err.message : err,
+    );
     return null;
   }
 }
+
+/**
+ * The error code `issueRefund` returns when the escalated run that records the
+ * human decision could not be written. Kept next to the rule so the server
+ * action and the panel's copy cannot drift, matching
+ * REFUND_REFUSED_FABRICATED in src/lib/admin-payment-provenance.ts.
+ */
+export const REFUND_GATE_UNRECORDED = "refund_gate_unrecorded";
+
+/** Staff-facing copy for that code, rendered by the refund panel. */
+export const REFUND_GATE_UNRECORDED_TEXT =
+  "No refund was issued. The decision could not be written to the run history first, " +
+  "and a refund is never sent to Stripe without that record. Nothing has moved — try again.";
 
 /** Close an escalated refund/void run once the human has acted. Best-effort. */
 export async function resolveRefundVoidRun(
