@@ -131,8 +131,17 @@ describe("the admin console shows who is waiting on a human", () => {
 
 describe("the member sees that ABCAC replied", () => {
   it("counts the member's unread replies with the shared counter", () => {
-    expect(PORTAL_LAYOUT).toContain("countUnreadForMember(supabase, userId)");
-    expect(PORTAL_LAYOUT).toContain("threadUnread.ok ? threadUnread.count : null");
+    // Two SCOPED counts now, not one total. Exam threads became reachable for
+    // the member, and a single total would park an exam reply's count on
+    // Application Status, where opening the page clears nothing — so the badge
+    // would never go away. Each count is narrowed to the threads its own page
+    // owns. See tests/member-testing-thread.test.ts for the counter itself.
+    expect(PORTAL_LAYOUT).toContain('countUnreadForMember(supabase, userId, "application")');
+    expect(PORTAL_LAYOUT).toContain('countUnreadForMember(supabase, userId, "testing_request")');
+    expect(PORTAL_LAYOUT).toContain("appUnread.ok ? appUnread.count : null");
+    expect(PORTAL_LAYOUT).toContain("examUnread.ok ? examUnread.count : null");
+    // The unscoped call is what this replaced; it must not come back.
+    expect(PORTAL_LAYOUT).not.toContain("countUnreadForMember(supabase, userId)");
   });
 
   it("starts as undefined, not 0 — the layout has not checked yet", () => {
@@ -140,11 +149,12 @@ describe("the member sees that ABCAC replied", () => {
     expect(PORTAL_LAYOUT).not.toContain("let applicationThreadUnread = 0");
   });
 
-  it("hangs the badge off Application Status", () => {
+  it("hangs each badge off the page that can clear it", () => {
     const items = PORTAL_NAV.flatMap((group) => group.items);
     const badged = items.filter((item) => item.badge);
     expect(badged.map((item) => [item.href, item.badge])).toEqual([
       ["/account/applications", "applicationThreads"],
+      ["/account/testing", "testingThreads"],
     ]);
   });
 
@@ -162,7 +172,10 @@ describe("the member sees that ABCAC replied", () => {
   // The drawer IS the sidebar on a phone. A badge only the desktop shows is a
   // badge most members never see.
   it("passes the count to the mobile drawer as well as the fixed sidebar", () => {
-    const occurrences = PORTAL_SHELL.split("badges={{ applicationThreads: applicationThreadUnread }}").length - 1;
+    const occurrences =
+      PORTAL_SHELL.split(
+        "badges={{ applicationThreads: applicationThreadUnread, testingThreads: testingThreadUnread }}",
+      ).length - 1;
     expect(occurrences).toBe(2);
     expect(PORTAL_SHELL.split("<PortalSidebar").length - 1).toBe(2);
   });

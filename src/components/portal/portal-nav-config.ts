@@ -9,7 +9,7 @@
  * "/account/applications" is the page that owns application threads, and a
  * route rename should not silently drop the badge.
  */
-export type PortalNavBadgeKey = "applicationThreads";
+export type PortalNavBadgeKey = "applicationThreads" | "testingThreads";
 
 export type PortalNavItem = {
   label: string;
@@ -44,7 +44,7 @@ export const PORTAL_NAV: PortalNavGroup[] = [
       { label: "Certification", href: "/account/certification" },
       { label: "Application Status", href: "/account/applications", badge: "applicationThreads" },
       { label: "Renewals", href: "/account/renewals" },
-      { label: "Exam Registration", href: "/account/testing" },
+      { label: "Exam Registration", href: "/account/testing", badge: "testingThreads" },
       { label: "Document Upload", href: "/account/documents" },
       { label: "Continuing Education Unit Tracker", href: "/account/ceus" },
       { label: "Certification Sync", href: "/account/certification-sync" },

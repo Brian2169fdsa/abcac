@@ -524,6 +524,27 @@ export const PAGE_MAP: readonly PageMapEntry[] = [
     ]
   },
   {
+    "route": "/account/testing/[id]",
+    "label": "Account · Testing · Detail",
+    "files": [
+      "src/app/(portal)/account/testing/[id]/page.tsx",
+      "src/components/admin/admin-capabilities.tsx",
+      "src/components/application-thread.tsx",
+      "src/components/brand-logo.tsx",
+      "src/components/page-hero.tsx",
+      "src/components/section.tsx",
+      "src/components/ui/button.tsx",
+      "src/lib/application-threads-server.ts",
+      "src/lib/application-threads.ts",
+      "src/lib/auth/current-user.ts",
+      "src/lib/format.ts",
+      "src/lib/member-safe-error.ts",
+      "src/lib/supabase/server.ts",
+      "src/lib/testing-requests.ts",
+      "src/lib/utils.ts"
+    ]
+  },
+  {
     "route": "/account/testing/checkout",
     "label": "Account · Testing · Checkout",
     "files": [
@@ -1090,6 +1111,7 @@ export const PAGE_MAP: readonly PageMapEntry[] = [
     "label": "Admin · Renewals",
     "files": [
       "src/app/(admin)/admin/renewals/page.tsx",
+      "src/lib/application-stages.ts",
       "src/lib/format.ts",
       "src/lib/payment-linkage.ts",
       "src/lib/renewals.ts",

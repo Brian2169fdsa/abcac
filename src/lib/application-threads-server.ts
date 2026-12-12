@@ -108,24 +108,46 @@ export async function listThreadMessages(
 }
 
 /**
- * How many messages are waiting on this member, across every one of their
- * threads. For the portal's unread badge.
+ * How many messages are waiting on this member. For the portal's unread badge.
  *
  * A head count rather than reading the rows: the badge needs a number, and
  * pulling every message body to count them would be the expensive way to get
  * it. `author_role=neq.member` is the same rule `unreadForMember` applies in
  * memory — the two are cross-checked in the tests so they cannot drift.
+ *
+ * WHY THE OPTIONAL `kind`. Omitted, this counts every thread the member has,
+ * which is the right number for one badge over everything. The portal does not
+ * have one such place: an application thread is reached from Application
+ * Status and an exam thread from Exam Registration, so a single total would put
+ * a count on a page that cannot clear it — the member would open Application
+ * Status, find nothing unread, and the badge would stay. Passing a kind narrows
+ * the count to the threads that page actually owns. The filter is on the
+ * subject COLUMN rather than on a kind value, because 076 stores the subject as
+ * two nullable foreign keys with a CHECK that exactly one is set, so the two
+ * `is not null` filters partition the member's rows exactly.
  */
 export async function countUnreadForMember(
   sb: SupabaseClient,
   memberId: string,
+  kind?: ThreadSubject["kind"],
 ): Promise<UnreadCountResult> {
-  const { count, error } = await sb
+  const base = sb
     .from("application_messages")
     .select("id", { count: "exact", head: true })
     .eq("member_id", memberId)
     .neq("author_role", "member")
     .is("read_by_member_at", null);
+
+  // Both column names are LITERALS, chosen by a branch rather than computed,
+  // for the reason `listThreadMessages` gives above. Reassignment rather than a
+  // conditional expression: the three-way expression made tsc give up on the
+  // builder's type (TS2589, "excessively deep"), and one variable keeps the
+  // chain a single type without a cast.
+  let scoped = base;
+  if (kind === "application") scoped = scoped.not("application_id", "is", null);
+  else if (kind === "testing_request") scoped = scoped.not("testing_request_id", "is", null);
+
+  const { count, error } = await scoped;
 
   if (error) {
     return { ok: false, error: logAndMask("application-threads:unread-member", error, THREAD_LOAD_ERROR) };

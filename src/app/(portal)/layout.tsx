@@ -48,6 +48,7 @@ export default async function PortalLayout({ children }: { children: React.React
   // NavBadge in portal-sidebar.tsx. It is NOT initialised to 0, because 0 is a
   // claim — "no replies are waiting" — and this layout has not checked yet.
   let applicationThreadUnread: number | null | undefined = undefined;
+  let testingThreadUnread: number | null | undefined = undefined;
 
   try {
     // The middleware already validated the session; read the id from its header
@@ -86,8 +87,18 @@ export default async function PortalLayout({ children }: { children: React.React
       // and the member has no list of threads to open — each one lives on its
       // own application. A silently absent badge would be the portal saying the
       // administrator has not replied. A dash says we could not tell.
-      const threadUnread = await countUnreadForMember(supabase, userId);
-      applicationThreadUnread = threadUnread.ok ? threadUnread.count : null;
+      //
+      // TWO COUNTS, NOT ONE TOTAL. Each badge sits on the page that owns those
+      // threads and can clear them: an application thread is opened from
+      // Application Status, an exam thread from Exam Registration. A single
+      // total would park an exam reply's count on Application Status, where
+      // opening the page clears nothing and the badge never goes away.
+      const [appUnread, examUnread] = await Promise.all([
+        countUnreadForMember(supabase, userId, "application"),
+        countUnreadForMember(supabase, userId, "testing_request"),
+      ]);
+      applicationThreadUnread = appUnread.ok ? appUnread.count : null;
+      testingThreadUnread = examUnread.ok ? examUnread.count : null;
 
       // The real reason for every failure reaches the server log here, once per
       // request; logAndMask hands back only the plain sentence, so no provider
@@ -159,6 +170,7 @@ export default async function PortalLayout({ children }: { children: React.React
       notifications={notifications}
       notificationsUnavailable={notificationsUnavailable}
       applicationThreadUnread={applicationThreadUnread}
+      testingThreadUnread={testingThreadUnread}
     >
       {children}
     </PortalShell>
