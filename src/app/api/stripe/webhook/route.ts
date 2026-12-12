@@ -5,6 +5,7 @@ import { createSupabaseAdminClient } from "@/lib/supabase/server";
 import { pushTaskToClickUp } from "@/lib/clickup";
 import { sendEmail } from "@/lib/email";
 import { siteConfig } from "@/lib/site-config";
+import { RECORD_TABLE_BY_FORM_TYPE, isStampableTable } from "@/lib/payment-linkage";
 
 // Stripe requires the raw request body to verify the signature.
 export const runtime = "nodejs";
@@ -92,14 +93,150 @@ type Admin = ReturnType<typeof createSupabaseAdminClient>;
 /** Thrown when the `payments` insert fails for a reason other than a duplicate. */
 class PaymentRecordError extends Error {}
 
+/**
+ * What a Checkout session settles: the form type, the record, the intake row
+ * and the member — all four resolved from the server-set metadata, with the
+ * Checkout SESSION ID as the fallback.
+ *
+ * Metadata is Stripe-side state. It is set exclusively by our own checkout
+ * routes and a client can never supply a reserved key, but it is still a copy
+ * living outside our database: if a session is ever created by an older deploy,
+ * truncated, or rebuilt by hand in the Stripe dashboard, the money arrives with
+ * no paperwork attached to it and staff are back to matching it by hand.
+ *
+ * Since migration 068 the Checkout session id is stamped on the record itself
+ * (and has always been stamped on `payment_submissions`) at the moment checkout
+ * opens, so the session id alone is enough to find the paperwork. That lookup is
+ * at least as trustworthy as metadata — it reads a row OUR server wrote, keyed
+ * by the id Stripe signed into this event — and it is only consulted when
+ * metadata is not already decisive, so the normal path costs no extra query.
+ */
+interface CheckoutLink {
+  formType: string;
+  linkedRecordType: string;
+  linkedRecordId: string;
+  submissionId: string;
+  memberId: string | null;
+  /** True when some part of this link came from the session-id lookup. */
+  recovered: boolean;
+}
+
+/** The metadata key each record table's id was historically written under. */
+const LEGACY_ID_KEY_BY_TABLE: Record<string, string> = {
+  testing_requests: "testing_request_id",
+  reciprocity_requests: "reciprocity_request_id",
+  invoices: "invoice_id",
+};
+
+async function resolveCheckoutLink(admin: Admin, session: Stripe.Checkout.Session): Promise<CheckoutLink> {
+  const meta = session.metadata ?? {};
+  const formType = meta.form_type ?? "";
+  const table: string = RECORD_TABLE_BY_FORM_TYPE[formType] ?? "";
+
+  // The record id, from whichever key this session carries it under: the
+  // uniform linked_record_id, or the per-type key older sessions used.
+  // `applications` deliberately has two legacy keys (a packet fee and a
+  // certification sync are both applications rows).
+  let linkedRecordId = "";
+  if (table) {
+    const fromLinked = (meta.linked_record_type ?? "") === table ? (meta.linked_record_id ?? "") : "";
+    const legacy = table === "applications"
+      ? meta.application_id || meta.sync_application_id || ""
+      : meta[LEGACY_ID_KEY_BY_TABLE[table]] || "";
+    linkedRecordId = String(fromLinked || legacy || "").trim();
+  }
+
+  const link: CheckoutLink = {
+    formType,
+    linkedRecordType: linkedRecordId ? table : "",
+    linkedRecordId,
+    submissionId: meta.payment_submission_id ?? "",
+    memberId: session.client_reference_id || meta.member_id || null,
+    recovered: false,
+  };
+
+  // Decisive already: a form type that settles a record AND the record's id,
+  // or a form type that settles no record at all (an ad-hoc purchase).
+  const decisive = formType !== "" && (table === "" || linkedRecordId !== "");
+  if (decisive && link.submissionId) return link;
+
+  // Not decisive — recover the link from the intake row this session created.
+  try {
+    const { data } = await admin
+      .from("payment_submissions")
+      .select("id,form_type,linked_record_type,linked_record_id,member_id")
+      .eq("stripe_session_id", session.id)
+      .maybeSingle();
+    const row = data as {
+      id?: string; form_type?: string | null; linked_record_type?: string | null;
+      linked_record_id?: string | null; member_id?: string | null;
+    } | null;
+    if (!row?.id) return link;
+
+    if (!link.submissionId) {
+      link.submissionId = row.id;
+      link.recovered = true;
+    }
+    if (!link.formType && row.form_type) {
+      link.formType = row.form_type;
+      link.recovered = true;
+    }
+    if (!link.linkedRecordId && row.linked_record_id) {
+      const recoveredTable = RECORD_TABLE_BY_FORM_TYPE[link.formType] ?? "";
+      // Only trust the pair when it agrees with the form type, exactly as the
+      // metadata path does — a mismatched row settles nothing.
+      if (recoveredTable && String(row.linked_record_type ?? "") === recoveredTable) {
+        link.linkedRecordType = recoveredTable;
+        link.linkedRecordId = String(row.linked_record_id);
+        link.recovered = true;
+      }
+    }
+    if (!link.memberId && row.member_id) {
+      link.memberId = row.member_id;
+      link.recovered = true;
+    }
+    if (link.recovered) {
+      console.warn(
+        "checkout session metadata incomplete — recovered the paid record by session id:",
+        session.id,
+      );
+    }
+  } catch (err) {
+    console.error("checkout link recovery skipped:", err);
+  }
+  return link;
+}
+
+/**
+ * Stamp the Checkout session id on the record this session paid for. The
+ * checkout routes stamp the same value when the session opens, so this is a
+ * re-write of an identical value on the happy path and the repair for a record
+ * whose opening stamp failed. Never throws — the payment is already recorded.
+ */
+async function stampRecordSession(
+  admin: Admin,
+  link: CheckoutLink,
+  sessionId: string,
+): Promise<void> {
+  if (!link.linkedRecordId || !isStampableTable(link.linkedRecordType)) return;
+  // testing_requests, reciprocity_requests and invoices already get the session
+  // id written inside their own mark-paid update below; only `applications` has
+  // no other write that carries it.
+  if (link.linkedRecordType !== "applications") return;
+  try {
+    let update = admin.from("applications")
+      .update({ stripe_session_id: sessionId })
+      .eq("id", link.linkedRecordId);
+    if (link.memberId) update = update.eq("member_id", link.memberId);
+    await update;
+  } catch (err) {
+    console.error("application session stamp skipped:", err);
+  }
+}
+
 async function handleCheckoutCompleted(admin: Admin, event: Stripe.Event): Promise<"recorded" | "duplicate" | "skipped"> {
   const session = event.data.object as Stripe.Checkout.Session;
   const meta = session.metadata ?? {};
-  const memberId = session.client_reference_id || meta.member_id || null;
-  // `form_type` is set exclusively by our checkout routes (never by the client),
-  // so it is the authority on WHAT this session settles. Every branch below
-  // requires the matching form_type — metadata ids alone are never enough.
-  const formType = meta.form_type ?? "";
 
   // Delayed payment methods (ACH, bank debit) complete the session before the
   // money clears; Stripe follows up with async_payment_succeeded / _failed.
@@ -108,12 +245,20 @@ async function handleCheckoutCompleted(admin: Admin, event: Stripe.Event): Promi
     return "skipped";
   }
 
+  // WHAT this session settles. `form_type` is set exclusively by our checkout
+  // routes (never by the client), so it stays the authority on what gets marked
+  // paid — a metadata id alone is never enough. The session id is the fallback
+  // when that metadata is incomplete; see resolveCheckoutLink.
+  const link = await resolveCheckoutLink(admin, session);
+  const formType = link.formType;
+  const memberId = link.memberId;
+
   // Record the payment FIRST. The UNIQUE(stripe_event_id) constraint makes this
   // the idempotency point: a redelivered event stops here before any side effect
   // (emails, tasks, record updates) can run twice.
   const recorded = await writePayment(admin, {
     member_id: memberId,
-    payment_submission_id: meta.payment_submission_id || null,
+    payment_submission_id: link.submissionId || null,
     stripe_session_id: session.id,
     stripe_event_id: event.id,
     slug: meta.slug ?? "",
@@ -123,7 +268,10 @@ async function handleCheckoutCompleted(admin: Admin, event: Stripe.Event): Promi
     mode: session.mode === "subscription" ? "subscription" : "payment",
     credential_level: meta.credential_level || null,
     exam_mode: meta.exam_mode || null,
-    application_id: meta.application_id || meta.sync_application_id || null,
+    application_id:
+      meta.application_id
+      || meta.sync_application_id
+      || (link.linkedRecordType === "applications" ? link.linkedRecordId : null),
     status: "paid",
   });
   if (recorded === "duplicate") return "duplicate";
@@ -134,28 +282,37 @@ async function handleCheckoutCompleted(admin: Admin, event: Stripe.Event): Promi
   // payments insert is the money record and must never fail on a new column.
   await stampPaymentReferences(admin, event.id, { paymentIntent: stripeId(session.payment_intent) });
 
-  const paymentSubmission = await markPaymentSubmissionPaid(admin, meta.payment_submission_id, {
+  const paymentSubmission = await markPaymentSubmissionPaid(admin, link.submissionId, {
     stripeSessionId: session.id,
     amountCents: session.amount_total ?? 0,
     currency: session.currency ?? "usd",
   });
 
+  // Each branch below settles ONE record type, and settles it only when the
+  // resolved link names that record type AND carries its id — so a session
+  // whose form_type says "general purchase" can never mark someone else's
+  // application, invoice or exam request paid, which is the property the
+  // hardening tests in tests/stripe-webhook.test.ts pin down.
+  const recordId = (table: string) => (link.linkedRecordType === table ? link.linkedRecordId : "");
+
   // If this checkout was paying an IC&RC reciprocity OUT transfer fee ($150),
   // flip the reciprocity_requests row to paid and record the session id. The
   // update is idempotent — re-running it just re-sets the same values, and the
   // event-level idempotency guard above already prevents duplicate processing.
-  if (formType === "reciprocity_request" && meta.payment_type === "reciprocity" && meta.reciprocity_request_id && memberId) {
+  const reciprocityRequestId = recordId("reciprocity_requests");
+  if (formType === "reciprocity_request" && reciprocityRequestId && memberId) {
     try {
       await admin.from("reciprocity_requests").update({
         payment_status: "paid",
         stripe_session_id: session.id,
-      }).eq("id", meta.reciprocity_request_id).eq("member_id", memberId);
+      }).eq("id", reciprocityRequestId).eq("member_id", memberId);
     } catch (err) {
       console.error("reciprocity mark-paid skipped:", err);
     }
   }
 
-  if (formType === "testing_preregistration" && meta.payment_type === "testing" && meta.testing_request_id && memberId) {
+  const testingRequestId = recordId("testing_requests");
+  if (formType === "testing_preregistration" && testingRequestId && memberId) {
     try {
       const now = new Date().toISOString();
       await admin.from("testing_requests").update({
@@ -163,20 +320,20 @@ async function handleCheckoutCompleted(admin: Admin, event: Stripe.Event): Promi
         status: "paid",
         paid_at: now,
         stripe_session_id: session.id,
-      }).eq("id", meta.testing_request_id).eq("member_id", memberId).eq("status", "awaiting_payment");
+      }).eq("id", testingRequestId).eq("member_id", memberId).eq("status", "awaiting_payment");
       await admin.from("member_tasks").insert({
         member_id: memberId,
         title: `Pre-register ${meta.exam_code || "IC&RC"} exam candidate with SMT`,
-        detail: `Payment received. Review testing request ${meta.testing_request_id}, complete SMT pre-registration, then mark the request complete.`,
+        detail: `Payment received. Review testing request ${testingRequestId}, complete SMT pre-registration, then mark the request complete.`,
         status: "open",
         priority: "high",
         visible_to_member: false,
       });
       void pushTaskToClickUp({
         title: `Pre-register ${meta.exam_code || "IC&RC"} exam candidate with SMT`,
-        detail: `Payment received for testing request ${meta.testing_request_id}.`,
+        detail: `Payment received for testing request ${testingRequestId}.`,
         priority: "high",
-        adminUrl: `${process.env.NEXT_PUBLIC_SITE_URL ?? ""}/admin/testing/${meta.testing_request_id}`,
+        adminUrl: `${process.env.NEXT_PUBLIC_SITE_URL ?? ""}/admin/testing/${testingRequestId}`,
       });
       await admin.from("notifications").insert({
         member_id: memberId,
@@ -192,13 +349,17 @@ async function handleCheckoutCompleted(admin: Admin, event: Stripe.Event): Promi
 
   // If this checkout was paying an admin-issued invoice (only /api/stripe/invoice-checkout
   // sets form_type "invoice"), mark it paid — scoped to the paying member.
-  if (formType === "invoice" && meta.invoice_id && memberId) {
+  // `stripe_session_id` (migration 068) is written alongside the charge
+  // reference so Admin → Invoices can show which Checkout session paid it.
+  const invoiceId = recordId("invoices");
+  if (formType === "invoice" && invoiceId && memberId) {
     try {
       await admin.from("invoices").update({
         status: "paid",
         paid_at: new Date().toISOString(),
         stripe_payment_intent: String(session.payment_intent ?? ""),
-      }).eq("id", meta.invoice_id).eq("member_id", memberId);
+        stripe_session_id: session.id,
+      }).eq("id", invoiceId).eq("member_id", memberId);
     } catch (err) {
       console.error("invoice mark-paid skipped:", err);
     }
@@ -228,10 +389,11 @@ async function handleCheckoutCompleted(admin: Admin, event: Stripe.Event): Promi
 
   // Application-packet fee (initial cert, renewal, CEU workshop): advance the
   // linked application into the review queue so admin sees it as fee-paid.
-  if (formType === "application_fee" && meta.payment_type === "application_fee" && memberId && meta.application_id) {
+  const applicationId = recordId("applications");
+  if (formType === "application_fee" && memberId && applicationId) {
     try {
       await admin.from("applications").update({ status: "under_review" })
-        .eq("id", meta.application_id)
+        .eq("id", applicationId)
         .eq("member_id", memberId)
         .eq("status", "submitted");
       await admin.from("notifications").insert({
@@ -249,20 +411,27 @@ async function handleCheckoutCompleted(admin: Admin, event: Stripe.Event): Promi
   // Certification Sync payment advances the linked request to the review queue.
   // It does NOT change credential dates or enable sync by itself; ABCAC staff (or
   // the guarded automation workflow, when explicitly enabled) completes review.
-  if (formType === "certification_sync" && meta.slug === "certification-sync" && memberId && meta.sync_application_id) {
+  if (formType === "certification_sync" && memberId && applicationId) {
     try {
       await admin.from("applications").update({ status: "under_review" })
-        .eq("id", meta.sync_application_id)
+        .eq("id", applicationId)
         .eq("member_id", memberId)
         .eq("app_type", "cert_sync")
         .eq("status", "submitted");
       await admin.from("member_tasks").update({
-        detail: `Certification Sync payment received. Application ${meta.sync_application_id}; Stripe session ${session.id}. Review credential dates before approval.`,
+        detail: `Certification Sync payment received. Application ${applicationId}; Stripe session ${session.id}. Review credential dates before approval.`,
       }).eq("member_id", memberId).eq("title", "Review certification sync request").eq("status", "open");
     } catch (err) {
       console.error("sync request payment reconciliation skipped:", err);
     }
   }
+
+  // Finally, stamp the session id on the record. Deliberately LAST and in a
+  // write of its own: the mark-paid updates above are guarded on the status the
+  // record should still be in, so an application a staff member has already
+  // advanced would otherwise end up with no Stripe reference at all — exactly
+  // the payment nobody can match to its paperwork.
+  await stampRecordSession(admin, link, session.id);
   return "recorded";
 }
 
@@ -468,6 +637,57 @@ async function stampPaymentReferences(
   }
 }
 
+/**
+ * Carry a FULL refund through to the workflow record the payment settled.
+ *
+ * Without this the refund stopped at the money records. `examPaymentGate` in
+ * src/lib/testing-requests.ts already refuses to pre-register a request whose
+ * `payment_status` is "refunded" — but nothing ever wrote that value, so a
+ * refunded exam request still read as paid and staff could hand SMT a candidate
+ * ABCAC had given the money back for. The same applied to a refunded IC&RC
+ * transfer request.
+ *
+ * The record is found through the intake row (`payments.payment_submission_id`
+ * → `payment_submissions.linked_record_type` / `linked_record_id`), which is
+ * the same link the paid path writes, so a refund lands on exactly the record
+ * the charge paid for and never on a neighbouring one.
+ *
+ * Full refunds only. A partial refund means part of the service is still paid
+ * for, and what that should mean for an exam seat is an ABCAC policy question,
+ * not something to decide inside a webhook. Best-effort throughout: the ledger
+ * row and the `payments` patch are the record of the refund.
+ */
+async function markLinkedRecordRefunded(
+  admin: Admin,
+  submissionId: string | null,
+): Promise<void> {
+  if (!submissionId) return;
+  try {
+    const { data } = await admin
+      .from("payment_submissions")
+      .select("linked_record_type,linked_record_id,member_id")
+      .eq("id", submissionId)
+      .maybeSingle();
+    const row = data as {
+      linked_record_type?: string | null;
+      linked_record_id?: string | null;
+      member_id?: string | null;
+    } | null;
+    const table = String(row?.linked_record_type ?? "");
+    const id = String(row?.linked_record_id ?? "");
+    if (!id) return;
+    // Only the two request tables carry their own payment_status. An
+    // `applications` fee and an `invoices` row are read from the intake row's
+    // status and the invoice's own status, both already moved to "refunded".
+    if (table !== "testing_requests" && table !== "reciprocity_requests") return;
+    let update = admin.from(table).update({ payment_status: "refunded" }).eq("id", id);
+    if (row?.member_id) update = update.eq("member_id", row.member_id);
+    await update;
+  } catch (err) {
+    console.error("linked record refund mark skipped:", err);
+  }
+}
+
 /** Best-effort state patch on a payment row — a failure is logged, never thrown. */
 async function patchPayment(admin: Admin, id: string, patch: Record<string, unknown>): Promise<void> {
   try {
@@ -567,6 +787,10 @@ async function handleChargeRefunded(admin: Admin, event: Stripe.Event): Promise<
     });
 
     if (full && payment.payment_submission_id) {
+      // Read the link BEFORE the intake row is moved to "refunded" — the
+      // linked_record columns are not touched by that update, but reading
+      // first keeps the two steps independent of each other's ordering.
+      await markLinkedRecordRefunded(admin, payment.payment_submission_id);
       try {
         await admin
           .from("payment_submissions")

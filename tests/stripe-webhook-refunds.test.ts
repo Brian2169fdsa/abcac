@@ -54,6 +54,8 @@ function makeAdmin(
       paymentEvent: unknown;
       /** charge → payment lookup (wide select). */
       paymentLookup: unknown;
+      /** payment_submissions row carrying the linked workflow record. */
+      paymentSubmission: unknown;
       profile: unknown;
     }>;
     /** Per-table insert error, e.g. a UNIQUE violation on payment_events. */
@@ -93,6 +95,7 @@ function makeAdmin(
         return { data: reads.payments ?? null };
       }
       if (table === "payment_events") return { data: reads.paymentEvent ?? null };
+      if (table === "payment_submissions") return { data: reads.paymentSubmission ?? null };
       if (table === "profiles") return { data: reads.profile ?? null };
       return { data: null };
     };
@@ -135,6 +138,107 @@ beforeEach(() => {
 });
 
 // ── charge.refunded ──────────────────────────────────────────────────────────
+
+describe("charge.refunded — the refund reaches the record the charge paid for", () => {
+  // Before this, a refund stopped at the money records. examPaymentGate in
+  // src/lib/testing-requests.ts already refuses to pre-register a request whose
+  // payment_status is "refunded" — but nothing ever wrote that value, so a
+  // refunded exam request still read as paid and staff could hand SMT a
+  // candidate ABCAC had given the money back for.
+
+  it("marks a refunded exam request's payment_status refunded so staff cannot pre-register it", async () => {
+    adminClient = makeAdmin({
+      reads: {
+        paymentLookup: PAYMENT,
+        paymentSubmission: { linked_record_type: "testing_requests", linked_record_id: "tr-1", member_id: "user-1" },
+      },
+    });
+    constructEvent.mockReturnValue({ id: "evt_refund_exam", type: "charge.refunded", data: { object: charge() } });
+
+    const res = await POST(req());
+    expect(res.status).toBe(200);
+
+    const update = adminClient.find("testing_requests", "update");
+    expect(update, "a full refund must reach the exam request").toBeTruthy();
+    expect(update!.payload).toEqual({ payment_status: "refunded" });
+    // Scoped to the record the charge paid for, and to its own member.
+    expect(update!.filters).toContainEqual({ col: "id", val: "tr-1" });
+    expect(update!.filters).toContainEqual({ col: "member_id", val: "user-1" });
+  });
+
+  it("marks a refunded reciprocity request's payment_status refunded", async () => {
+    adminClient = makeAdmin({
+      reads: {
+        paymentLookup: PAYMENT,
+        paymentSubmission: { linked_record_type: "reciprocity_requests", linked_record_id: "rr-4", member_id: "user-1" },
+      },
+    });
+    constructEvent.mockReturnValue({ id: "evt_refund_recip", type: "charge.refunded", data: { object: charge() } });
+
+    await POST(req());
+    const update = adminClient.find("reciprocity_requests", "update");
+    expect(update!.payload).toEqual({ payment_status: "refunded" });
+    expect(update!.filters).toContainEqual({ col: "id", val: "rr-4" });
+  });
+
+  it("leaves the workflow record alone on a PARTIAL refund", async () => {
+    // Part of the service is still paid for, and what a part-refunded exam seat
+    // should mean is an ABCAC policy question, not a webhook's decision.
+    adminClient = makeAdmin({
+      reads: {
+        paymentLookup: PAYMENT,
+        paymentSubmission: { linked_record_type: "testing_requests", linked_record_id: "tr-1", member_id: "user-1" },
+      },
+    });
+    constructEvent.mockReturnValue({
+      id: "evt_refund_exam_partial",
+      type: "charge.refunded",
+      data: { object: charge({ amount_refunded: 5000 }) },
+    });
+
+    await POST(req());
+    expect(adminClient.find("testing_requests", "update")).toBeUndefined();
+    // The partial refund is still recorded on the payment itself.
+    expect(adminClient.find("payments", "update")!.payload).toMatchObject({ refund_status: "partial" });
+  });
+
+  it("touches no workflow record for a refund on an ad-hoc purchase", async () => {
+    // A printed certificate copy settles no workflow record, so the refund has
+    // nowhere to propagate — and must not guess at one.
+    adminClient = makeAdmin({
+      reads: {
+        paymentLookup: PAYMENT,
+        paymentSubmission: { linked_record_type: null, linked_record_id: null, member_id: "user-1" },
+      },
+    });
+    constructEvent.mockReturnValue({ id: "evt_refund_adhoc", type: "charge.refunded", data: { object: charge() } });
+
+    await POST(req());
+    for (const table of ["testing_requests", "reciprocity_requests", "applications"]) {
+      expect(adminClient.find(table, "update")).toBeUndefined();
+    }
+  });
+
+  it("does not propagate a redelivered refund a second time", async () => {
+    // The payment_events ledger's UNIQUE(stripe_event_id) is the idempotency
+    // point: a redelivered charge.refunded must stop there, before the
+    // workflow record is touched again.
+    adminClient = makeAdmin({
+      reads: {
+        paymentLookup: PAYMENT,
+        paymentSubmission: { linked_record_type: "testing_requests", linked_record_id: "tr-1", member_id: "user-1" },
+      },
+      insertError: (table) => (table === "payment_events" ? { code: "23505", message: "duplicate key" } : null),
+    });
+    constructEvent.mockReturnValue({ id: "evt_refund_again", type: "charge.refunded", data: { object: charge() } });
+
+    const res = await POST(req());
+    expect(await res.json()).toEqual({ received: true, duplicate: true });
+    expect(adminClient.find("testing_requests", "update")).toBeUndefined();
+    expect(adminClient.find("payments", "update")).toBeUndefined();
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+});
 
 describe("charge.refunded", () => {
   it("records a FULL refund on the matched payment and closes the form + invoice", async () => {

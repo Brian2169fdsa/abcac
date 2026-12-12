@@ -18,6 +18,7 @@ interface PaymentRow {
 
 interface PaymentSubmissionRow {
   id: string;
+  stripe_session_id: string | null;
   form_type: string;
   payer_first_name: string;
   payer_last_name: string;
@@ -99,7 +100,7 @@ function StatCard({ label, value }: { label: string; value: string | number }) {
 export default async function AdminFinancePage() {
   const sb = createSupabaseServerClient();
 
-  const [paymentsData, invoicesData, submissionsData] = await Promise.all([
+  const [paymentsData, invoicesData] = await Promise.all([
     sb
       .from("payments")
       .select("id,payment_submission_id,stripe_session_id,amount_cents,status,slug,product_name,created_at")
@@ -107,17 +108,52 @@ export default async function AdminFinancePage() {
     sb
       .from("invoices")
       .select("amount_cents,status,paid_at,created_at,description"),
-    sb
-      .from("payment_submissions")
-      .select("id,form_type,payer_first_name,payer_last_name,payer_email,product_name,status,created_at")
-      .order("created_at", { ascending: false })
-      .limit(50),
   ]);
 
   const payments = (paymentsData.data ?? []) as PaymentRow[];
   const invoices = (invoicesData.data ?? []) as InvoiceRow[];
-  const submissions = (submissionsData.data ?? []) as PaymentSubmissionRow[];
-  const submissionById = new Map(submissions.map((submission) => [submission.id, submission]));
+
+  // The payer and form for the payments actually shown in the table below.
+  //
+  // This used to read "the 50 newest payment_submissions" and look each payment
+  // up in that window, so a payment whose intake row happened to fall outside
+  // it rendered as "Form unavailable" even though the form was right there in
+  // the table — the exact payment-to-paperwork gap this chunk is about. The
+  // rows are now fetched BY the ids on the payments being rendered, with the
+  // Checkout session id as a second key for a payment that predates the
+  // payment_submission_id column (migration 039) or lost it.
+  //
+  // A payment with genuinely no intake row still reads "Form unavailable", and
+  // that is deliberate: migration 056 documents it as the signal that a second
+  // Checkout session was paid for a record that was already settled, i.e. a
+  // charge that needs refunding.
+  const visiblePayments = payments.slice(0, 25);
+  const submissionIds = Array.from(new Set(visiblePayments.map((p) => p.payment_submission_id).filter((id): id is string => Boolean(id))));
+  const sessionIds = Array.from(new Set(visiblePayments.filter((p) => !p.payment_submission_id).map((p) => p.stripe_session_id).filter((id): id is string => Boolean(id))));
+
+  const SUBMISSION_COLUMNS = "id,stripe_session_id,form_type,payer_first_name,payer_last_name,payer_email,product_name,status,created_at";
+  const [byIdData, bySessionData] = await Promise.all([
+    submissionIds.length
+      ? sb.from("payment_submissions").select(SUBMISSION_COLUMNS).in("id", submissionIds)
+      : Promise.resolve({ data: [] as PaymentSubmissionRow[] }),
+    sessionIds.length
+      ? sb.from("payment_submissions").select(SUBMISSION_COLUMNS).in("stripe_session_id", sessionIds)
+      : Promise.resolve({ data: [] as PaymentSubmissionRow[] }),
+  ]);
+
+  const submissionById = new Map<string, PaymentSubmissionRow>();
+  for (const row of (byIdData.data ?? []) as PaymentSubmissionRow[]) submissionById.set(row.id, row);
+  const submissionBySession = new Map<string, PaymentSubmissionRow>();
+  for (const row of (bySessionData.data ?? []) as PaymentSubmissionRow[]) {
+    if (row.stripe_session_id) submissionBySession.set(row.stripe_session_id, row);
+  }
+
+  /** The intake form attached to a payment, by id first and session id second. */
+  function submissionFor(payment: PaymentRow): PaymentSubmissionRow | undefined {
+    if (payment.payment_submission_id) return submissionById.get(payment.payment_submission_id);
+    if (payment.stripe_session_id) return submissionBySession.get(payment.stripe_session_id);
+    return undefined;
+  }
 
   // ── Stat computations ──────────────────────────────────────────────────────
 
@@ -227,8 +263,8 @@ export default async function AdminFinancePage() {
             <tbody>
               {payments.length === 0 ? (
                 <tr><td colSpan={6} className="px-5 py-6 text-center text-muted">No Stripe payments recorded.</td></tr>
-              ) : payments.slice(0, 25).map((payment) => {
-                const submission = payment.payment_submission_id ? submissionById.get(payment.payment_submission_id) : undefined;
+              ) : visiblePayments.map((payment) => {
+                const submission = submissionFor(payment);
                 return (
                   <tr key={payment.id} className="border-b border-line last:border-0">
                     <td className="px-5 py-3">

@@ -35,7 +35,7 @@ import { POST } from "@/app/api/stripe/webhook/route";
 // resolve to { data } configured via `reads`, and insert/update resolve to
 // { error: null } while logging the payload to `calls`.
 
-type Call = { table: string; op: string; payload?: unknown };
+type Call = { table: string; op: string; payload?: unknown; filters: Array<{ col: string; val: unknown }> };
 
 function makeAdmin(opts: {
   reads?: Partial<{
@@ -49,18 +49,22 @@ function makeAdmin(opts: {
 
   function from(table: string) {
     const b: Record<string, unknown> = {};
+    const filters: Array<{ col: string; val: unknown }> = [];
     let pendingOp: string | null = null;
     b.insert = (payload: unknown) => {
-      calls.push({ table, op: "insert", payload });
+      calls.push({ table, op: "insert", payload, filters });
       return { error: null };
     };
     b.update = (payload: unknown) => {
       pendingOp = "update";
-      calls.push({ table, op: "update", payload });
+      calls.push({ table, op: "update", payload, filters });
       return b;
     };
     b.select = () => b;
-    b.eq = () => b;
+    b.eq = (col: string, val: unknown) => {
+      filters.push({ col, val });
+      return b;
+    };
     b.in = () => b;
     b.maybeSingle = async () => {
       if (table === "payments") return { data: reads.payments ?? null };
@@ -406,6 +410,217 @@ describe("POST /api/stripe/webhook", () => {
     expect(adminClient.calls.find((c) => c.table === "testing_requests")).toBeUndefined();
     expect(adminClient.calls.find((c) => c.table === "reciprocity_requests")).toBeUndefined();
     expect(adminClient.calls.find((c) => c.table === "applications")).toBeUndefined();
+  });
+
+  // ---- Finding the paid record by Checkout session id --------------------
+  //
+  // Stripe metadata is a copy of our own state living outside our database. A
+  // session created by an older deploy, truncated, or rebuilt by hand in the
+  // Stripe dashboard arrives with the money and no paperwork attached — the
+  // manual matching the owner's operations review calls the biggest office
+  // task. Since migration 068 the session id is stamped on the record and on
+  // the intake row when checkout OPENS, so the signed session id alone is
+  // enough to find the paperwork again.
+
+  it("recovers the paid record from the session id when metadata is missing", async () => {
+    adminClient = makeAdmin({
+      reads: {
+        profile: { email: "m@example.com", first_name: "Jo" },
+        paymentSubmission: {
+          id: "ps-recovered",
+          form_type: "application_fee",
+          linked_record_type: "applications",
+          linked_record_id: "app-55",
+          member_id: "user-1",
+          payer_first_name: "Jo",
+          payer_last_name: "Member",
+          payer_email: "m@example.com",
+          payer_phone: "4805551212",
+          reference_number: null,
+          notes: null,
+        },
+      },
+    });
+    constructEvent.mockReturnValue({
+      id: "evt_recover",
+      type: "checkout.session.completed",
+      data: {
+        object: {
+          id: "cs_recover",
+          amount_total: 37500,
+          currency: "usd",
+          mode: "payment",
+          // No form_type, no ids, no member — only what Stripe signed.
+          metadata: {},
+        },
+      },
+    });
+
+    const res = await POST(req());
+    expect(res.status).toBe(200);
+
+    // The payment is attributed to the member and the intake row anyway.
+    const insert = adminClient.calls.find((c) => c.table === "payments" && c.op === "insert");
+    expect(insert!.payload).toMatchObject({
+      member_id: "user-1",
+      payment_submission_id: "ps-recovered",
+      stripe_session_id: "cs_recover",
+      application_id: "app-55",
+    });
+
+    // And the application it paid for is advanced into the review queue.
+    const appUpdate = adminClient.calls.find((c) => c.table === "applications" && c.op === "update");
+    expect(appUpdate!.payload).toEqual({ status: "under_review" });
+    expect(appUpdate!.filters).toContainEqual({ col: "id", val: "app-55" });
+    expect(appUpdate!.filters).toContainEqual({ col: "member_id", val: "user-1" });
+  });
+
+  it("stamps the session id on the application even when its status has moved on", async () => {
+    // The mark-paid update is guarded on status 'submitted', so an application
+    // a staff member already advanced would otherwise end up with no Stripe
+    // reference at all — exactly the payment nobody can match to paperwork.
+    adminClient = makeAdmin({ reads: { profile: { email: "m@example.com", first_name: "Jo" } } });
+    constructEvent.mockReturnValue({
+      id: "evt_app_stamp",
+      type: "checkout.session.completed",
+      data: {
+        object: {
+          id: "cs_app_stamp",
+          client_reference_id: "user-1",
+          amount_total: 37500,
+          currency: "usd",
+          mode: "payment",
+          metadata: {
+            form_type: "application_fee",
+            linked_record_type: "applications",
+            linked_record_id: "app-91",
+            application_id: "app-91",
+            member_id: "user-1",
+          },
+        },
+      },
+    });
+
+    await POST(req());
+    const stamp = adminClient.calls
+      .filter((c) => c.table === "applications" && c.op === "update")
+      .find((c) => (c.payload as Record<string, unknown>)?.stripe_session_id === "cs_app_stamp");
+    expect(stamp, "the application must carry the Checkout session id").toBeTruthy();
+    expect(stamp!.filters).toContainEqual({ col: "id", val: "app-91" });
+    expect(stamp!.filters).toContainEqual({ col: "member_id", val: "user-1" });
+    // No status guard on the stamp itself.
+    expect(stamp!.filters.some((f) => f.col === "status")).toBe(false);
+  });
+
+  it("stamps the session id on an invoice when it marks it paid", async () => {
+    constructEvent.mockReturnValue({
+      id: "evt_inv_session",
+      type: "checkout.session.completed",
+      data: {
+        object: {
+          id: "cs_inv_session",
+          client_reference_id: "user-1",
+          payment_intent: "pi_77",
+          amount_total: 15000,
+          currency: "usd",
+          mode: "payment",
+          metadata: { form_type: "invoice", invoice_id: "inv-9", member_id: "user-1" },
+        },
+      },
+    });
+    await POST(req());
+    expect(adminClient.calls.find((c) => c.table === "invoices" && c.op === "update")!.payload).toMatchObject({
+      status: "paid",
+      stripe_payment_intent: "pi_77",
+      stripe_session_id: "cs_inv_session",
+    });
+  });
+
+  it("does not recover a linked record whose type disagrees with the form type", async () => {
+    // The recovery path applies the same rule the metadata path does: a
+    // form_type and a linked_record_type that disagree settle nothing.
+    adminClient = makeAdmin({
+      reads: {
+        profile: { email: "m@example.com", first_name: "Jo" },
+        paymentSubmission: {
+          id: "ps-mismatch",
+          form_type: "invoice",
+          linked_record_type: "applications",
+          linked_record_id: "app-66",
+          member_id: "user-1",
+          payer_first_name: "Jo",
+          payer_last_name: "Member",
+          payer_email: "m@example.com",
+          payer_phone: "4805551212",
+        },
+      },
+    });
+    constructEvent.mockReturnValue({
+      id: "evt_recover_bad",
+      type: "checkout.session.completed",
+      data: { object: { id: "cs_recover_bad", amount_total: 2500, currency: "usd", mode: "payment", metadata: {} } },
+    });
+
+    const res = await POST(req());
+    expect(res.status).toBe(200);
+    expect(adminClient.calls.find((c) => c.table === "applications" && c.op === "update")).toBeUndefined();
+    expect(adminClient.calls.find((c) => c.table === "invoices" && c.op === "update")).toBeUndefined();
+    // The money is still recorded — it just has no record to settle.
+    expect(adminClient.calls.find((c) => c.table === "payments" && c.op === "insert")).toBeTruthy();
+  });
+
+  it("does not look up the intake row when metadata is already decisive", async () => {
+    // The recovery query must cost nothing on the happy path.
+    constructEvent.mockReturnValue({
+      id: "evt_decisive",
+      type: "checkout.session.completed",
+      data: {
+        object: {
+          id: "cs_decisive",
+          client_reference_id: "user-1",
+          amount_total: 15000,
+          currency: "usd",
+          mode: "payment",
+          metadata: {
+            form_type: "invoice",
+            linked_record_type: "invoices",
+            linked_record_id: "inv-1",
+            payment_submission_id: "ps-1",
+            member_id: "user-1",
+          },
+        },
+      },
+    });
+    await POST(req());
+    const submissionReads = adminClient.calls.filter((c) => c.table === "payment_submissions");
+    // Only the mark-paid update and its read-back — never a session lookup.
+    expect(submissionReads.every((c) => !c.filters.some((f) => f.col === "stripe_session_id"))).toBe(true);
+  });
+
+  it("recovers nothing twice — a redelivered recovered event stops at the ledger", async () => {
+    adminClient = makeAdmin({
+      reads: {
+        payments: { id: "pay-existing" }, // event id already recorded
+        paymentSubmission: {
+          id: "ps-recovered",
+          form_type: "application_fee",
+          linked_record_type: "applications",
+          linked_record_id: "app-55",
+          member_id: "user-1",
+        },
+      },
+    });
+    constructEvent.mockReturnValue({
+      id: "evt_recover",
+      type: "checkout.session.completed",
+      data: { object: { id: "cs_recover", amount_total: 37500, currency: "usd", mode: "payment", metadata: {} } },
+    });
+
+    const res = await POST(req());
+    expect(await res.json()).toEqual({ received: true, duplicate: true });
+    expect(adminClient.calls.find((c) => c.table === "applications")).toBeUndefined();
+    expect(adminClient.calls.find((c) => c.table === "payments" && c.op === "insert")).toBeUndefined();
+    expect(sendEmail).not.toHaveBeenCalled();
   });
 
   it("skips an unpaid (delayed payment method) session and records nothing yet", async () => {

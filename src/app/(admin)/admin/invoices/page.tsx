@@ -1,4 +1,5 @@
 import { CreateInvoiceForm } from "@/components/admin/create-invoice-form";
+import { VoidInvoiceButton } from "./void-invoice-button";
 import { ReceiptDownload } from "@/components/receipt-download";
 import type { MemberOption } from "@/components/admin/send-message-form";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
@@ -10,6 +11,23 @@ interface ProfileRow { id: string; first_name: string | null; last_name: string 
 interface Invoice {
   id: string; member_id: string | null; invoice_number: string | null; description: string | null;
   amount_cents: number | null; status: string | null; paid_at: string | null; created_at: string | null;
+  stripe_session_id: string | null; stripe_payment_intent: string | null;
+}
+
+/** Statuses that are closed out — a void button on one would do nothing. */
+const CLOSED_INVOICE_STATUSES = new Set(["paid", "void", "voided", "canceled", "cancelled", "refunded"]);
+
+function isClosedInvoice(status: string | null): boolean {
+  return CLOSED_INVOICE_STATUSES.has(String(status ?? "").trim().toLowerCase());
+}
+
+/**
+ * The Stripe reference staff need to match this invoice to a payment: the
+ * Checkout session a member opened for it (stamped the moment they click Pay,
+ * migration 068) and, once the money lands, the charge the webhook recorded.
+ */
+function stripeReference(inv: Invoice): string {
+  return inv.stripe_session_id || inv.stripe_payment_intent || "—";
 }
 
 function memberLabel(p: ProfileRow | undefined): string {
@@ -53,7 +71,8 @@ export default async function AdminInvoices() {
             <thead>
               <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-muted">
                 <th className="px-4 py-3">Invoice #</th><th className="px-4 py-3">Member</th><th className="px-4 py-3">Description</th>
-                <th className="px-4 py-3">Date</th><th className="px-4 py-3">Amount</th><th className="px-4 py-3">Status</th><th className="px-4 py-3">Receipt</th>
+                <th className="px-4 py-3">Date</th><th className="px-4 py-3">Amount</th><th className="px-4 py-3">Status</th>
+                <th className="px-4 py-3">Stripe reference</th><th className="px-4 py-3">Receipt</th><th className="px-4 py-3">Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -67,6 +86,7 @@ export default async function AdminInvoices() {
                     <td className="px-4 py-3 text-muted">{fmt(inv.created_at)}</td>
                     <td className="px-4 py-3 text-muted">{money(inv.amount_cents)}</td>
                     <td className="px-4 py-3 capitalize text-muted">{inv.status ?? "—"}</td>
+                    <td className="px-4 py-3 text-xs text-muted break-all">{stripeReference(inv)}</td>
                     <td className="px-4 py-3">
                       {inv.status === "paid" ? (
                         <ReceiptDownload
@@ -81,6 +101,13 @@ export default async function AdminInvoices() {
                         />
                       ) : (
                         <span className="text-muted">—</span>
+                      )}
+                    </td>
+                    <td className="px-4 py-3">
+                      {isClosedInvoice(inv.status) ? (
+                        <span className="text-xs text-muted">—</span>
+                      ) : (
+                        <VoidInvoiceButton invoiceId={inv.id} />
                       )}
                     </td>
                   </tr>
