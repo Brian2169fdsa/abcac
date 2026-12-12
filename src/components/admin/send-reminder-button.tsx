@@ -17,14 +17,13 @@ function SendReminderButtonControl({ memberId }: { memberId: string }) {
   const [pending, startTransition] = useTransition();
   const [msg, setMsg] = useState<string | null>(null);
   const [isError, setIsError] = useState(false);
-  const [, setBusy] = useState(false);
 
   function run() {
     setMsg(null);
-    setBusy(true);
+    // `pending` from useTransition is the only in-flight flag: it is what the
+    // button reads. A second piece of state here was written and never read.
     startTransition(async () => {
       const res = await runMemberReminders(memberId);
-      setBusy(false);
       if (res.ok) {
         setIsError(false);
         // The action reports what the current send mode actually did — in the
