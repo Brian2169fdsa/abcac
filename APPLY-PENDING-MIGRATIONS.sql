@@ -1,15 +1,74 @@
 -- ===========================================================================
--- ABCAC — every migration not yet applied to production, in order.
+-- ABCAC — the migration catalogue, with each file's LIVE status measured
+-- against production, in dependency order.
 --
--- Generated 2026-12-12 from main at af9b359.
+-- Generated 2026-12-12 from main at fe7a920.
+--
+-- REGENERATED. The previous version of this file was cut at af9b359 and
+-- stopped at 072. Three migrations landed on main after it was written and
+-- are now included at the end: 073 change requests, 074 the duplicate-exam-
+-- payment guard, 075 checkout reservations. If you already ran the earlier
+-- version, you can run this whole file again — every statement in it is
+-- written to be safe to re-run — or skip to BEGIN 073 and run from there.
 --
 -- WHAT THIS IS
---   The thirteen migration files below are everything on main that production
---   has not had yet. Nothing built this week works live until these run:
---   exam registration, the paper-application upload, document request links,
---   certification revocation, board-application attachments, the limited
---   staff role, member notifications and renewal reminders, per-credential
---   CEU requirements, Stripe session linkage, and the content engine.
+--   The sixteen migration files below are every migration on main from 058
+--   onward. The earlier version of this file asserted that production had
+--   had NONE of them. That was an inference from the file headers, and it was
+--   wrong — see the measured status below.
+--
+-- MEASURED, NOT INFERRED  (2026-12-12, against the live project, read-only)
+--   Each file below was checked by asking production's own REST schema for a
+--   table or column that file adds. The method was calibrated first: a column
+--   that does not exist answers 400 (42703), a table that does not exist
+--   answers 404 (PGRST205), and a real one answers 200.
+--
+--   ALREADY APPLIED — running these again does nothing:
+--     055 invoices.invoice_number                     200
+--     057 payment_events, payments.amount_refunded_cents  200
+--     058 documents.request_id                        200   (column only; see below)
+--     059 testing_requests.azbbhe_reference, .exam_result   200
+--     060 paper_extraction_jobs                       200
+--     061 documents.request_id                        200
+--     062 certifications.revoked_at, directory_credentials  200
+--     063 contact_messages.attachments                200
+--     064 profiles.portal_role                        200
+--     065 reminder_log.mode                           200
+--     066 all three CEU columns, and the whole        200
+--         CERT_SCHEDULE_SELECT the app asks for
+--     068 applications.stripe_session_id,             200
+--         invoices.stripe_session_id
+--     070 content_items, content_settings, abcac_facts,     200
+--         content_topics, content_images
+--     071 content_cadence                             200
+--     073 change_requests, change_request_messages    200
+--
+--   NOT APPLIED — this is the one real gap:
+--     075 checkout_reservations                       404
+--
+--   COULD NOT BE CHECKED THIS WAY, so treat as unknown:
+--     056 and 074 add INDEXES, which the REST schema does not expose.
+--     058's CHECK CONSTRAINTS likewise (only its one column was visible).
+--     071 and 072 SEED ROWS: cert_schedules and the content tables are
+--         readable only to the `authenticated` role, and the check was made
+--         with the public anon key, so every table answered with zero rows.
+--         Zero rows here means "not visible to anon", NOT "empty".
+--
+-- WHAT THIS MEANS FOR YOU
+--   You very likely need 075 only, plus 074 after running the duplicate-seat
+--   SELECT in its own header. Everything else is already in place.
+--
+--   What 075's absence costs today: src/lib/checkout-reservation.ts detects
+--   the missing table, logs "migration 075 unapplied", and proceeds WITHOUT
+--   the one-session guard — deliberately, so a member who has not paid is
+--   never blocked by it. Nothing is broken; the protection against opening two
+--   Checkout sessions for the same record is simply switched off, so one
+--   record can be paid for twice. 074 is the database-level half of that same
+--   protection and could not be checked from here.
+--
+--   Running the whole file is still safe if you would rather be certain: every
+--   statement in it is written to be re-runnable, so the files production
+--   already has are no-ops. The ONE thing to do first is 074's check.
 --
 -- HOW TO RUN IT
 --   Paste the whole file into the Supabase SQL editor and run it once. It is
@@ -22,6 +81,12 @@
 --   reviewed and unit-tested as text, which is not the same as having run.
 --   Two files rebuild a view that other things read (062 the public directory
 --   view, 066 cert_renewal_candidates_v); those are the two worth watching.
+--
+--   074 is the one file that can fail on existing data: it creates a unique
+--   index over paid exam-seat rows, which cannot be built if a seat has
+--   somehow been paid for twice. Its own header carries the SELECT that
+--   checks. If it fails, nothing else in this file is affected — refund the
+--   duplicate in Stripe and run 074 again on its own.
 --
 -- WHAT IT DOES NOT TOUCH
 --   No member profile, certification, payment, document or application row is
@@ -47,20 +112,23 @@
 --                      runs deliver nothing to anybody and only record what
 --                      they would have sent. See PR #191 for the four steps.
 --
--- ORDER (do not reorder)
---   058  check constraints + invoice numbers    — fixes 5 live failures
---   059  exam registration, AZBBHE, exam results
---   060  paper-extraction jobs
---   061  documents linked to staff requests
---   062  certification revocation               — rebuilds the directory view
---   063  board-application attachments          — creates a private bucket
---   064  limited staff role                     — adds a 4th portal_role tier
---   065  notifications, reminders, request rules — contains the one delete
---   066  per-credential CEU requirements        — rebuilds a view + an RPC
---   068  Stripe checkout session linkage
---   070  content engine schema
---   071  content engine seed
---   072  ABCAC facts seed
+-- ORDER (do not reorder), with each file's measured live status
+--   058  check constraints + invoice numbers    — column APPLIED; constraints unknown
+--   059  exam registration, AZBBHE, exam results — APPLIED
+--   060  paper-extraction jobs                  — APPLIED
+--   061  documents linked to staff requests     — APPLIED
+--   062  certification revocation               — APPLIED (view present)
+--   063  board-application attachments          — APPLIED
+--   064  limited staff role                     — APPLIED
+--   065  notifications, reminders, request rules — APPLIED (contains the one delete)
+--   066  per-credential CEU requirements        — APPLIED
+--   068  Stripe checkout session linkage        — APPLIED
+--   070  content engine schema                  — APPLIED
+--   071  content engine seed                    — tables APPLIED; rows unknown
+--   072  ABCAC facts seed                       — table APPLIED; rows unknown
+--   073  member change requests                 — APPLIED
+--   074  duplicate exam-payment guard           — UNKNOWN (index). READ ITS HEADER FIRST
+--   075  checkout reservations                  — ** NOT APPLIED. This is the gap. **
 --
 --   The gaps are real: 067 and 069 were reserved by streams that needed no
 --   database change, and were never used.
@@ -2249,3 +2317,485 @@ ON CONFLICT (key) DO NOTHING;
 
 
 -- --- END 072_abcac_facts_seed.sql ---
+
+
+-- ===========================================================================
+-- BEGIN 073_change_requests.sql
+-- ===========================================================================
+
+-- 073_change_requests.sql
+--
+-- In-app change requests: the "Request a change" pop-out that staff and admins
+-- see on every signed-in page, plus the triage thread the owner answers in.
+--
+-- WHY A SEPARATE TABLE FROM `messages` / `notifications`
+--   `messages` is member↔staff correspondence about a member's own file, and
+--   `notifications` is a one-way bell. A change request is neither: it is a
+--   product request about a PAGE, it carries where it was raised from, and it
+--   ends in a decision ("shipped", "declined", "needs more information") that
+--   somebody has to answer in writing. Folding it into either table would mean
+--   nullable columns on both and a status vocabulary that means two things.
+--
+-- WHAT IS CAPTURED
+--   Every request records the route it was raised from (`page_path`), what that
+--   page is called in the console (`page_label`), the document title, the
+--   surface (admin / portal / site) and the browser viewport. That is what lets
+--   a request be acted on without a back-and-forth about which screen it was.
+--
+-- PRIVACY
+--   `page_path` is a route, and a route can contain a member id (e.g.
+--   /admin/members/<uuid>). That is an id, not member data — no names, no email
+--   addresses, no certification details are written here by the application.
+--   The AI triage column stores the assistant's own reading of the request
+--   (which files it believes are involved, how large the change looks); it is
+--   never a copy of member data.
+--
+-- NO EXISTING OBJECT IS CHANGED. This migration only adds.
+
+-- ─────────────────────────────────────────────────────────────────────────────
+-- 1. REQUESTS
+-- ─────────────────────────────────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS public.change_requests (
+  id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+
+  -- Who raised it. ON DELETE CASCADE: if the account goes, so does its thread.
+  requester_id    uuid NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
+  requester_name  text,
+  requester_email text,
+
+  title           text NOT NULL CHECK (length(btrim(title)) BETWEEN 1 AND 160),
+  body            text NOT NULL CHECK (length(btrim(body)) BETWEEN 1 AND 8000),
+
+  -- Where it was raised from.
+  page_path       text NOT NULL CHECK (length(page_path) <= 512),
+  page_label      text CHECK (page_label IS NULL OR length(page_label) <= 160),
+  page_title      text CHECK (page_title IS NULL OR length(page_title) <= 300),
+  surface         text NOT NULL DEFAULT 'admin'
+                    CHECK (surface IN ('admin', 'portal', 'site')),
+  viewport        text CHECK (viewport IS NULL OR length(viewport) <= 32),
+
+  -- Triage.
+  status          text NOT NULL DEFAULT 'new'
+                    CHECK (status IN ('new', 'needs_info', 'accepted', 'in_progress',
+                                      'shipped', 'declined')),
+  priority        text NOT NULL DEFAULT 'normal'
+                    CHECK (priority IN ('low', 'normal', 'high', 'urgent')),
+  category        text CHECK (category IS NULL OR length(category) <= 48),
+
+  -- The assistant's structured reading of the request. Shape:
+  --   { "summary": text, "category": text, "files": [text], "effort": text,
+  --     "questions": [text], "model": text, "at": timestamptz }
+  -- Null when the assistant was unavailable — a request is never blocked on it.
+  ai_triage       jsonb,
+
+  -- The decision.
+  decided_by      uuid REFERENCES public.profiles(id) ON DELETE SET NULL,
+  decided_at      timestamptz,
+  decision_note   text CHECK (decision_note IS NULL OR length(decision_note) <= 4000),
+
+  created_at      timestamptz NOT NULL DEFAULT now(),
+  updated_at      timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS change_requests_requester_idx
+  ON public.change_requests (requester_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS change_requests_status_idx
+  ON public.change_requests (status, created_at DESC);
+CREATE INDEX IF NOT EXISTS change_requests_page_idx
+  ON public.change_requests (page_path);
+
+COMMENT ON TABLE public.change_requests IS
+  'Change requests raised from the in-app pop-out. One row per request; the conversation lives in change_request_messages.';
+
+-- ─────────────────────────────────────────────────────────────────────────────
+-- 2. THREAD
+-- ─────────────────────────────────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS public.change_request_messages (
+  id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  request_id   uuid NOT NULL REFERENCES public.change_requests(id) ON DELETE CASCADE,
+
+  -- Null for 'assistant' turns, which have no account behind them.
+  author_id    uuid REFERENCES public.profiles(id) ON DELETE SET NULL,
+  author_name  text,
+
+  -- 'requester'  — the staff member who raised it
+  -- 'owner'      — ABCAC answering (why it can or cannot be done)
+  -- 'assistant'  — the AI turn captured while the request was being written
+  -- 'system'     — a status change, written by the application
+  author_role  text NOT NULL CHECK (author_role IN ('requester', 'owner', 'assistant', 'system')),
+
+  body         text NOT NULL CHECK (length(btrim(body)) BETWEEN 1 AND 8000),
+  created_at   timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS change_request_messages_request_idx
+  ON public.change_request_messages (request_id, created_at);
+
+COMMENT ON TABLE public.change_request_messages IS
+  'Conversation on a change request: requester, ABCAC owner, assistant turns, and system status notes.';
+
+-- ─────────────────────────────────────────────────────────────────────────────
+-- 3. updated_at
+-- ─────────────────────────────────────────────────────────────────────────────
+CREATE OR REPLACE FUNCTION public.touch_change_request()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = public
+AS $$
+BEGIN
+  NEW.updated_at := now();
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS change_requests_touch ON public.change_requests;
+CREATE TRIGGER change_requests_touch
+  BEFORE UPDATE ON public.change_requests
+  FOR EACH ROW EXECUTE FUNCTION public.touch_change_request();
+
+-- A reply bumps the parent so the queue sorts by real activity.
+CREATE OR REPLACE FUNCTION public.touch_change_request_parent()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = public
+AS $$
+BEGIN
+  UPDATE public.change_requests SET updated_at = now() WHERE id = NEW.request_id;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS change_request_messages_touch_parent ON public.change_request_messages;
+CREATE TRIGGER change_request_messages_touch_parent
+  AFTER INSERT ON public.change_request_messages
+  FOR EACH ROW EXECUTE FUNCTION public.touch_change_request_parent();
+
+-- ─────────────────────────────────────────────────────────────────────────────
+-- 4. RLS
+--
+--   requester : reads and writes their OWN requests and replies
+--   staff     : read-only on everything (the limited tier from migration 064)
+--   admin     : full write
+--
+-- A requester may not change `status`, `priority`, `decided_by`, `decided_at`
+-- or `decision_note` — the UPDATE policy below is admin-only, so a requester
+-- gets no UPDATE grant at all. They add to the thread instead, which is what
+-- the pop-out offers them.
+-- ─────────────────────────────────────────────────────────────────────────────
+-- The two predicates below come from earlier migrations: is_admin() from 025
+-- and is_staff() from 064. Both of those are APPLIED BY HAND, and 064 is still
+-- in the pending pile alongside this file, so "run them in order" is a rule
+-- nothing enforces. Running 073 first would fail on every policy that mentions
+-- is_staff(), and in the Supabase SQL editor one failed statement aborts the
+-- whole paste. So create either predicate if it is not already there, with the
+-- exact body its own migration uses. CREATE is conditional rather than CREATE
+-- OR REPLACE: if 064 has already run, its definition is the one that stands and
+-- this file does not touch it.
+DO $guard$
+BEGIN
+  IF to_regprocedure('public.is_admin()') IS NULL THEN
+    EXECUTE $fn$
+      CREATE FUNCTION public.is_admin()
+      RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public
+      AS 'SELECT EXISTS (SELECT 1 FROM public.profiles WHERE id = auth.uid() AND portal_role IN (''admin'', ''superadmin''))';
+    $fn$;
+  END IF;
+
+  IF to_regprocedure('public.is_staff()') IS NULL THEN
+    EXECUTE $fn$
+      CREATE FUNCTION public.is_staff()
+      RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public
+      AS 'SELECT EXISTS (SELECT 1 FROM public.profiles WHERE id = auth.uid() AND portal_role IN (''staff'', ''admin'', ''superadmin''))';
+    $fn$;
+  END IF;
+END
+$guard$;
+
+ALTER TABLE public.change_requests          ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.change_request_messages  ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS change_requests_select_own   ON public.change_requests;
+DROP POLICY IF EXISTS change_requests_select_staff ON public.change_requests;
+DROP POLICY IF EXISTS change_requests_insert_own   ON public.change_requests;
+DROP POLICY IF EXISTS change_requests_update_admin ON public.change_requests;
+DROP POLICY IF EXISTS change_requests_delete_admin ON public.change_requests;
+
+CREATE POLICY change_requests_select_own ON public.change_requests
+  FOR SELECT USING (requester_id = auth.uid());
+
+CREATE POLICY change_requests_select_staff ON public.change_requests
+  FOR SELECT USING (public.is_staff());
+
+CREATE POLICY change_requests_insert_own ON public.change_requests
+  FOR INSERT WITH CHECK (requester_id = auth.uid());
+
+CREATE POLICY change_requests_update_admin ON public.change_requests
+  FOR UPDATE USING (public.is_admin()) WITH CHECK (public.is_admin());
+
+CREATE POLICY change_requests_delete_admin ON public.change_requests
+  FOR DELETE USING (public.is_admin());
+
+DROP POLICY IF EXISTS change_request_messages_select   ON public.change_request_messages;
+DROP POLICY IF EXISTS change_request_messages_insert   ON public.change_request_messages;
+DROP POLICY IF EXISTS change_request_messages_delete   ON public.change_request_messages;
+
+CREATE POLICY change_request_messages_select ON public.change_request_messages
+  FOR SELECT USING (
+    public.is_staff()
+    OR EXISTS (
+      SELECT 1 FROM public.change_requests r
+       WHERE r.id = change_request_messages.request_id
+         AND r.requester_id = auth.uid()
+    )
+  );
+
+-- A requester may reply on their own thread; an admin may reply anywhere.
+-- `author_role` is checked so a requester cannot post a turn that reads as
+-- ABCAC's answer.
+CREATE POLICY change_request_messages_insert ON public.change_request_messages
+  FOR INSERT WITH CHECK (
+    public.is_admin()
+    OR (
+      author_role IN ('requester', 'assistant')
+      AND EXISTS (
+        SELECT 1 FROM public.change_requests r
+         WHERE r.id = change_request_messages.request_id
+           AND r.requester_id = auth.uid()
+      )
+    )
+  );
+
+CREATE POLICY change_request_messages_delete ON public.change_request_messages
+  FOR DELETE USING (public.is_admin());
+
+-- --- END 073_change_requests.sql ---
+
+
+-- ===========================================================================
+-- BEGIN 074_guard_duplicate_testing_payments.sql
+-- ===========================================================================
+
+-- ABCAC — stop a member being charged twice for the same exam seat.
+--
+-- Migration 056 put a partial unique index on payment_submissions so at most
+-- ONE settled ('paid') intake row can exist per linked record, for the three
+-- flows that settle a record exactly once:
+--
+--   form_type 'reciprocity_request'  -> one IC&RC transfer fee per request
+--   form_type 'certification_sync'   -> one sync purchase per cert_sync request
+--   form_type 'application_fee'      -> one packet fee per application
+--
+-- It left out 'testing_preregistration', and that one is in the same shape: a
+-- testing_requests row is one exam seat, paid for exactly once ($225 in person,
+-- $275 remote, +$150 when the candidate also wants the ABCAC credential — the
+-- most expensive single charge in the catalog). Nothing but the request's own
+-- `status = 'awaiting_payment'` stood in the way, and that status is written by
+-- the Stripe webhook: in the window between the member paying and the webhook
+-- landing, /account/testing still offered "Complete payment" and a second
+-- Checkout session could be opened and paid for the same seat.
+--
+-- /api/stripe/checkout now also refuses a second session when a settled intake
+-- row already exists for the request (hasPaidSubmissionForRecord). That is a
+-- read-then-create check, so two near-simultaneous clicks can still both reach
+-- Stripe; this index is the DB-level backstop, exactly as 056 is for the other
+-- three.
+--
+-- Deliberately a SEPARATE index rather than a rewrite of 056's: 056's index
+-- stays untouched, so applying this cannot disturb the guard already live on
+-- the other three flows.
+--
+-- Scope notes (intentional, and the same as 056's):
+--   * status = 'paid' only. In-flight 'checkout_created' rows are NOT
+--     constrained: a member who abandons Stripe Checkout must be able to start
+--     a new session, and the abandoned row is only moved to 'cancelled' when
+--     Stripe expires the session (up to 24h later).
+--   * A refunded seat is not constrained either — a refund moves the intake row
+--     to 'refunded', so a member who re-pays a refunded request is not blocked.
+--
+-- What this does NOT close: two sessions created in the same instant can still
+-- both be paid at Stripe. The second one's public.payments row is still
+-- recorded (the webhook writes it first and independently), while its
+-- payment_submissions row stays 'checkout_created' because this index rejects
+-- the second 'paid' write. Finance therefore sees a payment with no settled
+-- intake form — which, per 056, is the signal to refund it.
+--
+-- BEFORE APPLYING: a unique index cannot be created over data that already
+-- violates it. If any exam request has somehow been paid for twice, this
+-- statement fails loudly (nothing else in the migration is affected). Check
+-- first, and refund the duplicate in Stripe before re-running:
+--
+--   SELECT linked_record_id, count(*)
+--     FROM public.payment_submissions
+--    WHERE status = 'paid'
+--      AND form_type = 'testing_preregistration'
+--      AND linked_record_type = 'testing_requests'
+--      AND linked_record_id IS NOT NULL
+--    GROUP BY linked_record_id
+--   HAVING count(*) > 1;
+--
+-- Additive and idempotent. Adds one index; writes no data.
+
+CREATE UNIQUE INDEX IF NOT EXISTS uniq_paid_submission_per_testing_request
+  ON public.payment_submissions (linked_record_id)
+  WHERE status = 'paid'
+    AND form_type = 'testing_preregistration'
+    AND linked_record_type = 'testing_requests'
+    AND linked_record_id IS NOT NULL;
+
+-- --- END 074_guard_duplicate_testing_payments.sql ---
+
+
+-- ===========================================================================
+-- BEGIN 075_checkout_reservations.sql
+-- ===========================================================================
+
+-- 075_checkout_reservations.sql
+--
+-- ABCAC — ONE payable Checkout session per workflow record, decided by the
+-- database rather than by a read-then-create check in the route.
+--
+-- ── THE DEFECT ───────────────────────────────────────────────────────────────
+-- /api/stripe/checkout refuses a second session for the four flows that settle
+-- one record exactly once (exam seat, IC&RC transfer, certification sync,
+-- application packet fee) by READING payment_submissions for a settled row
+-- (hasPaidSubmissionForRecord) and then creating the session. Two requests in
+-- the same instant both read "nothing paid yet" and both reach Stripe.
+--
+-- Migrations 056 and 074 are the backstop for the SETTLED state only: they
+-- constrain payment_submissions WHERE status = 'paid', so the second payment's
+-- intake row is rejected and stays 'checkout_created' — which is the signal
+-- staff read in /admin/finance ("a payment with no settled intake form") — but
+-- the money has already been taken. Nothing stopped the second SESSION from
+-- existing, because in-flight rows are deliberately unconstrained there: a
+-- member who abandons Stripe Checkout must be able to start again, and 056's
+-- own notes say constraining 'checkout_created' is what a full fix would need.
+--
+-- ── WHY A RESERVATION TABLE AND NOT A UNIQUE INDEX ON THE IN-FLIGHT ROWS ─────
+-- Adding `status = 'checkout_created'` to 056's / 074's predicate is the
+-- obvious move and it is the wrong one, twice over:
+--
+--   1. It cannot be created. Abandoned-then-retried checkouts are NORMAL and
+--      expected in the live data (056 says so explicitly), so production
+--      already holds several 'checkout_created' rows for the same record. A
+--      unique index cannot be built over data that violates it: the owner's
+--      apply would simply fail.
+--   2. It has no expiry. A `payment_submissions` row only leaves
+--      'checkout_created' when Stripe expires the session and the webhook
+--      hears about it — up to 24 hours. A member who abandoned Checkout would
+--      be unable to pay AT ALL until then, which is far worse than the rare
+--      double charge it prevents.
+--
+-- So the reservation lives in its own, initially EMPTY table, where a unique
+-- constraint can be created with no risk to existing data, and it carries its
+-- own `expires_at`.
+--
+-- ── WHAT RUNS THE EXPIRY: NOTHING HAS TO ────────────────────────────────────
+-- The expiry is evaluated when it matters — on the next attempt to pay the
+-- same record. A reservation whose `expires_at` has passed is TAKEN OVER by
+-- that attempt with a conditional UPDATE (`WHERE id = … AND expires_at < now()`),
+-- which is itself atomic, so a lapsed reservation never needs a sweep, a cron
+-- entry or a background job to release it. (`CRON_SECRET` is not set in Vercel
+-- and vercel.json deliberately holds its cron count at two, so a fix that
+-- needed a scheduler would not run today.) Three further paths release it
+-- EARLY, all in src/app/api/stripe/webhook/route.ts and the checkout route:
+--
+--   • the payment settles                        → reservation deleted
+--   • Stripe expires or fails the session        → reservation deleted
+--   • stripe.checkout.sessions.create() throws   → reservation deleted
+--
+-- ── AND A MEMBER IS NEVER LOCKED OUT ────────────────────────────────────────
+-- While a reservation is live the route does NOT refuse the member: it returns
+-- the Checkout URL the reservation is holding, so a second click, a second tab
+-- or a reload lands in the SAME Stripe session instead of opening a second one.
+-- `checkout_url` is on the row for exactly that reason. The member can always
+-- pay; they simply cannot open two sessions for one record.
+--
+-- The lifetime is the SESSION's own lifetime: the route creates sessions with
+-- `expires_at` 30 minutes out (Stripe's minimum) and copies that timestamp
+-- here, so a reservation can never outlive the session it protects (which
+-- would block a member whose session is already dead) and a session can never
+-- outlive its reservation (which would let a second one open while the first
+-- is still payable).
+--
+-- ── SCOPE ───────────────────────────────────────────────────────────────────
+-- One row per (linked_record_type, linked_record_id) — the same key 056 and
+-- 074 constrain. Repeatable purchases (printed certificate copies, ad-hoc
+-- catalog items) carry no linked record and are never reserved; a renewal in a
+-- later cycle or a further CEU workshop is a NEW applications row, so a new
+-- key, and is not blocked.
+--
+-- NO EXISTING OBJECT IS CHANGED. This migration only adds, over an empty
+-- table, and is idempotent. The application treats this table as OPTIONAL: if
+-- it is not there yet, reserveCheckoutRecord logs once and lets the checkout
+-- proceed exactly as it does today, so this migration can be applied whenever
+-- the owner is ready without a coordinated deploy.
+
+CREATE TABLE IF NOT EXISTS public.checkout_reservations (
+  id                    uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+
+  -- Who holds it. The route only ever hands a held URL back to the member it
+  -- belongs to; ON DELETE CASCADE because a reservation outliving its account
+  -- would pin a record nobody can pay for.
+  member_id             uuid NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
+
+  -- What is reserved. Same vocabulary as payment_submissions: the form_type
+  -- the route set, and the workflow record the payment will settle.
+  form_type             text NOT NULL,
+  linked_record_type    text NOT NULL,
+  linked_record_id      uuid NOT NULL,
+
+  -- The intake row and the Stripe session this reservation is holding. Both
+  -- are null for the moment between taking the reservation and Stripe
+  -- answering; `checkout_url` is what a second attempt is redirected to.
+  payment_submission_id uuid REFERENCES public.payment_submissions(id) ON DELETE SET NULL,
+  stripe_session_id     text,
+  checkout_url          text,
+
+  -- When this reservation stops holding anything. Copied from the Stripe
+  -- session's own expiry once it exists; until then a short placeholder, so a
+  -- process that dies between the two writes releases the record in minutes.
+  expires_at            timestamptz NOT NULL,
+
+  created_at            timestamptz NOT NULL DEFAULT now(),
+  updated_at            timestamptz NOT NULL DEFAULT now()
+);
+
+-- THE guard. At most one reservation per workflow record, enforced by Postgres,
+-- so two requests in the same instant cannot both proceed to Stripe however
+-- they are interleaved.
+CREATE UNIQUE INDEX IF NOT EXISTS uniq_checkout_reservation_per_record
+  ON public.checkout_reservations (linked_record_type, linked_record_id);
+
+-- Supports the takeover read and any later housekeeping of lapsed rows.
+CREATE INDEX IF NOT EXISTS checkout_reservations_expires_idx
+  ON public.checkout_reservations (expires_at);
+
+-- Supports releasing a reservation by the session Stripe names in a webhook.
+CREATE INDEX IF NOT EXISTS checkout_reservations_session_idx
+  ON public.checkout_reservations (stripe_session_id);
+
+COMMENT ON TABLE public.checkout_reservations IS
+  'One live Stripe Checkout session per workflow record. Self-expiring (expires_at = the session''s own expiry); a lapsed row is taken over by the next attempt, so nothing has to sweep it. Service role only.';
+
+-- RLS on, no policies: only the service role (the two Stripe routes and the
+-- webhook) ever touches this table. A member reads their own payment state
+-- from payment_submissions, which has its own policies.
+ALTER TABLE public.checkout_reservations ENABLE ROW LEVEL SECURITY;
+
+CREATE OR REPLACE FUNCTION public.touch_checkout_reservation()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = public
+AS $$
+BEGIN
+  NEW.updated_at := now();
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS checkout_reservations_touch ON public.checkout_reservations;
+CREATE TRIGGER checkout_reservations_touch
+  BEFORE UPDATE ON public.checkout_reservations
+  FOR EACH ROW EXECUTE FUNCTION public.touch_checkout_reservation();
+
+-- --- END 075_checkout_reservations.sql ---
