@@ -25,6 +25,15 @@ export interface ReminderCertInput {
   status: string | null;
   /** Whether this credential's CEU requirements are already met. */
   ceuMet?: boolean;
+  /**
+   * Whether ABCAC has actually published a CEU requirement for this credential.
+   * `false` means the number is unknown (no cert_schedules figure), and a
+   * member must never be chased for hours that may not exist — a CPRS-A holder
+   * told "you are behind on CEUs" when no requirement has been set is worse
+   * than no reminder at all. `undefined` means the caller cannot tell, which
+   * keeps the long-standing behaviour.
+   */
+  ceuRequirementKnown?: boolean;
 }
 
 export interface ReminderDocRequestInput {
@@ -137,6 +146,8 @@ export function computeReminders(ctx: ReminderContext): Reminder[] {
     for (const cert of ctx.certs) {
       if (cert.status !== "active" || !cert.expiration) continue;
       if (cert.ceuMet) continue;
+      // No published requirement → there is no shortfall to report.
+      if (cert.ceuRequirementKnown === false) continue;
       const days = daysUntil(ctx.today, cert.expiration);
       if (days < 0 || days > CEU_WINDOW_DAYS) continue;
       const label = cert.certType ?? "certification";

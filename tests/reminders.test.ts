@@ -102,6 +102,34 @@ describe("CEU shortfall", () => {
     expect(r.some((x) => x.type === "ceu_shortfall")).toBe(false);
   });
 
+  it("is not sent when ABCAC has published no CEU requirement for the credential", () => {
+    // Chunk 14 lets a cert_schedules CEU figure be NULL — "we have never
+    // published this number" — instead of silently meaning 40. A member whose
+    // credential has no published requirement (e.g. CPRS-A) must not be
+    // chased for hours that may not exist.
+    const r = computeReminders(
+      ctx({
+        certs: [
+          // 20 days out: inside both the CEU window (60) and the renewal
+          // month window (30), so the two can be told apart.
+          { id: "c1", certType: "CPRS-A", expiration: iso(20), status: "active", ceuMet: false, ceuRequirementKnown: false },
+        ],
+      }),
+    );
+    expect(r.some((x) => x.type === "ceu_shortfall")).toBe(false);
+    // The renewal notice itself still goes out — the date is not in doubt.
+    expect(r.some((x) => x.type.startsWith("renewal_"))).toBe(true);
+  });
+
+  it("is still sent when the requirement is known, or the caller cannot tell", () => {
+    for (const known of [true, undefined]) {
+      const r = computeReminders(
+        ctx({ certs: [{ id: "c1", certType: "CADC", expiration: iso(45), status: "active", ceuMet: false, ceuRequirementKnown: known }] }),
+      );
+      expect(r.some((x) => x.type === "ceu_shortfall")).toBe(true);
+    }
+  });
+
   it("respects the ceu_deadline_alerts preference", () => {
     const r = computeReminders(
       ctx({ certs: [{ id: "c1", certType: "CADC", expiration: iso(45), status: "active", ceuMet: false }], prefs: { renewalReminders: true, ceuDeadlineAlerts: false } }),

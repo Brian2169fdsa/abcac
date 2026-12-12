@@ -125,12 +125,22 @@ async function loadContext(
   const requirements = requirementsFromSchedule(findScheduleFor(schedules, primary?.cert_type));
   const compliance = computeCompliance((ceus as CeuLike[] | null) ?? [], requirements);
 
+  // "Behind on hours" and "ABCAC has never published a number for this
+  // credential" are different things, and only the first is worth an email.
+  // The chunk-14 work (migration 066) adds `status` to ComplianceResult, where
+  // "unknown" means the second; until that lands the field is absent, which
+  // reads as known and keeps today's behaviour. When 066 is merged, also widen
+  // the cert_schedules select below to schedules.ts's CERT_SCHEDULE_SELECT so
+  // the unpublished-requirement columns are actually fetched.
+  const ceuRequirementKnown = (compliance as { status?: string }).status !== "unknown";
+
   const certInputs: ReminderCertInput[] = certRows.map((c) => ({
     id: c.id,
     certType: c.cert_type,
     expiration: c.expiration_date,
     status: c.status,
     ceuMet: compliance.compliant,
+    ceuRequirementKnown,
   }));
 
   return {
