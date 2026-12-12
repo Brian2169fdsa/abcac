@@ -455,3 +455,80 @@ export function standingNote(standing: CredentialStanding): string {
   }
   return REQUIREMENT_UNSET_NOTE;
 }
+
+// ── The fourth state: the read itself did not answer ─────────────────────────
+//
+// The three sentences above are each TRUE of a member in one of the three
+// states, and every one of them is a claim — about what ABCAC has published,
+// or about what the member holds. None of them may be printed when the reads
+// that decide WHICH state this is never answered.
+//
+// supabase-js RESOLVES a failed query. A `cert_schedules` read that comes back
+// `{ data: null, error }` leaves the caller's schedule list `[]`, which is
+// byte-for-byte what "ABCAC has published no schedule" looks like, so
+// `computeCompliance` reports status "unknown" and the CEU surfaces printed
+// "ABCAC has not published the renewal requirement for your credential yet" —
+// directly above their own banner admitting the page could not be read. That
+// is not hypothetical: migration 066 adds three of the columns
+// CERT_SCHEDULE_SELECT asks for and is unapplied in production, so the read
+// fails and this is the sentence members read today.
+//
+// A failed `certifications` read does the same thing one step earlier:
+// `governingCredential([])` reports standing "none", and the page tells a CAC
+// holder they do not hold an ABCAC credential yet.
+//
+// So the failure is named here as a fourth claim, it OUTRANKS the other three,
+// and it asserts nothing. Callers derive it from whether their reads reported
+// an error — never from the emptiness of the data, which is exactly the signal
+// that cannot tell these states apart.
+
+/**
+ * Which claim about a member's CE requirement a surface is entitled to make.
+ *
+ * - "unavailable"   — a read failed. Assert nothing; print no score.
+ * - "no-credential" — nothing on file. Nothing to renew yet.
+ * - "unpublished"   — they hold a credential whose requirement ABCAC has not set.
+ * - "published"     — there is a real figure to measure against.
+ */
+export type RequirementClaim = "unavailable" | "no-credential" | "unpublished" | "published";
+
+export interface RequirementClaimInput {
+  /** True when ANY read the claim depends on reported an error. */
+  readFailed: boolean;
+  /** From governingCredential() — meaningless when `readFailed`. */
+  standing: CredentialStanding;
+  /** From computeCompliance() — meaningless when `readFailed`. */
+  status: ComplianceStatus;
+}
+
+export function requirementClaim(input: RequirementClaimInput): RequirementClaim {
+  // First, because `standing` and `status` are both derived from the reads that
+  // failed: an empty list is not evidence of anything.
+  if (input.readFailed) return "unavailable";
+  if (input.standing === "none") return "no-credential";
+  if (input.status === "unknown") return "unpublished";
+  return "published";
+}
+
+/** True only where a printed figure would be a real score rather than a 0. */
+export function claimIsScored(claim: RequirementClaim): boolean {
+  return claim === "published";
+}
+
+/**
+ * Printed in place of the requirement when the read failed.
+ *
+ * It names the two claims it is REFUSING to make, because the member has just
+ * been shown an empty-looking page and both of the false readings are the
+ * plausible ones. Compare /account/certifications: "This is not a statement
+ * that ABCAC has issued you none."
+ */
+export const REQUIREMENT_UNAVAILABLE_NOTE =
+  "We could not load your CEU requirement just now, so nothing on this page is scored. That is not a statement that ABCAC has published no requirement, or that you hold no credential — your logged hours are safe on your record. Refresh in a moment.";
+
+/** Printed where a list of the member's credentials could not be read. */
+export const CREDENTIALS_UNAVAILABLE_NOTE =
+  "We could not load your certifications just now, so none are listed here. That is not a statement that you hold none — refresh in a moment.";
+
+/** Short label for a figure or badge that has no readable value. */
+export const REQUIREMENT_UNAVAILABLE_LABEL = "Could not be loaded";
