@@ -748,15 +748,14 @@ const ALLOWED_UNGUARDED: Record<string, string> = {
     "server action pre-check; the same masked failure path as above.",
   "src/app/(portal)/account/testing/testing-registration-form.tsx:86":
     "client component reading its own auth user before checkout; failure surfaces inline on the form.",
-  "src/app/(portal)/account/forms/actions.ts:96":
+  "src/app/(portal)/account/forms/actions.ts:104":
     "server action pre-check; every branch returns a masked sentence to the member.",
-  "src/app/(portal)/account/forms/actions.ts:219":
+  "src/app/(portal)/account/forms/actions.ts:227":
     "server action pre-check; returns a masked sentence, never an empty state.",
-  "src/app/(portal)/account/forms/actions.ts:281":
-    "server action pre-check; returns a masked sentence, never an empty state.",
-  "src/app/(portal)/account/forms/actions.ts:301":
-    "server action pre-check; returns a masked sentence, never an empty state.",
-  "src/app/(portal)/account/forms/actions.ts:417":
+  // The two signer-invitation reads that used to sit here (revoke and resend)
+  // now bind `error` and separate "we could not look it up" from "that
+  // invitation does not exist" — see src/lib/signer-invitation.ts.
+  "src/app/(portal)/account/forms/actions.ts:494":
     "server action pre-check; returns a masked sentence, never an empty state.",
 };
 
