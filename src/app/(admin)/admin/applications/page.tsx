@@ -190,7 +190,7 @@ export default async function AdminApplications({
   return (
     <>
       <h1 className="text-2xl font-bold">Applications</h1>
-      <p className="mb-6 text-muted">Update certification and recertification application status. Members are emailed on changes. The stage column shows the same ordered stages the member sees on their own Application Status page.</p>
+      <p className="mb-6 text-muted">Update certification and recertification application status. A change shows up in the member&apos;s portal straight away; no email is sent, so tell them yourself if it is urgent. The stage column shows the same ordered stages the member sees on their own Application Status page.</p>
       {historyTruncatedNote && (
         <p className="mb-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
           {historyTruncatedNote}
