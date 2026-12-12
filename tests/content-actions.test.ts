@@ -16,6 +16,7 @@ vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 
 import {
   createTopic,
+  updateContentDraft,
   rescheduleContentItem,
   skipContentItem,
   unskipContentItem,
@@ -23,6 +24,7 @@ import {
   updateContentSettings,
   verifyFact,
   type CadenceInput,
+  type DraftInput,
   type ContentSettingsInput,
 } from "@/app/(admin)/admin/content/actions";
 
@@ -33,6 +35,9 @@ function setup(opts: {
   updated?: unknown[];
   timezone?: string;
   insertError?: { message: string };
+  updateError?: { message: string };
+  /** The row updateContentDraft reads before writing. */
+  item?: { status: string; title: string | null; body: string | null; platform: string } | null;
 }) {
   const {
     user = { id: "admin-1" },
@@ -40,6 +45,8 @@ function setup(opts: {
     updated = [{ id: "item-1" }],
     timezone = "America/Phoenix",
     insertError,
+    updateError,
+    item = { status: "planned", title: null, body: null, platform: "blog" },
   } = opts;
 
   serverRef.current = makeClient(user, (table, op) => {
@@ -47,11 +54,21 @@ function setup(opts: {
     if (table === "content_settings" && op === "select") {
       return { data: { timezone, min_topic_gap_days: 30, planning_horizon_days: 90 } };
     }
+    if (table === "content_items" && op === "select") return { data: item };
     if (op === "insert" && insertError) return { data: null, error: insertError };
-    if (op === "update") return { data: updated };
+    if (op === "update") return updateError ? { data: null, error: updateError } : { data: updated };
     return { data: null };
   });
 }
+
+const DRAFT: DraftInput = {
+  title: "Exam fees explained",
+  topic: "Exams",
+  category: "Exams & Testing",
+  body: "Body text.",
+  excerpt: "A summary.",
+  slug: "exam-fees-explained",
+};
 
 const payloadFor = (table: string, op: "update" | "insert") =>
   serverRef.current!.callsFor(table, op)[0]?.payload as Record<string, unknown> | undefined;
@@ -88,6 +105,7 @@ describe("authorization — every action is staff-only", () => {
     ["updateCadence", () => updateCadence(CADENCE)],
     ["createTopic", () => createTopic("A topic", "")],
     ["verifyFact", () => verifyFact("fee.x")],
+    ["updateContentDraft", () => updateContentDraft("item-1", DRAFT)],
   ];
 
   for (const [name, run] of cases) {
@@ -410,5 +428,145 @@ describe("verifyFact", () => {
   it("rejects a missing key", async () => {
     setup({});
     expect(await verifyFact("")).toEqual({ ok: false, error: "bad_request" });
+  });
+});
+
+describe("updateContentDraft", () => {
+  it("saves the fields staff edited", async () => {
+    setup({});
+    expect(await updateContentDraft("item-1", DRAFT)).toEqual({ ok: true });
+    expect(payloadFor("content_items", "update")).toMatchObject({
+      title: "Exam fees explained",
+      topic: "Exams",
+      category: "Exams & Testing",
+      body: "Body text.",
+      excerpt: "A summary.",
+      slug: "exam-fees-explained",
+    });
+  });
+
+  it("moves a planned item to drafting once it has a body", async () => {
+    setup({ item: { status: "planned", title: null, body: null, platform: "blog" } });
+    await updateContentDraft("item-1", DRAFT);
+    expect(payloadFor("content_items", "update")).toMatchObject({ status: "drafting" });
+  });
+
+  it("leaves a planned item planned when the body is still empty", async () => {
+    setup({ item: { status: "planned", title: null, body: null, platform: "blog" } });
+    await updateContentDraft("item-1", { ...DRAFT, body: "   " });
+    expect(payloadFor("content_items", "update")).not.toHaveProperty("status");
+  });
+
+  it("sends an APPROVED item back for review when the text changes, clearing the check", async () => {
+    // The accuracy check ran against the old text; edited copy must not inherit
+    // an approval it never earned.
+    setup({
+      item: { status: "approved", title: "Old title", body: "Old body", platform: "blog" },
+    });
+    await updateContentDraft("item-1", DRAFT);
+    expect(payloadFor("content_items", "update")).toMatchObject({
+      status: "needs_review",
+      accuracy_checked_at: null,
+      approved_by: null,
+    });
+  });
+
+  it("does the same for a scheduled item", async () => {
+    setup({
+      item: { status: "scheduled", title: "Old", body: "Old body", platform: "blog" },
+    });
+    await updateContentDraft("item-1", DRAFT);
+    expect(payloadFor("content_items", "update")).toMatchObject({ status: "needs_review" });
+  });
+
+  it("does NOT re-open an approved item when only the topic or category changed", async () => {
+    setup({
+      item: {
+        status: "approved",
+        title: DRAFT.title,
+        body: DRAFT.body,
+        platform: "blog",
+      },
+    });
+    await updateContentDraft("item-1", { ...DRAFT, category: "Something else" });
+    const payload = payloadFor("content_items", "update")!;
+    expect(payload).not.toHaveProperty("status");
+    expect(payload).not.toHaveProperty("accuracy_checked_at");
+  });
+
+  it("refuses to edit a published item", async () => {
+    setup({
+      item: { status: "published", title: "Live", body: "Live body", platform: "blog" },
+    });
+    expect(await updateContentDraft("item-1", DRAFT)).toEqual({
+      ok: false,
+      error: "not_editable",
+    });
+    expect(serverRef.current!.callsFor("content_items", "update")).toHaveLength(0);
+  });
+
+  it("refuses an unknown item", async () => {
+    setup({ item: null });
+    expect(await updateContentDraft("item-1", DRAFT)).toEqual({ ok: false, error: "not_found" });
+  });
+
+  it("only writes a slug for a blog article", async () => {
+    setup({ item: { status: "planned", title: null, body: null, platform: "facebook" } });
+    await updateContentDraft("item-1", DRAFT);
+    expect(payloadFor("content_items", "update")).not.toHaveProperty("slug");
+  });
+
+  it("validates the slug shape, since it becomes a public URL", async () => {
+    for (const bad of ["Exam Fees", "exam_fees", "-exam", "exam-", "exam--fees", "exam/fees"]) {
+      setup({});
+      expect(await updateContentDraft("item-1", { ...DRAFT, slug: bad }), bad).toEqual({
+        ok: false,
+        error: "invalid_slug",
+      });
+    }
+  });
+
+  it("lowercases and accepts a valid slug", async () => {
+    setup({});
+    await updateContentDraft("item-1", { ...DRAFT, slug: "Exam-Fees-2027" });
+    expect(payloadFor("content_items", "update")).toMatchObject({ slug: "exam-fees-2027" });
+  });
+
+  it("maps a slug collision to a readable error", async () => {
+    setup({ updateError: { message: 'duplicate key value violates unique constraint "x"' } });
+    expect(await updateContentDraft("item-1", DRAFT)).toEqual({ ok: false, error: "slug_taken" });
+  });
+
+  it("bounds the title and body", async () => {
+    setup({});
+    expect(await updateContentDraft("item-1", { ...DRAFT, title: "x".repeat(301) })).toEqual({
+      ok: false,
+      error: "title_too_long",
+    });
+    setup({});
+    expect(await updateContentDraft("item-1", { ...DRAFT, body: "x".repeat(100_001) })).toEqual({
+      ok: false,
+      error: "body_too_long",
+    });
+  });
+
+  it("stores empty fields as null rather than empty strings", async () => {
+    setup({});
+    await updateContentDraft("item-1", {
+      title: "",
+      topic: "",
+      category: "",
+      body: "",
+      excerpt: "",
+      slug: "",
+    });
+    expect(payloadFor("content_items", "update")).toMatchObject({
+      title: null,
+      topic: null,
+      category: null,
+      body: null,
+      excerpt: null,
+      slug: null,
+    });
   });
 });

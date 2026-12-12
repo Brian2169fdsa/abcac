@@ -4,6 +4,7 @@
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { getCadence, getContentSettings } from "@/lib/content/settings";
 import { factVerificationStatus } from "@/lib/content/facts";
+import { AiNotice } from "../ai-notice";
 import { ContentTabs } from "../content-tabs";
 import { ContentSettingsForm } from "./settings-form";
 import { CadenceForm } from "./cadence-form";
@@ -42,6 +43,8 @@ export default async function AdminContentSettings() {
       <div className="mt-6">
         <ContentTabs />
       </div>
+
+      <AiNotice />
 
       {facts.blocked ? (
         <p className="mb-6 rounded-xl border border-accent/30 bg-accent/[0.06] px-4 py-3 text-sm text-accent">

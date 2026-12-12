@@ -174,6 +174,95 @@ export async function unskipContentItem(itemId: string): Promise<ActionResult> {
   return { ok: true };
 }
 
+export interface DraftInput {
+  title: string;
+  topic: string;
+  category: string;
+  body: string;
+  excerpt: string;
+  /** Blog only — becomes the public URL at /blog/<slug>. */
+  slug: string;
+}
+
+/** A blog slug becomes a public URL, so keep it to the shape /blog already uses. */
+const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+/**
+ * Edit an item's content by hand.
+ *
+ * Two status rules, both deliberate:
+ *
+ *  1. Writing into a `planned` item makes it `drafting` — a plan with a body is
+ *     no longer just a plan.
+ *  2. Editing the title or body of an `approved` or `scheduled` item sends it
+ *     back to `needs_review` and clears the accuracy check and the approver.
+ *     The check was run against the OLD text; leaving it in place would let
+ *     edited copy inherit an approval it never earned. The database would
+ *     refuse the write anyway — its accuracy gate requires a clean check for
+ *     those statuses — so doing it here turns a constraint violation into an
+ *     explainable outcome.
+ */
+export async function updateContentDraft(
+  itemId: string,
+  input: DraftInput,
+): Promise<ActionResult> {
+  if (!itemId) return { ok: false, error: "bad_request" };
+
+  const title = (input.title ?? "").trim();
+  const body = (input.body ?? "").trim();
+  const slug = (input.slug ?? "").trim().toLowerCase();
+
+  if (title.length > 300) return { ok: false, error: "title_too_long" };
+  if (body.length > 100_000) return { ok: false, error: "body_too_long" };
+  if (slug && !SLUG.test(slug)) return { ok: false, error: "invalid_slug" };
+
+  const caller = await requireAdmin();
+  if (!caller.ok) return caller;
+
+  const sb = createSupabaseServerClient();
+
+  const { data: current } = await sb
+    .from("content_items")
+    .select("status, title, body, platform")
+    .eq("id", itemId)
+    .maybeSingle();
+  const row = current as
+    | { status: string; title: string | null; body: string | null; platform: string }
+    | null;
+  if (!row) return { ok: false, error: "not_found" };
+  if (!EDITABLE.includes(row.status)) return { ok: false, error: "not_editable" };
+
+  const patch: Record<string, unknown> = {
+    title: title || null,
+    topic: (input.topic ?? "").trim() || null,
+    category: (input.category ?? "").trim() || null,
+    body: body || null,
+    excerpt: (input.excerpt ?? "").trim() || null,
+  };
+  // Only a blog article has a public URL.
+  if (row.platform === "blog") patch.slug = slug || null;
+
+  const contentChanged = title !== (row.title ?? "") || body !== (row.body ?? "");
+
+  if (contentChanged && (row.status === "approved" || row.status === "scheduled")) {
+    patch.status = "needs_review";
+    patch.accuracy_checked_at = null;
+    patch.approved_by = null;
+  } else if (row.status === "planned" && body) {
+    patch.status = "drafting";
+  }
+
+  const { error } = await sb.from("content_items").update(patch).eq("id", itemId);
+  if (error) {
+    // The unique index on a blog slug is the one collision staff can cause.
+    if (/duplicate key/i.test(error.message)) return { ok: false, error: "slug_taken" };
+    return { ok: false, error: error.message };
+  }
+
+  revalidateAll(itemId);
+  return { ok: true };
+}
+
 /** Fill the calendar to the configured horizon. Safe to run repeatedly. */
 export async function runPlannerNow(): Promise<PlanActionResult> {
   const caller = await requireAdmin();
