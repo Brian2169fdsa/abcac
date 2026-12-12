@@ -420,15 +420,48 @@ export function DigitalApplicationWorkspace({
 
   async function inviteSigner() {
     setError(null); setMessage(null); setShareUrl(null);
+    // Busy goes up BEFORE the first save, not after it.
+    //
+    // The autosave stands down while an explicit action is in flight (rule 4
+    // in @/lib/packet-autosave), and this function's own first save IS an
+    // explicit action. Raised afterwards, as it was, the autosave timer could
+    // fire into the same window and both saves would arrive with no id.
+    // saveDigitalApplication reuses the member's existing draft rather than
+    // inserting a second one, but neither of two concurrent first saves can
+    // see a row the other has not inserted yet: both take the insert branch,
+    // and the member ends up with two drafts for one workflow, both with
+    // submitted_at null and no created_at to tell them apart. That is the
+    // state actions.ts goes to such lengths to avoid, manufactured on the
+    // client instead. Every exit below hands busy back.
+    setBusy("invite");
     let savedId = applicationId;
     if (!savedId) {
-      const saved = await saveDigitalApplication({ workflowKey, submissionMode: "digital", status: "draft", documents });
-      if (!saved.ok) { setError(saved.error); return; }
+      const saved = await saveDigitalApplication({
+        workflowKey,
+        // Read from state, not hardcoded "digital". The invite panel renders
+        // only inside the digital branch today, so this is the same value it
+        // always was; reading it means a panel that moves cannot quietly
+        // rewrite the member's choice of how to complete the packet. The
+        // attachment and the linked testing request are sent for the blunter
+        // reason that leaving them out of the payload wrote null over both.
+        submissionMode: mode,
+        status: "draft",
+        documents,
+        paperDocumentPath: paperPath,
+        paperFileName: paperName,
+        testingRequestId: isTestingAccommodations ? (testingRequestId || null) : undefined,
+      });
+      if (!saved.ok) { setError(saved.error); setBusy(null); return; }
       savedId = saved.id; setApplicationId(saved.id);
+      // That was a save of this packet, so the autosave's baseline moves with
+      // it exactly as the explicit Save draft moves it. Without this the next
+      // tick writes the same answers again the moment this action finishes.
+      savedSnapshotRef.current = packetSnapshot({ mode, documents, paperPath, paperName, testingRequestId });
+      setAutosave("saved");
+      if (saved.savedAt) setLastSavedAt(saved.savedAt);
     }
     const signatureField = availableSignatureFields.find((field) => field.id === signatureFieldId);
-    if (!signatureField) { setError("Open this form and choose an available signature line before inviting the signer."); return; }
-    setBusy("invite");
+    if (!signatureField) { setError("Open this form and choose an available signature line before inviting the signer."); setBusy(null); return; }
     const result = await inviteApplicationSigner({ applicationId: savedId, formKey: signerFormKey, signerRole, signerName, signerEmail, signatureField });
     if (!result.ok) setError(result.error);
     else {
