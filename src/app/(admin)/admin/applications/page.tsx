@@ -205,7 +205,7 @@ export default async function AdminApplications({
             <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-muted">
               <th className="px-5 py-3">Member</th><th className="px-5 py-3">Type</th><th className="px-5 py-3">Cert / request details</th>
               <th className="px-5 py-3">Signed</th><th className="px-5 py-3">Fee</th><th className="px-5 py-3">Submitted</th>
-              <th className="px-5 py-3">Stage &amp; history</th><th className="px-5 py-3">Status</th>
+              <th className="px-5 py-3">Stage &amp; history</th><th className="px-5 py-3">Status &amp; note to the member</th>
             </tr>
           </thead>
           <tbody>
@@ -264,7 +264,16 @@ export default async function AdminApplications({
                     />
                   </div>
                 </td>
-                <td className="px-5 py-3"><AppStatusControl id={a.id} status={a.status} memberId={a.member_id} appType={a.app_type} /></td>
+                <td className="px-5 py-3">
+                  {/* The note travels with the status in one write
+                      (src/lib/application-decision.ts). It is the
+                      MEMBER-FACING `admin_notes` column, which could
+                      previously only be written from the member detail
+                      page — so the reviewer rejecting a packet here had
+                      no way to leave the note the member is sent to
+                      read. */}
+                  <AppStatusControl id={a.id} status={a.status} memberId={a.member_id} appType={a.app_type} note={{ current: a.admin_notes ?? null }} />
+                </td>
               </tr>;
             })}
           </tbody>
