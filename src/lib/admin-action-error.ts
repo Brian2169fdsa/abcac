@@ -24,6 +24,20 @@
 export const ADMIN_ACTION_FAILED =
   "That change could not be saved. Please try again, and contact ABCAC if it keeps happening. The detail is in the server log.";
 
+/**
+ * Shown on a console PAGE whose read failed, in place of an empty table.
+ *
+ * The same swallow as the member portal, with the staff consequence reversed:
+ * `const { data } = await sb.from("testing_requests")...` resolves to null on a
+ * failed read, and the exam queue then printed "No testing requests yet." to
+ * the one person whose job is to pre-register paid candidates with SMT. An
+ * empty queue is a legitimate state, so it must not be how a failure looks.
+ */
+export const ADMIN_LOAD_ERROR =
+  "This list could not be loaded just now, so it is showing nothing rather than everything. "
+  + "Reload the page before acting on it — this is not a statement that there are no records. "
+  + "The detail is in the server log.";
+
 /** Machine tokens the admin server actions return, in staff English. */
 const TOKEN_MESSAGES: Readonly<Record<string, string>> = {
   unauthorized: "You are signed out. Reload the page and sign in again.",

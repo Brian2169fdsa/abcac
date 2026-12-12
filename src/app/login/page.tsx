@@ -10,7 +10,12 @@ import { AuthPageHeader } from "@/components/auth-page-header";
 import { siteConfig } from "@/lib/site-config";
 import { safeInternalPath } from "@/lib/portal-routing";
 import { logAndMask } from "@/lib/member-safe-error";
-import { SIGNIN_GENERIC_ERROR, authErrorMessage, authLinkMessage } from "@/lib/auth-feedback";
+import {
+  LOGIN_NO_PASSWORD_HINT,
+  SIGNIN_GENERIC_ERROR,
+  authErrorMessage,
+  authLinkMessage,
+} from "@/lib/auth-feedback";
 
 const field = "h-11 w-full rounded-lg border border-line bg-bg px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";
 
@@ -27,6 +32,7 @@ function LoginInner() {
 
   async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (loading) return; // one sign-in per submit, however the submit was raised
     setError(null);
     const form = e.currentTarget;
     const email = (form.elements.namedItem("email") as HTMLInputElement).value.trim();
@@ -66,11 +72,26 @@ function LoginInner() {
           </div>
           <input id="password" name="password" type="password" className={field} required autoComplete="current-password" />
         </div>
-        {error && <p className="text-sm text-red-600">{error}</p>}
-        <Button type="submit" disabled={loading} className="w-full" size="lg">
+        {error && (
+          <p role="alert" className="text-sm text-red-600">{error}</p>
+        )}
+        <Button type="submit" disabled={loading} aria-busy={loading} className="w-full" size="lg">
           {loading ? <Loader2 className="h-5 w-5 animate-spin" aria-hidden /> : "Sign In"}
         </Button>
       </form>
+      {/*
+        Shown to everyone, always. A member off the legacy roster has an account
+        with no password, so signInWithPassword answers exactly as it does for
+        an address that was never registered — and "check your email and
+        password" is the wrong instruction for them. Naming the possibility to
+        every visitor tells them what to do while revealing nothing about any
+        particular address; a message that appeared only for registered
+        addresses would be an enumeration oracle. See src/lib/auth-feedback.ts.
+      */}
+      <p className="mt-6 rounded-lg border border-line bg-surface px-4 py-3 text-sm text-muted">
+        {LOGIN_NO_PASSWORD_HINT}{" "}
+        <Link href="/forgot" className="font-semibold text-brand">Set a password</Link>
+      </p>
       <p className="mt-4 text-center text-sm text-muted">
         New to ABCAC? <Link href={`/signup${next && next !== "/account" ? `?next=${encodeURIComponent(next)}` : ""}`} className="font-semibold text-brand">Create an account</Link>
       </p>

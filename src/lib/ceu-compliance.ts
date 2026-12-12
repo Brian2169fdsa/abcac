@@ -130,6 +130,42 @@ export const REQUIREMENT_PROVISIONAL_NOTE =
   "These hours are provisional pending ABCAC confirmation for this credential.";
 
 /**
+ * THE REINSTATEMENT REQUIREMENT IS UNANSWERED, AND THIS SENTENCE IS HOW THE
+ * PORTAL SAYS SO.
+ *
+ * `cert_schedules` expresses exactly one CE requirement per credential: the
+ * RENEWAL requirement (migration 016, widened by 066). Whether reinstating a
+ * lapsed credential needs that same figure, more hours, fewer, or hours inside
+ * some window, is not recorded anywhere in this repo and nothing in it confirms
+ * or contradicts any answer. It is an ABCAC decision that has not been put to
+ * the administrator.
+ *
+ * That matters more here than anywhere else on the CEU path. Roughly 144 of the
+ * 260 live certifications are recorded EXPIRED — the legacy roster being
+ * invited into the portal — so the expired branch is not an edge case, it is
+ * most of the people reading this page. The page used to print the renewal
+ * total as "the N-hour requirement for reinstating the credential you held",
+ * which states as fact a number nobody has confirmed applies, to about 144 real
+ * people, on the page they opened in order to reinstate.
+ *
+ * So the figure is still SHOWN — it is the only published requirement for that
+ * credential and a blank screen helps nobody — but it is labelled as the
+ * renewal schedule and this sentence says plainly that reinstatement is not
+ * confirmed to be the same thing. Do not replace it with a number.
+ *
+ * WHAT ENCODING AN ANSWER WOULD NEED: a nullable column on
+ * `public.cert_schedules` (say `ceu_reinstatement_total_required`, with the
+ * per-category equivalents if they differ, plus its own
+ * `ceu_reinstatement_confirmed` flag) added in a new numbered migration, seeded
+ * per credential from ABCAC's own schedule; then `requirementsFromSchedule`
+ * takes the member's standing and reads that column for an expired holder,
+ * `null` continuing to mean "not set" exactly as it does today. Until that row
+ * exists, an expired member reads this.
+ */
+export const REINSTATEMENT_REQUIREMENT_UNCONFIRMED_NOTE =
+  "The hours above are the renewal requirement for the credential you held. ABCAC has not published a separate reinstatement requirement, so contact ABCAC to confirm what reinstating your credential needs before relying on this figure.";
+
+/**
  * Shape of the public.cert_schedules columns this module reads. Every field is
  * optional because a caller may have selected only the columns 016 shipped:
  * a key that is ABSENT means "this query did not ask for the column" and keeps
@@ -224,6 +260,18 @@ function remainingFor(required: number | null, earned: number): number | null {
 
 /**
  * Compute CEU renewal compliance.
+ *
+ * EVERY approved record counts, whatever its completion_date. The requirement
+ * is written "per renewal cycle", so in principle hours earned in an earlier
+ * cycle should not count toward this one — but WHICH cycle a record falls in
+ * cannot be decided from what this repo holds. It would need the cycle's start
+ * date, and `certifications` carries only `expiration_date`: for the ~144 live
+ * certifications recorded expired there is no issue date, no last-renewal date
+ * and no record of which cycle a member is now working toward. Guessing the
+ * boundary would DISCARD hours a member really earned and had approved, which
+ * is a worse failure than counting an old hour: it tells someone they are short
+ * of hours they hold. So nothing is windowed here, and the cycle boundary is an
+ * open question for the administrator alongside the reinstatement requirement.
  *
  * @param records       the member's CEU records (only `status === "approved"` count).
  * @param requirements  the credential's requirement, from
@@ -398,7 +446,12 @@ export function standingNote(standing: CredentialStanding): string {
     return "You do not hold an ABCAC credential yet, so there is no renewal requirement to track. Hours you log now are kept on your record and count once your credential is issued.";
   }
   if (standing === "expired") {
-    return "Your ABCAC credential has expired. The hours below are measured against the schedule for the credential you held, so you can see what reinstating it needs.";
+    // NOT "so you can see what reinstating it needs" — see
+    // REINSTATEMENT_REQUIREMENT_UNCONFIRMED_NOTE above. What is measured here
+    // is the RENEWAL schedule, which is the only figure ABCAC has published;
+    // whether reinstatement asks for the same hours is unanswered, and a
+    // caller showing this to an expired holder prints that note alongside.
+    return "Your ABCAC credential has expired. The hours below are measured against the renewal schedule published for the credential you held.";
   }
   return REQUIREMENT_UNSET_NOTE;
 }
