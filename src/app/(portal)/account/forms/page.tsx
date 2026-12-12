@@ -1,7 +1,8 @@
 import { redirect } from "next/navigation";
 import { requireUserId } from "@/lib/auth/current-user";
-import type { DigitalApplicationDetails } from "@/lib/digital-form-types";
-import { IN_FLIGHT_APPLICATION_STATUSES, getFormWorkflow, getWorkflowForms } from "@/lib/form-library";
+import { appTypeAliases, choosePacket, packetCandidates } from "@/lib/digital-packet-rows";
+import { getFormWorkflow, getWorkflowForms } from "@/lib/form-library";
+import { describeError } from "@/lib/member-safe-error";
 import { createSupabaseAdminClient } from "@/lib/supabase/server";
 import { DigitalApplicationWorkspace } from "@/components/digital-application-workspace";
 import { PageHero } from "@/components/page-hero";
@@ -9,11 +10,6 @@ import { Section } from "@/components/section";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Applications & Forms" };
-
-function parseDetails(notes: string | null): DigitalApplicationDetails | null {
-  if (!notes) return null;
-  try { const details = JSON.parse(notes) as DigitalApplicationDetails; return details.requestKind === "digital_application_packet" ? details : null; } catch { return null; }
-}
 
 export default async function FormsPage({ searchParams }: { searchParams: { credential?: string; workflow?: string; application?: string; new?: string; testingRequestId?: string } }) {
   const memberId = await requireUserId();
@@ -31,30 +27,31 @@ export default async function FormsPage({ searchParams }: { searchParams: { cred
   // must always be able to see the packet they paid for — the old draft|submitted
   // filter hid it the moment the webhook moved it to under_review, and offered a
   // blank duplicate instead.
-  const { data: rows } = await admin
+  // app_type is matched on both the current "initial" spelling and the legacy
+  // "initial_certification" one, so a member's own saved packet is never missed.
+  const { data: rows, error: rowsError } = await admin
     .from("applications")
     .select("id,status,member_notes,submitted_at,reviewed_at,admin_notes,est_completion,testing_request_id")
     .eq("member_id", memberId)
-    .eq("app_type", workflow.appType)
+    .in("app_type", appTypeAliases(workflow.appType))
     .eq("cert_type", workflow.certType)
     .order("submitted_at", { ascending: false, nullsFirst: true })
     .limit(10);
-  const packets = (rows ?? []).filter((row) => parseDetails(row.member_notes));
+  // A failed read must never pass as "you have nothing saved": log the real
+  // reason and tell the member their work is still there (see the notice in the
+  // workspace), instead of silently handing them a blank packet to redo.
+  if (rowsError) console.error(`[account/forms:load-packets] ${describeError(rowsError)}`);
+  const candidates = packetCandidates(rows);
+  const packets = candidates.map((candidate) => candidate.row);
 
   // ?application=<id> opens a specific packet (from Application Status).
   // ?new=1 explicitly starts a fresh packet — allowed only when nothing for this
-  // workflow is still in flight, so a member cannot file a duplicate by accident.
+  // workflow is still in flight or half-typed, so a member cannot file a
+  // duplicate, or orphan their own draft, by accident.
   const requestedId = searchParams.application ?? "";
-  const inFlight = packets.find((row) => (IN_FLIGHT_APPLICATION_STATUSES as readonly string[]).includes(row.status ?? ""));
-  const startNew = searchParams.new === "1" && !inFlight;
-  const application = startNew
-    ? null
-    : (requestedId && packets.find((row) => row.id === requestedId)) ||
-      packets.find((row) => row.status === "draft") ||
-      inFlight ||
-      packets[0] ||
-      null;
-  const details = parseDetails(application?.member_notes ?? null);
+  const { packet: currentPacket, inFlight } = choosePacket({ candidates, requestedId, requestNew: searchParams.new === "1" });
+  const application = currentPacket?.row ?? null;
+  const details = currentPacket?.details ?? null;
 
   const [{ data: signers }, { data: paidSubmissions }] = application?.id
     ? await Promise.all([
@@ -103,6 +100,8 @@ export default async function FormsPage({ searchParams }: { searchParams: { cred
           reviewNotes={application?.admin_notes ?? null}
           submittedAt={application?.submitted_at ?? null}
           canStartNew={canStartNew}
+          savedAt={details?.savedAt ?? null}
+          loadFailed={Boolean(rowsError)}
           otherPackets={packets.filter((row) => row.id !== application?.id).map((row) => ({ id: row.id, status: row.status ?? "draft", submittedAt: row.submitted_at ?? null }))}
           testingRequests={testingRequests}
           initialTestingRequestId={initialTestingRequestId}

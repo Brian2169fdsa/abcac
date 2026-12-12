@@ -7,7 +7,9 @@ import { pushTaskToClickUp } from "@/lib/clickup";
 import { sendEmail } from "@/lib/email";
 import { getFormDefinition, getFormWorkflow, getWorkflowForms } from "@/lib/form-library";
 import { isDigitalPacketComplete } from "@/lib/digital-form-progress";
+import { appTypeAliases, draftsNewestFirst, packetCandidates } from "@/lib/digital-packet-rows";
 import type { DigitalApplicationDetails, DigitalFormDocument, FormAnnotation, SmartFormField } from "@/lib/digital-form-types";
+import { logAndMask } from "@/lib/member-safe-error";
 import { createSupabaseAdminClient } from "@/lib/supabase/server";
 
 export type SaveDigitalApplicationInput = {
@@ -22,7 +24,9 @@ export type SaveDigitalApplicationInput = {
   testingRequestId?: string | null;
 };
 
-export type ActionResult = { ok: true; id: string; message?: string; shareUrl?: string } | { ok: false; error: string };
+export type ActionResult =
+  | { ok: true; id: string; message?: string; shareUrl?: string; /** ISO time the packet was written, for "Draft saved at <time>". */ savedAt?: string }
+  | { ok: false; error: string };
 
 function clean(value: unknown, max = 500) {
   return String(value ?? "").trim().slice(0, max);
@@ -85,6 +89,7 @@ export async function saveDigitalApplication(input: SaveDigitalApplicationInput)
     testingRequestId = testingRequest.id;
   }
 
+  const savedAt = new Date().toISOString();
   const details: DigitalApplicationDetails = {
     version: 1,
     requestKind: "digital_application_packet",
@@ -95,15 +100,49 @@ export async function saveDigitalApplication(input: SaveDigitalApplicationInput)
     documents,
     paperDocumentPath: input.paperDocumentPath || null,
     paperFileName: input.paperFileName || null,
+    savedAt,
   };
 
+  // Which row this write lands on. An explicit id (the packet the page opened)
+  // wins. Otherwise reuse this member's existing draft for the same workflow
+  // instead of inserting a second one: two drafts for one workflow both carry
+  // submitted_at = null, `applications` has no created_at, and the page then
+  // has no reliable way to tell which one the member just typed into — that is
+  // how a saved draft reads as empty after a reload. An insert happens only
+  // when the member genuinely has no draft for this workflow yet.
+  let targetId: string | null = null;
   let previousStatus: string | null = null;
   if (input.id) {
-    const { data: existing } = await admin.from("applications").select("id,status").eq("id", input.id).eq("member_id", memberId).eq("app_type", workflow.appType).maybeSingle();
+    const { data: existing, error: existingError } = await admin
+      .from("applications")
+      .select("id,status")
+      .eq("id", input.id)
+      .eq("member_id", memberId)
+      .in("app_type", appTypeAliases(workflow.appType))
+      .maybeSingle();
+    if (existingError) return { ok: false, error: logAndMask("account/forms:find-packet", existingError) };
     if (!existing) return { ok: false, error: "Application draft not found." };
+    targetId = existing.id;
     previousStatus = existing.status;
     if (!["draft", "submitted"].includes(existing.status)) return { ok: false, error: "This application is already being reviewed." };
     if (existing.status === "submitted") return { ok: false, error: "This packet has already been submitted. Contact ABCAC if a correction is required." };
+  } else {
+    const { data: draftRows, error: draftError } = await admin
+      .from("applications")
+      .select("id,status,member_notes,submitted_at")
+      .eq("member_id", memberId)
+      .in("app_type", appTypeAliases(workflow.appType))
+      .eq("cert_type", workflow.certType)
+      .eq("status", "draft")
+      .limit(5);
+    if (draftError) return { ok: false, error: logAndMask("account/forms:find-draft", draftError) };
+    // Only a row that already holds a digital packet is reused — a legacy draft
+    // carrying the member's own free-text notes must not be overwritten.
+    const openDraft = draftsNewestFirst(packetCandidates(draftRows))[0];
+    if (openDraft) {
+      targetId = openDraft.row.id;
+      previousStatus = openDraft.row.status;
+    }
   }
 
   const row = {
@@ -120,11 +159,15 @@ export async function saveDigitalApplication(input: SaveDigitalApplicationInput)
     signature_name: documents.flatMap((document) => document.annotations).find((annotation) => annotation.type === "signature" && annotation.author === "applicant")?.value || null,
     ...(workflow.appType === "testing_accommodations" ? { testing_request_id: testingRequestId } : {}),
   };
-  const query = input.id
-    ? admin.from("applications").update(row).eq("id", input.id).eq("member_id", memberId).select("id").single()
+  const query = targetId
+    ? admin.from("applications").update(row).eq("id", targetId).eq("member_id", memberId).select("id").single()
     : admin.from("applications").insert(row).select("id").single();
   const { data, error } = await query;
-  if (error || !data?.id) return { ok: false, error: error?.message || "Unable to save the application." };
+  // Raw Postgres text (check-constraint violations and the like) is logged, not
+  // shown: see src/lib/member-safe-error.ts.
+  if (error || !data?.id) {
+    return { ok: false, error: logAndMask(`account/forms:${targetId ? "update" : "insert"}-packet`, error ?? "the database returned no row id", `We could not save your ${input.status === "submitted" ? "application" : "draft"} just now. Your entries are still on this page — please try again, and contact ABCAC if it keeps happening.`) };
+  }
 
   if (input.status === "submitted" && previousStatus !== "submitted") {
     await admin.from("member_tasks").insert({
@@ -146,7 +189,7 @@ export async function saveDigitalApplication(input: SaveDigitalApplicationInput)
   revalidatePath("/account/forms");
   revalidatePath("/account/applications");
   revalidatePath("/admin/applications");
-  return { ok: true, id: data.id };
+  return { ok: true, id: data.id, savedAt };
 }
 
 export async function inviteApplicationSigner(input: {
@@ -202,7 +245,9 @@ export async function inviteApplicationSigner(input: {
     token_hash: tokenHash,
     annotations: [reservedSignature],
   }).select("id").single();
-  if (error || !data?.id) return { ok: false, error: error?.message || "Unable to create the signer request." };
+  if (error || !data?.id) {
+    return { ok: false, error: logAndMask("account/forms:insert-signer-request", error ?? "the database returned no row id", "We could not create that signer invitation just now. Please try again, and contact ABCAC if it keeps happening.") };
+  }
 
   const origin = (process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000").replace(/\/$/, "");
   const shareUrl = `${origin}/sign/application/${token}`;
@@ -229,7 +274,7 @@ export async function revokeApplicationSigner(requestId: string): Promise<Action
   if (request.status === "signed") return { ok: false, error: "This signer has already submitted their section." };
   if (request.status !== "revoked") {
     const { error } = await admin.from("application_signer_requests").update({ status: "revoked" }).eq("id", requestId);
-    if (error) return { ok: false, error: error.message };
+    if (error) return { ok: false, error: logAndMask("account/forms:revoke-signer", error, "We could not withdraw that invitation just now. Please try again, and contact ABCAC if it keeps happening.") };
   }
   revalidatePath("/account/forms");
   return { ok: true, id: requestId, message: "Signer invitation withdrawn." };
@@ -260,7 +305,7 @@ export async function resendApplicationSigner(requestId: string): Promise<Action
       opened_at: null,
     })
     .eq("id", requestId);
-  if (error) return { ok: false, error: error.message };
+  if (error) return { ok: false, error: logAndMask("account/forms:resend-signer", error, "We could not re-send that invitation just now. Please try again, and contact ABCAC if it keeps happening.") };
 
   const origin = (process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000").replace(/\/$/, "");
   const shareUrl = `${origin}/sign/application/${token}`;

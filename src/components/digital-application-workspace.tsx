@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { ArrowRight, CheckCircle2, Circle, FileDown, Loader2, Send, Upload } from "lucide-react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
+import { MEMBER_LOAD_ERROR, logAndMask } from "@/lib/member-safe-error";
 import type { DigitalFormDocument, FormAnnotation, SmartFormField } from "@/lib/digital-form-types";
 import type { FormDefinition } from "@/lib/form-library";
 import { hasCompletedEntry, isDigitalFormComplete, isDigitalPacketComplete } from "@/lib/digital-form-progress";
@@ -15,6 +16,14 @@ import { DigitalPdfEditor } from "@/components/digital-pdf-editor";
 import { NativeFormEditor } from "@/components/native-form-editor";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { inviteApplicationSigner, resendApplicationSigner, revokeApplicationSigner, saveDigitalApplication } from "@/app/(portal)/account/forms/actions";
+
+/** "9:41 PM" in the member's own clock, for the draft-saved confirmation. */
+function formatSavedTime(iso: string | null | undefined) {
+  if (!iso) return null;
+  const when = new Date(iso);
+  if (Number.isNaN(when.getTime())) return null;
+  return when.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+}
 
 type SignerRequest = { id: string; form_key: string; signer_role: string; signer_name: string; signer_email: string; status: string; signed_at: string | null; annotations?: FormAnnotation[] | null };
 
@@ -37,6 +46,8 @@ export function DigitalApplicationWorkspace({
   otherPackets = [],
   testingRequests = [],
   initialTestingRequestId = null,
+  savedAt = null,
+  loadFailed = false,
 }: {
   workflowKey: string;
   workflowTitle: string;
@@ -61,6 +72,10 @@ export function DigitalApplicationWorkspace({
   /** testing:accommodations only — the member's own exam pre-registrations to link this request to. */
   testingRequests?: Array<{ id: string; examCode: string; testingMode: string; status: string }>;
   initialTestingRequestId?: string | null;
+  /** When the open draft was last written (ISO) — shown as "Draft saved at <time>". */
+  savedAt?: string | null;
+  /** The page could not read this member's packets. Never pass a blank workspace off as "nothing saved". */
+  loadFailed?: boolean;
 }) {
   const [applicationId, setApplicationId] = useState(initialApplicationId);
   const [status, setStatus] = useState(initialStatus);
@@ -85,6 +100,11 @@ export function DigitalApplicationWorkspace({
   const isTestingAccommodations = workflowKey === "testing:accommodations";
   const [testingRequestId, setTestingRequestId] = useState(initialTestingRequestId ?? "");
   const [signerActionBusyId, setSignerActionBusyId] = useState<string | null>(null);
+  const [lastSavedAt, setLastSavedAt] = useState<string | null>(savedAt);
+  // A local time string differs between the server render and the browser, so
+  // the saved-at line is rendered only after mount (no hydration mismatch).
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
   // Anything past "draft" is read-only for the member. "submitted" still awaits
   // the fee; under_review / approved / rejected are ABCAC's stages.
   const locked = status !== null && status !== "draft";
@@ -160,16 +180,38 @@ export function DigitalApplicationWorkspace({
     if (!user) { setError("Please sign in again."); setBusy(null); return; }
     const path = `${user.id}/applications/${Date.now()}_${paperFile.name.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
     const { error: uploadError } = await supabase.storage.from("member-documents").upload(path, paperFile);
-    if (uploadError) { setError(uploadError.message); setBusy(null); return; }
-    await supabase.from("documents").insert({ member_id: user.id, document_type: `${workflowTitle} Paper Packet`, related_cert: certType, file_name: paperFile.name, file_path: path, file_size_kb: Math.round(paperFile.size / 1024), status: "pending" });
-    setPaperPath(path); setPaperName(paperFile.name); setMessage("Paper packet uploaded. Save or submit when ready."); setBusy(null);
+    if (uploadError) {
+      setError(logAndMask("account/forms:upload-paper-packet", uploadError, "We could not upload that file. Check it is a PDF or image under the size limit and try again, then contact ABCAC if it keeps happening."));
+      setBusy(null);
+      return;
+    }
+    const { error: recordError } = await supabase.from("documents").insert({ member_id: user.id, document_type: `${workflowTitle} Paper Packet`, related_cert: certType, file_name: paperFile.name, file_path: path, file_size_kb: Math.round(paperFile.size / 1024), status: "pending" });
+    setPaperPath(path); setPaperName(paperFile.name);
+    // The file itself is in storage and the packet references it by path, so the
+    // member is not blocked. But without the documents row staff cannot see it
+    // in Document Review, so say so plainly instead of reporting a clean
+    // "Uploaded" — the real reason goes to the console.
+    if (recordError) {
+      setError(logAndMask("account/forms:record-paper-packet", recordError, "Your file uploaded, but we could not add it to your document list. Save your packet and let ABCAC know, so staff can confirm they have it."));
+      setBusy(null);
+      return;
+    }
+    setMessage("Paper packet uploaded. Save or submit when ready."); setBusy(null);
   }
 
   async function save(status: "draft" | "submitted") {
     setBusy(status === "draft" ? "save" : "submit"); setError(null); setMessage(null);
     const result = await saveDigitalApplication({ id: applicationId, workflowKey, submissionMode: mode, status, documents, paperDocumentPath: paperPath, paperFileName: paperName, testingRequestId: isTestingAccommodations ? (testingRequestId || null) : undefined });
     if (!result.ok) setError(result.error);
-    else { setApplicationId(result.id); setStatus(status); setMessage(status === "draft" ? "Draft saved. You can safely leave and return later." : "Application submitted to ABCAC for review."); }
+    else {
+      setApplicationId(result.id);
+      setStatus(status);
+      if (result.savedAt) setLastSavedAt(result.savedAt);
+      const savedTime = formatSavedTime(result.savedAt);
+      setMessage(status === "draft"
+        ? `${savedTime ? `Draft saved at ${savedTime}` : "Draft saved"}. You can safely leave and return later.`
+        : "Application submitted to ABCAC for review.");
+    }
     setBusy(null);
   }
 
@@ -222,6 +264,9 @@ export function DigitalApplicationWorkspace({
 
   return (
     <div className="space-y-8">
+      {loadFailed && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm font-semibold text-amber-900">{MEMBER_LOAD_ERROR}</div>
+      )}
       <div className="rounded-2xl border border-line bg-surface p-5 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div><p className="text-sm font-semibold uppercase tracking-[0.14em] text-brand">{workflowTitle}</p><h2 className="mt-1 text-2xl">Choose how you want to complete your packet</h2></div>
@@ -341,7 +386,7 @@ export function DigitalApplicationWorkspace({
           </div>
         </div>
       )}
-      {locked ? <div className={`sticky bottom-4 z-20 rounded-2xl border p-4 text-center text-sm font-semibold shadow-lg backdrop-blur ${status === "rejected" ? "border-red-200 bg-red-600/95 text-white" : "border-success/20 bg-success/95 text-white"}`}>{status === "submitted" ? (feePaid ? "Submitted and fee received — ABCAC will begin review shortly." : "This packet has been submitted and is locked for ABCAC review. Outside signers may still complete invited sections.") : status === "under_review" ? "ABCAC is reviewing this packet. It is read-only." : status === "approved" ? "This application was approved." : "This application was not approved. See the note above."}</div> : <div className="sticky bottom-4 z-20 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line bg-surface/95 p-4 shadow-lg backdrop-blur"><div className="text-sm"><p className="font-semibold">{mode === "paper" || digitalPacketComplete ? "Your packet is ready to submit." : `${completedForms} of ${packet.length} required forms confirmed`}</p>{mode === "digital" && !digitalPacketComplete && <p className="mt-1 text-xs text-muted">Complete and confirm every form before submitting.</p>}</div><div className="flex flex-wrap gap-3"><Button type="button" variant="outline" size="lg" onClick={() => save("draft")} disabled={busy !== null}>{busy === "save" ? <Loader2 className="h-5 w-5 animate-spin" /> : "Save draft"}</Button><Button type="button" size="lg" onClick={() => save("submitted")} disabled={busy !== null || (mode === "digital" && !digitalPacketComplete)}>{busy === "submit" ? <Loader2 className="h-5 w-5 animate-spin" /> : "Submit complete packet"}</Button></div></div>}
+      {locked ? <div className={`sticky bottom-4 z-20 rounded-2xl border p-4 text-center text-sm font-semibold shadow-lg backdrop-blur ${status === "rejected" ? "border-red-200 bg-red-600/95 text-white" : "border-success/20 bg-success/95 text-white"}`}>{status === "submitted" ? (feePaid ? "Submitted and fee received — ABCAC will begin review shortly." : "This packet has been submitted and is locked for ABCAC review. Outside signers may still complete invited sections.") : status === "under_review" ? "ABCAC is reviewing this packet. It is read-only." : status === "approved" ? "This application was approved." : "This application was not approved. See the note above."}</div> : <div className="sticky bottom-4 z-20 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line bg-surface/95 p-4 shadow-lg backdrop-blur"><div className="text-sm"><p className="font-semibold">{mode === "paper" || digitalPacketComplete ? "Your packet is ready to submit." : `${completedForms} of ${packet.length} required forms confirmed`}</p>{mode === "digital" && !digitalPacketComplete && <p className="mt-1 text-xs text-muted">Complete and confirm every form before submitting.</p>}{mounted && lastSavedAt && <p className="mt-1 text-xs text-muted">Draft saved at {formatSavedTime(lastSavedAt)}</p>}</div><div className="flex flex-wrap gap-3"><Button type="button" variant="outline" size="lg" onClick={() => save("draft")} disabled={busy !== null}>{busy === "save" ? <Loader2 className="h-5 w-5 animate-spin" /> : "Save draft"}</Button><Button type="button" size="lg" onClick={() => save("submitted")} disabled={busy !== null || (mode === "digital" && !digitalPacketComplete)}>{busy === "submit" ? <Loader2 className="h-5 w-5 animate-spin" /> : "Submit complete packet"}</Button></div></div>}
     </div>
   );
 }
