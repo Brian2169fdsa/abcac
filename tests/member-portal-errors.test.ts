@@ -26,6 +26,8 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, it, expect } from "vitest";
 import { logAndMask, describeError } from "@/lib/member-safe-error";
+import { MemberMessageError } from "@/lib/member-message-error";
+import { blankComments } from "./helpers/supabase-queries";
 
 const ROOT = path.resolve(__dirname, "..");
 const read = (rel: string) => readFileSync(path.join(ROOT, rel), "utf8");
@@ -57,10 +59,14 @@ describe("no member-facing control raises a browser dialog", () => {
 });
 
 /**
- * portal-forms.tsx throws its OWN `MemberMessageError` for things written for
- * the member ("File must be under 10MB."), and reads `.message` off exactly
- * that. That is the repo's deliberate pattern, so those guarded reads are
- * removed before the ban is applied — everything left must be masked.
+ * portal-forms.tsx throws the SHARED `MemberMessageError` from
+ * `@/lib/member-safe-error`'s neighbour `@/lib/member-message-error` for things
+ * written for the member ("File must be under 10MB."), and reads `.message` off
+ * exactly that. (It used to declare its own class of that name; two classes
+ * with one name meant an `instanceof` could be checked against the wrong one,
+ * so the file-local copy was collapsed onto the shared module.) That is the
+ * repo's deliberate pattern, so those guarded reads are removed before the ban
+ * is applied — everything left must be masked.
  */
 function withoutGuardedMemberMessages(source: string): string {
   return source.replace(/\w+\s+instanceof\s+MemberMessageError\s*\n?\s*\?\s*\w+\.message/g, "");
@@ -76,18 +82,59 @@ describe("no member-facing control reads a provider .message", () => {
     expect(source).not.toMatch(/\?\.\s*message\b/);
   });
 
-  it("the one exception is a class declared in the file for ABCAC's own copy", () => {
-    const source = read("src/components/portal-forms.tsx");
+  it("the one exception is the SHARED marker class, imported, not re-declared", () => {
+    // Comments blanked so the prose above a read cannot be what satisfies this.
+    const source = blankComments(read("src/components/portal-forms.tsx"));
     // Every `.message` read in this file is guarded by `instanceof
-    // MemberMessageError`, and that class is declared here — so it can only
-    // ever carry a sentence this repo wrote, never a provider's.
-    expect(source).toMatch(/class MemberMessageError extends Error/);
-    const reads = [...source.matchAll(/(\w+)\.message/g)].map((m) => m[0]);
-    for (const r of reads) {
-      const index = source.indexOf(r);
-      const before = source.slice(Math.max(0, index - 120), index);
-      expect(before, r).toMatch(/instanceof MemberMessageError/);
+    // MemberMessageError`, and that name resolves to the shared class — so it
+    // can only ever carry a sentence this repo wrote, never a provider's.
+    expect(source).toContain('import { MemberMessageError } from "@/lib/member-message-error"');
+    // And the file does NOT declare a second class of the same name. Two of
+    // them is how an `instanceof` ends up checked against the wrong one, which
+    // either masks a sentence written for the member or leaks one that was not.
+    expect(source).not.toMatch(/class\s+MemberMessageError\b/);
+    // The SAME shape the ban above uses, so a cast — `(err as Error).message`
+    // — is located here too. A narrower `\w+\.message` walked straight past it.
+    const reads = [...source.matchAll(/\.\s*message\b/g)];
+    // Guards the sweep: a rename that matched nothing would pass vacuously.
+    expect(reads.length).toBeGreaterThanOrEqual(5);
+    for (const match of reads) {
+      // The REAL offset of this read. `source.indexOf(match[0])` found the
+      // first `err.message` in the file every time, so a sixth, unguarded read
+      // added at the bottom was checked against the first one's context and
+      // passed.
+      const at = match.index ?? -1;
+      expect(at, `${match[0]} has no offset`).toBeGreaterThan(-1);
+      const before = source.slice(Math.max(0, at - 120), at);
+      expect(before, `${match[0]} at ${at}`).toMatch(/instanceof MemberMessageError/);
     }
+  });
+
+  it("still marks the sentences portal-forms OWNS, so masking cannot swallow them", () => {
+    // The other direction. Refusing to show a true, useful sentence is as much
+    // a bug as leaking a raw one: if either of these became a plain
+    // `throw new Error(...)`, the catch would mask it and a member who picked a
+    // 40MB file would read "We could not save your work just now" instead of
+    // being told the file is too big.
+    const source = blankComments(read("src/components/portal-forms.tsx"));
+    for (const owned of ["File must be under 10MB.", "Use a PDF, JPG, or PNG."]) {
+      expect(source, `"${owned}" is no longer marked member-safe`).toContain(
+        `throw new MemberMessageError("${owned}")`,
+      );
+    }
+  });
+
+  it("the shared class is the marker those reads rely on", () => {
+    // Behavioural, not textual: it must carry its message through and must be
+    // distinguishable from the plain Error a Supabase StorageError is.
+    const mine = new MemberMessageError("File must be under 10MB.");
+    expect(mine).toBeInstanceOf(Error);
+    expect(mine.message).toBe("File must be under 10MB.");
+    expect(mine instanceof MemberMessageError).toBe(true);
+    expect(
+      new Error('new row for relation "other_certifications" violates check constraint')
+        instanceof MemberMessageError,
+    ).toBe(false);
   });
 });
 

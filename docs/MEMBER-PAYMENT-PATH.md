@@ -193,6 +193,14 @@ exactly the rows `reciprocityStaffStatus().awaitingPayment` is true for (the
 same predicate the admin queue reads). The amount is read from the catalog, not
 typed.
 
+`ReciprocityForm` no longer answers every Checkout refusal with the invoice
+promise either. It keeps that note for the one case where it is true — online
+payment paused — and otherwise says the request is saved and then translates the
+route's code through `checkoutErrorMessage`, the same map the resume button and
+the other four pay surfaces read. So a fee the guard refused as already paid is
+no longer promised a second invoice, and a transient failure points the member
+at the resume button instead of at staff.
+
 ### 2.5 "Pay Now" on an invoice the member does not owe
 
 `/api/stripe/invoice-checkout` refuses a voided / cancelled / refunded invoice
