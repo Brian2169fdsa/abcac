@@ -102,8 +102,22 @@ describe("choosePacket", () => {
       row({ id: "sent", status: "submitted", submitted_at: "2026-12-10T00:00:00.000Z" }),
     ]);
     expect(choosePacket({ candidates, requestedId: "sent" }).packet?.row.id).toBe("sent");
-    // An id that is not this member's falls back to the draft rather than 404ing.
-    expect(choosePacket({ candidates, requestedId: "someone-else" }).packet?.row.id).toBe("draft");
+
+    // An id that is NOT among the candidates used to fall back to the draft.
+    // That was the defect: the page's list is bounded at ten, so a member with
+    // more than ten packets for one workflow could click one row in
+    // Application Status and be handed a different packet, with the id they
+    // asked for still in the address bar and nothing saying so — and then type
+    // a whole application into the wrong record. Opening nothing and saying why
+    // is the only honest answer. The page reads the id on its own terms first,
+    // so by the time this is reached the packet really is not theirs.
+    const missing = choosePacket({ candidates, requestedId: "someone-else" });
+    expect(missing.requestedMissing).toBe(true);
+    expect(missing.packet).toBeNull();
+
+    // And asking for nothing is not asking for something missing.
+    expect(choosePacket({ candidates }).requestedMissing).toBe(false);
+    expect(choosePacket({ candidates, requestedId: "sent" }).requestedMissing).toBe(false);
   });
 
   it("falls back to an in-flight packet, then to the newest row", () => {
@@ -137,6 +151,6 @@ describe("choosePacket", () => {
   });
 
   it("returns nothing when the member has no packets", () => {
-    expect(choosePacket({ candidates: [] })).toEqual({ packet: null, draft: null, inFlight: null, startedNew: false });
+    expect(choosePacket({ candidates: [] })).toEqual({ packet: null, draft: null, inFlight: null, startedNew: false, requestedMissing: false });
   });
 });

@@ -81,6 +81,18 @@ export function choosePacket<Row extends PacketRow>(input: {
   draft: PacketCandidate<Row> | null;
   inFlight: PacketCandidate<Row> | null;
   startedNew: boolean;
+  /**
+   * An id was asked for and is not among the candidates.
+   *
+   * WHY THIS IS NOT A FALLBACK. It used to be: a `?application=<id>` that was
+   * not in the list quietly fell through to `draft ?? inFlight ??
+   * candidates[0]`, so a member who clicked one row in Application Status
+   * could be handed a DIFFERENT packet, with the id they asked for still in
+   * the address bar and nothing on the page saying so. They would then type a
+   * whole application into the wrong record. Opening nothing and saying why is
+   * the only honest answer; the caller renders that.
+   */
+  requestedMissing: boolean;
 } {
   const { candidates } = input;
   const inFlight = candidates.find((candidate) => isInFlight(candidate.row.status)) ?? null;
@@ -88,6 +100,7 @@ export function choosePacket<Row extends PacketRow>(input: {
   const draft = drafts[0] ?? null;
   const requested = input.requestedId ? candidates.find((candidate) => candidate.row.id === input.requestedId) : undefined;
   const startedNew = Boolean(input.requestNew) && !inFlight && drafts.length === 0;
-  const packet = startedNew ? null : requested ?? draft ?? inFlight ?? candidates[0] ?? null;
-  return { packet, draft, inFlight, startedNew };
+  const requestedMissing = Boolean(input.requestedId) && !requested;
+  const packet = startedNew || requestedMissing ? null : requested ?? draft ?? inFlight ?? candidates[0] ?? null;
+  return { packet, draft, inFlight, startedNew, requestedMissing };
 }
