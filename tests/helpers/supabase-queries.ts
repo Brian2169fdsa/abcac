@@ -292,10 +292,22 @@ function objectKeys(body: string): { keys: string[]; dynamic: boolean } {
  * `.select(...)` and the query was never scanned at all — which is how the
  * ambiguous-embed guard passed against a deliberately reintroduced bug. A test
  * that silently stops looking is worse than no test.
+ *
+ * REGULAR-EXPRESSION LITERALS. A regex is skipped whole, as an opaque token,
+ * because its contents are not any of the things they look like: `/[&<>'"]/g`
+ * holds a quote that opens no string, and `/^https?:\/\//` holds a `//` that
+ * starts no comment. Reading that `'` as a string open desynchronised the
+ * scanner and it ate real code — the next line's `// comment` included —
+ * looking for a quote that was never coming, which left every assertion over
+ * that region weaker than it looked. See tests/blank-comments-scanner.test.ts.
  */
 export function blankComments(code: string): string {
   let out = "";
   let i = 0;
+  // The last significant token, for the regex-vs-division decision below:
+  // "" at the start of input, a word (identifier / number / keyword), a
+  // punctuator (or "=>"), or VALUE_TOKEN for a completed string or regex.
+  let prev = "";
   while (i < code.length) {
     const two = code.slice(i, i + 2);
     if (two === "//") {
@@ -312,29 +324,161 @@ export function blankComments(code: string): string {
       continue;
     }
     if (code[i] === '"' || code[i] === "'" || code[i] === "`") {
-      const quote = code[i];
-      out += code[i];
-      i += 1;
-      while (i < code.length) {
-        out += code[i];
-        if (code[i] === "\\") {
-          i += 1;
-          if (i < code.length) out += code[i];
-          i += 1;
-          continue;
-        }
-        if (code[i] === quote) {
-          i += 1;
-          break;
-        }
-        i += 1;
+      const end = stringLiteralEnd(code, i);
+      if (end !== -1) {
+        out += code.slice(i, end);
+        i = end;
+        prev = VALUE_TOKEN;
+        continue;
       }
+      // Not a string after all — an apostrophe in JSX text, as in
+      // `stay on top of what's due next.` Reading it as a string open sent the
+      // scanner hunting for a closing quote through the rest of the file, and
+      // the `{/* … */}` comments it passed on the way were never blanked.
+      out += code[i];
+      prev = VALUE_TOKEN;
+      i += 1;
       continue;
     }
-    out += code[i];
+    if (code[i] === "/" && regexCanStart(prev)) {
+      const end = regexLiteralEnd(code, i);
+      if (end !== -1) {
+        out += code.slice(i, end);
+        i = end;
+        prev = VALUE_TOKEN;
+        continue;
+      }
+    }
+    if (WORD_CHARACTER.test(code[i])) {
+      // Consume the whole identifier / number / keyword, so the decision below
+      // can ask what the word WAS (`return` permits a regex, `count` divides).
+      let end = i;
+      while (end < code.length && WORD_CHARACTER.test(code[end])) end += 1;
+      prev = code.slice(i, end);
+      out += prev;
+      i = end;
+      continue;
+    }
+    const ch = code[i];
+    out += ch;
+    if (!/\s/.test(ch)) prev = ch === ">" && prev === "=" ? "=>" : ch;
     i += 1;
   }
   return out;
+}
+
+/**
+ * The index just past the string literal starting at `start` (a quote), or -1
+ * when the text there does not close.
+ *
+ * A `'` or `"` literal cannot hold a raw newline, so one that reaches the end
+ * of its line is not a string at all; a backtick literal may span lines, and is
+ * only rejected if it never closes. Same fail-safe rule as the regex scan: a
+ * token is only skipped over when it is certainly a token.
+ */
+function stringLiteralEnd(code: string, start: number): number {
+  const quote = code[start];
+  for (let i = start + 1; i < code.length; i += 1) {
+    const ch = code[i];
+    if (ch === "\\") {
+      i += 1; // an escaped anything, a line continuation included
+      continue;
+    }
+    if (ch === quote) return i + 1;
+    if (ch === "\n" && quote !== "`") return -1;
+  }
+  return -1;
+}
+
+/** Marks a completed string or regex literal: a value, so a `/` after it divides. */
+const VALUE_TOKEN = "\u0000value";
+
+const WORD_CHARACTER = /[A-Za-z0-9_$]/;
+
+/** Keywords after which a `/` opens a regex literal rather than dividing. */
+const REGEX_AFTER_WORD = new Set([
+  "return",
+  "typeof",
+  "instanceof",
+  "case",
+  "in",
+  "of",
+  "new",
+  "delete",
+  "void",
+  "throw",
+  "yield",
+  "await",
+  "do",
+  "else",
+]);
+
+/**
+ * Punctuators after which a `/` is division, not the start of a regex.
+ *
+ * `)` and `]` close a value. `<` and `>` are here for JSX, which this repo is
+ * full of: `</div>` puts a `/` directly after a `<`, and `<p>a</p><p>b</p>` on
+ * one line would otherwise read as a regex `/p><p>b</` with flags `p` and
+ * swallow the markup between the two closing tags. `=>` is checked before this
+ * set, so an arrow body may still open a regex: `(s) => /^x/.test(s)`.
+ *
+ * `}` is the genuinely ambiguous one — it ends a block (regex may follow) or an
+ * object literal / template hole (division follows). It is treated as division,
+ * for two reasons. First, in .tsx `}` is overwhelmingly a JSX expression
+ * container or prop value, and `<Foo a={1} /><Bar b={2} />` on one line would
+ * otherwise read the `/` of the first self-closing tag as a regex and swallow
+ * the second element. Second, that is the fail-safe direction: reading a regex
+ * as division can only leave a comment unblanked, which an assertion sees as
+ * extra text, whereas reading division as a regex skips over real code as an
+ * opaque token and could hide a `//` that then never gets blanked. A regex
+ * literal as the first token after a `}` (`function f() {}` then `/^a$/`) is
+ * not written anywhere in this repository.
+ */
+const DIVISION_AFTER_PUNCTUATOR = new Set([")", "]", "}", ">", "<"]);
+
+function regexCanStart(prev: string): boolean {
+  if (prev === "") return true; // start of input
+  if (prev === "=>") return true;
+  if (prev === VALUE_TOKEN) return false;
+  if (WORD_CHARACTER.test(prev[0])) return REGEX_AFTER_WORD.has(prev);
+  return !DIVISION_AFTER_PUNCTUATOR.has(prev);
+}
+
+/**
+ * The index just past the regex literal starting at `start` (a `/`), flags
+ * included, or -1 when the text there is not one.
+ *
+ * The second half of failing safe: even in a position where a regex is allowed,
+ * the token is only skipped when it really closes on the same line. A regex
+ * literal cannot contain an unescaped newline, so `a / b;` followed by end of
+ * line is rejected and falls through to being read as division — which is what
+ * keeps a `/`-bearing expression from eating the `// comment` after it.
+ */
+function regexLiteralEnd(code: string, start: number): number {
+  let inClass = false;
+  for (let i = start + 1; i < code.length; i += 1) {
+    const ch = code[i];
+    if (ch === "\n") return -1;
+    if (ch === "\\") {
+      i += 1; // `\/` and `\\` are literal, not a terminator
+      continue;
+    }
+    if (inClass) {
+      if (ch === "]") inClass = false;
+      continue;
+    }
+    if (ch === "[") {
+      // Inside a character class a `/` is literal: `/[a/b]/`.
+      inClass = true;
+      continue;
+    }
+    if (ch === "/") {
+      let end = i + 1;
+      while (end < code.length && /[a-z]/i.test(code[end])) end += 1; // flags
+      return end;
+    }
+  }
+  return -1; // unterminated
 }
 
 /** Every supabase-js query chain in one source file. */
