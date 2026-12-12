@@ -2,8 +2,10 @@
 // has to be a confirmed row here, and nothing else.
 
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { isMissingTable } from "@/lib/content/db-state";
 import { AiNotice } from "../ai-notice";
 import { ContentTabs } from "../content-tabs";
+import { NotSetUpNotice } from "../not-set-up";
 import { FactsTable, type FactRow } from "./facts-table";
 
 export const dynamic = "force-dynamic";
@@ -46,9 +48,13 @@ export default async function AdminContentFacts() {
       </div>
 
       {error ? (
-        <p className="mb-6 rounded-xl border border-accent/30 bg-accent/[0.06] px-4 py-3 text-sm font-semibold text-accent">
-          Could not load facts: {error.message}
-        </p>
+        isMissingTable(error.message) ? (
+          <NotSetUpNotice surface="The ABCAC facts table" />
+        ) : (
+          <p className="mb-6 rounded-xl border border-accent/30 bg-accent/[0.06] px-4 py-3 text-sm font-semibold text-accent">
+            Could not load facts: {error.message}
+          </p>
+        )
       ) : null}
 
       <FactsTable rows={rows} />

@@ -13,19 +13,16 @@
 import Link from "next/link";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { getContentSettings } from "@/lib/content/settings";
+import { isMissingTable } from "@/lib/content/db-state";
 import { platformLabel, zonedDateTime } from "@/lib/content/display";
 import { ContentStatusBadge, PlatformBadge } from "./badges";
 
 const UPCOMING = 6;
 const DAY_MS = 86_400_000;
 
-/**
- * Postgres 42P01 / PostgREST PGRST205 — the engine's migrations have not been
- * applied here yet. Exported so the "an unapplied migration must not take the
- * command center down" guarantee is covered by a test rather than just claimed.
- */
-export const isMissingTable = (message: string | undefined) =>
-  Boolean(message && /relation .* does not exist|could not find the table/i.test(message));
+// Re-exported so the existing test keeps its import path while the predicate
+// itself lives in one place, shared with the content screens.
+export { isMissingTable } from "@/lib/content/db-state";
 
 function Shell({ children, action }: { children: React.ReactNode; action?: React.ReactNode }) {
   return (

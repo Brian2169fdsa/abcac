@@ -5,11 +5,13 @@
 
 import Link from "next/link";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { isMissingTable } from "@/lib/content/db-state";
 import { getContentSettings } from "@/lib/content/settings";
 import { PLATFORM_OPTIONS, STATUS_OPTIONS, zonedDateTime } from "@/lib/content/display";
 import { ContentStatusBadge, PlatformBadge, PromoBadge } from "../badges";
 import { AiNotice } from "../ai-notice";
 import { ContentTabs } from "../content-tabs";
+import { NotSetUpNotice } from "../not-set-up";
 
 export const dynamic = "force-dynamic";
 
@@ -175,9 +177,13 @@ export default async function AdminContentList({
       </form>
 
       {error ? (
-        <p className="mb-6 rounded-xl border border-accent/30 bg-accent/[0.06] px-4 py-3 text-sm font-semibold text-accent">
-          Could not load items: {error.message}
-        </p>
+        isMissingTable(error.message) ? (
+          <NotSetUpNotice surface="This list" />
+        ) : (
+          <p className="mb-6 rounded-xl border border-accent/30 bg-accent/[0.06] px-4 py-3 text-sm font-semibold text-accent">
+            Could not load items: {error.message}
+          </p>
+        )
       ) : null}
 
       <p className="mb-3 text-sm text-muted">

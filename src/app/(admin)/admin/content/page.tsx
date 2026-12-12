@@ -5,12 +5,14 @@
 
 import Link from "next/link";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { isMissingTable } from "@/lib/content/db-state";
 import { getContentSettings } from "@/lib/content/settings";
 import { buildCalendar, calendarRange, WEEKDAY_LABELS, type CalendarItemLike } from "@/lib/content/calendar";
 import { zonedMonthLabel, zonedTime, zoneAbbreviation } from "@/lib/content/display";
 import { PlatformBadge } from "./badges";
 import { AiNotice } from "./ai-notice";
 import { ContentTabs } from "./content-tabs";
+import { NotSetUpNotice } from "./not-set-up";
 import { PlannerButton } from "./planner-button";
 
 export const dynamic = "force-dynamic";
@@ -103,10 +105,13 @@ export default async function AdminContentCalendar({
       ) : null}
 
       {error ? (
-        <p className="mb-6 rounded-xl border border-accent/30 bg-accent/[0.06] px-4 py-3 text-sm font-semibold text-accent">
-          Could not load the calendar: {error.message}
-          {/* Most likely cause: migrations 070-072 have not been applied yet. */}
-        </p>
+        isMissingTable(error.message) ? (
+          <NotSetUpNotice surface="The calendar" />
+        ) : (
+          <p className="mb-6 rounded-xl border border-accent/30 bg-accent/[0.06] px-4 py-3 text-sm font-semibold text-accent">
+            Could not load the calendar: {error.message}
+          </p>
+        )
       ) : null}
 
       <div className="mb-8 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
