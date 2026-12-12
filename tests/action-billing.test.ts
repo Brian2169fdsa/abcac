@@ -1,5 +1,6 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { makeClient, writesLand, type ResultFor, type QueryResult } from "./helpers/supabase-fake";
+import { ADMIN_ACTION_FAILED } from "@/lib/admin-action-error";
 
 const serverRef: { current: ReturnType<typeof makeClient> | null } = { current: null };
 const adminRef: { current: ReturnType<typeof makeClient> | null } = { current: null };
@@ -20,6 +21,13 @@ import {
 
 beforeEach(() => {
   revalidatePath.mockClear();
+  // These actions now LOG the provider reason and return a staff sentence, so
+  // the real text goes through console.error. Silenced here; what reaches the
+  // log is asserted in tests/admin-billing-action-masking.test.ts.
+  vi.spyOn(console, "error").mockImplementation(() => {});
+});
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 /**
@@ -86,11 +94,16 @@ describe("setInvoiceStatus", () => {
     expect((upd.payload as Record<string, unknown>).paid_at).toBeNull();
   });
 
-  it("surfaces an update error", async () => {
+  it("reports an update error as the staff sentence, not the provider's", async () => {
+    // Was `{ error: "nope" }` — the provider's own text, straight onto the
+    // console. Nothing on this control is typed, so the site masks.
     const adminResult: ResultFor = (table, op): QueryResult =>
       table === "invoices" && op === "update" ? { error: { message: "nope" } } : { data: null };
     setup({ user: { id: "admin1" }, callerRole: "admin", adminResult });
-    expect(await setInvoiceStatus("m1", "i1", "paid")).toEqual({ ok: false, error: "nope" });
+    expect(await setInvoiceStatus("m1", "i1", "paid")).toEqual({
+      ok: false,
+      error: ADMIN_ACTION_FAILED,
+    });
   });
 
   it("returns invoice_not_found when the invoice is not this member's", async () => {
@@ -222,10 +235,12 @@ describe("deleteDocument", () => {
     expect(revalidatePath).toHaveBeenCalledWith("/admin/members/m1");
   });
 
-  it("surfaces a delete error", async () => {
+  it("reports a delete error as the staff sentence, not the provider's", async () => {
+    // Was `{ error: "denied" }`, which told a staff member nothing and named
+    // our database back at them.
     const adminResult: ResultFor = (table, op): QueryResult =>
       table === "documents" && op === "delete" ? { error: { message: "denied" } } : { data: null };
     setup({ user: { id: "admin1" }, callerRole: "admin", adminResult });
-    expect(await deleteDocument("m1", "d1")).toEqual({ ok: false, error: "denied" });
+    expect(await deleteDocument("m1", "d1")).toEqual({ ok: false, error: ADMIN_ACTION_FAILED });
   });
 });

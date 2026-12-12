@@ -8,6 +8,8 @@ import { isAdminRole } from "@/lib/auth/roles";
 // /account/invoices (which does not offer a Pay Now button for them).
 import { isNonPayableInvoiceStatus } from "@/lib/invoice-payability";
 import { missedWrite, writeLanded } from "@/lib/scoped-write";
+import { describeError, logAndMask } from "@/lib/member-safe-error";
+import { ADMIN_ACTION_FAILED } from "@/lib/admin-action-error";
 
 // Member-detail billing + review actions — closes parity gaps B6 (invoice
 // admin controls), B7 (application review fields) and B8 (document deletion).
@@ -23,6 +25,53 @@ const MEMBER_PAGE = (memberId: string) => `/admin/members/${memberId}`;
 
 const INVOICE_STATUSES = ["paid", "unpaid", "void"] as const;
 type InvoiceStatus = (typeof INVOICE_STATUSES)[number];
+
+// ── What a staff member reads when one of these writes fails ───────────────
+//
+// Every write below used to answer `{ ok: false, error: error.message }`, and
+// the two panels that call them (member-invoice-manage.tsx,
+// member-application-review.tsx) print that through `adminActionMessage`,
+// which passes NON-token prose straight through on purpose. So Postgres's own
+// sentence — `new row for relation "invoices" violates check constraint ...`,
+// `relation "public.documents" does not exist`, a bare SQLSTATE — went onto
+// the staff screen verbatim. src/lib/admin-action-error.ts's header says those
+// call sites stopped doing that; these four had not.
+//
+// The replacement is a decision PER SITE, not one rule, and each site states
+// its own below:
+//
+//   • MASK — log the provider text and answer ADMIN_ACTION_FAILED, the
+//     sentence the module already carries for a failure the screen cannot
+//     improve on. Used where nothing a staff member typed reaches the
+//     statement, so there is nothing on screen for them to correct.
+//   • TRANSLATE — answer the specific token for a failure they CAN fix, where
+//     a retry of the same input could never work. The provider text is still
+//     logged: masking is not discarding, and neither is translating.
+//
+// The pick is made on Postgres's SQLSTATE, never on its prose.
+
+/**
+ * The SQLSTATE a PostgREST error carries, or "" when it carries none.
+ *
+ * supabase-js RESOLVES a failed query (`{ data: null, error }`, nothing
+ * thrown), and the object it resolves with is a PostgrestError carrying
+ * Postgres's own five-digit code beside the message. That code is what makes a
+ * translate/mask decision possible at all: the message is text we must never
+ * show, while the code is a class we can act on.
+ */
+function sqlState(error: unknown): string {
+  return String((error as { code?: unknown } | null | undefined)?.code ?? "");
+}
+
+/** 22003 numeric_value_out_of_range — an integer column could not hold it. */
+const OUT_OF_RANGE = "22003";
+
+/**
+ * The two SQLSTATEs Postgres raises for text a DATE column cannot read:
+ * 22007 invalid_datetime_format ("invalid input syntax for type date") and
+ * 22008 datetime_field_overflow ("date/time field value out of range").
+ */
+const NOT_A_DATE = new Set(["22007", "22008"]);
 
 
 /**
@@ -104,7 +153,16 @@ export async function setInvoiceStatus(
     .eq("id", id)
     .eq("member_id", memberId)
     .select("id");
-  if (error) return { ok: false, error: error.message };
+  if (error) {
+    // MASK. Nothing the staff member typed reaches this statement: `status` is
+    // already narrowed to the three manual states above, and `paid_at` is
+    // generated here. So every failure left — a check constraint, a column the
+    // deployed database does not have, a connection that went away — is ours
+    // and not theirs, and there is nothing on the screen for them to correct.
+    // The generic sentence is the whole truth we have for them; the reason
+    // goes to the server log.
+    return { ok: false, error: logAndMask("admin/member:invoice-status", error, ADMIN_ACTION_FAILED) };
+  }
   // The readInvoiceStatus() check above closes the precondition, not the race:
   // the row can still be deleted or reassigned between that read and this
   // write, and a zero-row UPDATE is not an error. Audit nothing in that case.
@@ -179,7 +237,23 @@ export async function updateInvoice(
     .eq("id", id)
     .eq("member_id", memberId)
     .select("id");
-  if (error) return { ok: false, error: error.message };
+  if (error) {
+    // TRANSLATE one class, MASK the rest. `amount_cents` is an INTEGER column
+    // (001_initial_schema) and the validation above rejects only a negative or
+    // non-finite amount, so a big enough figure — anything over about $21.4m —
+    // overflows it and Postgres answers 22003. That one IS the staff member's
+    // to fix, and re-sending the same figure could never work, so it gets the
+    // sentence that says so instead of "try again". `description` is TEXT and
+    // unbounded, so there is no length class to translate here. Everything
+    // else masks.
+    if (sqlState(error) === OUT_OF_RANGE) {
+      console.error(
+        `[admin/member:invoice] invoice=${id} member=${memberId} amount out of range: ${describeError(error)}`,
+      );
+      return { ok: false, error: "amount_too_large" };
+    }
+    return { ok: false, error: logAndMask("admin/member:invoice", error, ADMIN_ACTION_FAILED) };
+  }
   if (!writeLanded(changed)) {
     return { ok: false, error: missedWrite("admin/member:invoice", `invoice=${id} member=${memberId}`) };
   }
@@ -232,7 +306,26 @@ export async function setApplicationReview(
     .eq("id", id)
     .eq("member_id", memberId)
     .select("id");
-  if (error) return { ok: false, error: error.message };
+  if (error) {
+    // TRANSLATE one class, MASK the rest. `est_completion` is a DATE column
+    // (001_initial_schema) and the trim above is the only thing that happens
+    // to it, so a value the browser's date picker did not produce —
+    // "31/12/2027" typed into a text fallback, a pasted "next March" —
+    // reaches Postgres as text and comes back 22007 or 22008. That is the
+    // staff member's to correct and no number of retries fixes it, so it gets
+    // its own sentence. `admin_notes` is TEXT and unbounded, so there is no
+    // length class here. Everything else masks.
+    if (NOT_A_DATE.has(sqlState(error))) {
+      console.error(
+        `[admin/member:application-review] application=${id} member=${memberId} est_completion is not a date: ${describeError(error)}`,
+      );
+      return { ok: false, error: "invalid_date" };
+    }
+    return {
+      ok: false,
+      error: logAndMask("admin/member:application-review", error, ADMIN_ACTION_FAILED),
+    };
+  }
   if (!writeLanded(changed)) {
     return { ok: false, error: missedWrite("admin/member:application-review", `application=${id} member=${memberId}`) };
   }
@@ -291,7 +384,17 @@ export async function deleteDocument(
     .eq("id", id)
     .eq("member_id", memberId)
     .select("id");
-  if (error) return { ok: false, error: error.message };
+  if (error) {
+    // MASK. A delete carries no staff input at all — only the two ids the page
+    // already held — so nothing on screen is theirs to correct. A foreign key
+    // still pointing at the row, an RLS refusal, a dropped connection: all
+    // ours. Note what this must NOT say. A failed delete is not evidence the
+    // document is gone, and `read_failed` in TOKEN_MESSAGES is the precedent —
+    // a database that did not answer must never be reported as a record that
+    // is no longer there. ADMIN_ACTION_FAILED claims only that the change was
+    // not saved, which is true.
+    return { ok: false, error: logAndMask("admin/member:document-delete", error, ADMIN_ACTION_FAILED) };
+  }
   // Checked BEFORE the storage cleanup below. A zero-row delete that still ran
   // the cleanup would leave the surviving row pointing at a file that is gone.
   if (!writeLanded(removed)) {

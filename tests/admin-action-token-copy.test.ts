@@ -237,26 +237,19 @@ const ADMIN_DIRS = [
   path.join(ROOT, "src/app/(admin)"),
 ];
 
-/**
- * Files an unmerged branch owns, excluded wholesale so that gating this branch
- * against that one cannot fail on a line neither branch has yet.
- *
- * As of this commit none of the three contains a site at all, so nothing is
- * being waved through: the entry exists only because PR #215
- * (claude/silent-write-failures) rewrites their write paths and may add error
- * returns there. DELETE this list once #215 has merged and put the three files
- * back in the scan.
- */
-const OWNED_BY_OPEN_PR = [
-  "src/components/admin/account-approval-actions.tsx",
-  "src/components/admin/app-status-control.tsx",
-  "src/components/admin/fulfill-request-button.tsx",
-];
+// The three files account-approval-actions.tsx, app-status-control.tsx and
+// fulfill-request-button.tsx were excluded from this scan wholesale while PR
+// #215 (claude/silent-write-failures) rewrote their write paths. #215 has
+// merged (76128ff) and the exclusion is gone: all three were re-read against
+// this scanner before it was deleted and none of them displays a server
+// action's error at all. Each one queries Supabase from the client and masks
+// its own `{ error }` through logAndMask, so there is no `res.error` for the
+// scanner to find and nothing was being waved through. They are now in the
+// population like every other admin client component.
 
 const CLIENT_COMPONENTS = ADMIN_DIRS.flatMap((d) => walk(d))
   .filter((f) => !f.endsWith("page.tsx"))
-  .filter((f) => readFileSync(f, "utf8").startsWith('"use client"'))
-  .filter((f) => !OWNED_BY_OPEN_PR.includes(rel(f)));
+  .filter((f) => readFileSync(f, "utf8").startsWith('"use client"'));
 
 const SITES: Site[] = CLIENT_COMPONENTS.flatMap((abs) =>
   readFileSync(abs, "utf8")
