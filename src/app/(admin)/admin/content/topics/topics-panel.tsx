@@ -8,6 +8,7 @@ import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { createTopic, setTopicActive } from "../actions";
 import { ReadOnlyFieldset } from "@/components/admin/admin-capabilities";
+import { adminActionMessage } from "@/lib/admin-action-error";
 
 export interface TopicRow {
   id: string;
@@ -55,7 +56,7 @@ export function TopicsPanel({
         setCategory("");
         router.refresh();
       } else {
-        setError(MESSAGES[res.error] ?? res.error);
+        setError(MESSAGES[res.error] ?? adminActionMessage(res.error));
       }
     });
   }
@@ -65,7 +66,7 @@ export function TopicsPanel({
     startTransition(async () => {
       const res = await setTopicActive(id, active);
       if (res.ok) router.refresh();
-      else setError(MESSAGES[res.error] ?? res.error);
+      else setError(MESSAGES[res.error] ?? adminActionMessage(res.error));
     });
   }
 

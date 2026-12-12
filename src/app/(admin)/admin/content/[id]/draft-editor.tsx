@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { WRITER_MODEL_NAME } from "@/lib/content/model";
 import { updateContentDraft, type DraftInput } from "../actions";
 import { ReadOnlyFieldset } from "@/components/admin/admin-capabilities";
+import { adminActionMessage } from "@/lib/admin-action-error";
 
 const MESSAGES: Record<string, string> = {
   unauthorized: "Your session has expired — sign in again.",
@@ -61,7 +62,7 @@ export function DraftEditor({
         setSaved(true);
         router.refresh();
       } else {
-        setError(MESSAGES[res.error] ?? res.error);
+        setError(MESSAGES[res.error] ?? adminActionMessage(res.error));
       }
     });
   }

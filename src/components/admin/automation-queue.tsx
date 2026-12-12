@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { ReadOnlyFieldset } from "@/components/admin/admin-capabilities";
 import { formatDateTime } from "@/lib/format";
 import { approveAutomationRun, rejectAutomationRun } from "@/app/(admin)/admin/automation/actions";
+import { adminActionMessage } from "@/lib/admin-action-error";
 
 export interface PendingRun {
   id: string;
@@ -36,7 +37,7 @@ function PendingCard({ run }: { run: PendingRun }) {
           ? await approveAutomationRun(run.id)
           : await rejectAutomationRun(run.id);
       if (res.ok) setDone(kind);
-      else setError(res.error);
+      else setError(adminActionMessage(res.error));
     });
   }
 

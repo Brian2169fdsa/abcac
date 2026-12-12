@@ -10,6 +10,7 @@ import {
   setWorkflowThresholds,
   setGlobalPause,
 } from "@/app/(admin)/admin/automation/config/config-actions";
+import { adminActionMessage } from "@/lib/admin-action-error";
 
 const field =
   "h-9 w-24 rounded-lg border border-line bg-bg px-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand disabled:opacity-50";
@@ -43,7 +44,7 @@ function GlobalPause({
     startTransition(async () => {
       const res = await setGlobalPause(!paused);
       if (!res.ok) {
-        setError(res.error);
+        setError(adminActionMessage(res.error));
         return;
       }
       router.refresh();
@@ -108,7 +109,7 @@ function WorkflowRow({ row }: { row: WorkflowConfigRow }) {
     startToggle(async () => {
       const res = await setWorkflowEnabled(row.workflow, !row.enabled);
       if (!res.ok) {
-        setError(res.error);
+        setError(adminActionMessage(res.error));
         return;
       }
       router.refresh();
@@ -130,7 +131,7 @@ function WorkflowRow({ row }: { row: WorkflowConfigRow }) {
     startSave(async () => {
       const res = await setWorkflowThresholds(row.workflow, { auto: a, propose: p });
       if (!res.ok) {
-        setError(res.error);
+        setError(adminActionMessage(res.error));
         return;
       }
       router.refresh();
