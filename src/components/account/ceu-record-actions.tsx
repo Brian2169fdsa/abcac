@@ -5,9 +5,10 @@ import { useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
+import { CEU_CATEGORIES } from "@/lib/ceu-compliance";
 
 const field = "h-10 w-full rounded-lg border border-line bg-bg px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";
-const CATEGORIES = ["General", "Ethics", "Cultural Diversity", "HIV/AIDS"];
+const CATEGORIES: readonly string[] = CEU_CATEGORIES;
 
 export interface CeuRecordForEdit {
   id: string;

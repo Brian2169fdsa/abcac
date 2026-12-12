@@ -5,8 +5,15 @@ import { PageHero } from "@/components/page-hero";
 import { CtaButton } from "@/components/cta-button";
 import { RenewalCertStatus } from "@/components/account/renewals-cert-status";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { computeCompliance, requirementsFromSchedule } from "@/lib/ceu-compliance";
 import {
+  computeCompliance,
+  requirementLabel,
+  requirementsFromSchedule,
+  REQUIREMENT_PROVISIONAL_NOTE,
+  REQUIREMENT_UNSET_NOTE,
+} from "@/lib/ceu-compliance";
+import {
+  CERT_SCHEDULE_SELECT,
   type CertSchedule,
   findScheduleFor,
   computeDueFromExpiration,
@@ -64,12 +71,11 @@ export default async function RenewalsPage() {
       .eq("status", "active"),
     supabase.from("ceu_records").select("*").eq("member_id", __authUserId),
     // Reference rules — read-only to any authenticated member. Degrade gracefully
-    // if the table/rows are absent (falls back to the 90-day / 40-CEU defaults).
+    // if the table/rows are absent: a credential with no row reads as "requirement
+    // not yet set" rather than being scored against the counselor 40/3/3.
     supabase
       .from("cert_schedules")
-      .select(
-        "credential_type, renewal_cycle_months, ceu_total_required, ceu_ethics_required, ceu_cultural_required, grace_period_days, notes",
-      ),
+      .select(CERT_SCHEDULE_SELECT),
   ]);
 
   const certs: Cert[] = (certsData ?? []).sort((a, b) => {
@@ -81,11 +87,14 @@ export default async function RenewalsPage() {
   const schedules: CertSchedule[] = (scheduleData as CertSchedule[]) ?? [];
 
   const ceuRecords: CeuRecord[] = ceuData ?? [];
-  // CEU readiness is shown against the soonest-expiring active credential's
-  // schedule when known; otherwise the 40/3/3 default applies.
+  // CEU readiness is scored against the soonest-expiring active credential's
+  // cert_schedules row — the same row the CEU tracker and the admin Compliance
+  // screen read. Where ABCAC has not set a requirement, this page says so
+  // instead of scoring the member against the counselor 40/3/3.
   const primaryCredential = certs[0]?.cert_type ?? null;
   const primarySchedule = findScheduleFor(schedules, primaryCredential);
   const compliance = computeCompliance(ceuRecords, requirementsFromSchedule(primarySchedule));
+  const unknown = compliance.status === "unknown";
 
   return (
     <>
@@ -100,9 +109,13 @@ export default async function RenewalsPage() {
         <div className="rounded-xl border border-line bg-surface p-6">
           <div className="flex items-center justify-between gap-4">
             <h2 className="font-display text-lg font-bold">CEU readiness for renewal</h2>
-            {compliance.compliant ? (
+            {unknown ? (
+              <span className="inline-flex items-center rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-700">
+                Requirement not yet set
+              </span>
+            ) : compliance.compliant ? (
               <span className="inline-flex items-center rounded-full bg-green-100 px-3 py-1 text-xs font-semibold text-green-800">
-                Compliant
+                Compliant{compliance.requirementsConfirmed ? "" : " (provisional)"}
               </span>
             ) : (
               <span className="inline-flex items-center rounded-full bg-amber-100 px-3 py-1 text-xs font-semibold text-amber-800">
@@ -110,22 +123,31 @@ export default async function RenewalsPage() {
               </span>
             )}
           </div>
+          {unknown && (
+            <p className="mt-3 text-sm text-muted">
+              {REQUIREMENT_UNSET_NOTE} Your approved hours are listed below and will be scored as
+              soon as ABCAC publishes the requirement for {primaryCredential ?? "your credential"}.
+            </p>
+          )}
+          {!unknown && !compliance.requirementsConfirmed && (
+            <p className="mt-3 text-sm text-muted">{REQUIREMENT_PROVISIONAL_NOTE}</p>
+          )}
           <div className="mt-4 grid gap-4 sm:grid-cols-3">
             <div>
               <div className="text-sm text-muted">Hours remaining</div>
               <div className="mt-1 font-display text-2xl font-bold text-ink">
-                {compliance.remaining}
+                {compliance.remaining === null ? "—" : compliance.remaining}
               </div>
               <div className="mt-0.5 text-xs text-muted">
-                {compliance.totalApproved} / {compliance.requiredTotal} approved
+                {compliance.totalApproved} / {requirementLabel(compliance.requiredTotal)} approved
               </div>
             </div>
             <div>
               <div className="text-sm text-muted">Ethics</div>
               <div className="mt-1 font-display text-2xl font-bold text-ink">
-                {compliance.ethics} / {compliance.requiredEthics}
+                {compliance.ethics} / {requirementLabel(compliance.requiredEthics)}
               </div>
-              {compliance.ethicsRemaining > 0 && (
+              {compliance.ethicsRemaining !== null && compliance.ethicsRemaining > 0 && (
                 <div className="mt-0.5 text-xs text-amber-600">
                   {compliance.ethicsRemaining} hr{compliance.ethicsRemaining !== 1 ? "s" : ""} needed
                 </div>
@@ -134,15 +156,40 @@ export default async function RenewalsPage() {
             <div>
               <div className="text-sm text-muted">Cultural Diversity</div>
               <div className="mt-1 font-display text-2xl font-bold text-ink">
-                {compliance.cultural} / {compliance.requiredCultural}
+                {compliance.cultural} / {requirementLabel(compliance.requiredCultural)}
               </div>
-              {compliance.culturalRemaining > 0 && (
+              {compliance.culturalRemaining !== null && compliance.culturalRemaining > 0 && (
                 <div className="mt-0.5 text-xs text-amber-600">
                   {compliance.culturalRemaining} hr{compliance.culturalRemaining !== 1 ? "s" : ""} needed
                 </div>
               )}
             </div>
           </div>
+          {/* Clinical Supervision only applies to credentials whose schedule
+              asks for it (CCS: 6 hours). Shown when the row says so, or when
+              the row leaves it unset, never as a bare "0 / 0". */}
+          {compliance.requiredClinicalSupervision !== 0 && (
+            <div className="mt-4 border-t border-line pt-4">
+              <div className="text-sm text-muted">Clinical Supervision</div>
+              <div className="mt-1 font-display text-2xl font-bold text-ink">
+                {compliance.clinicalSupervision} / {requirementLabel(compliance.requiredClinicalSupervision)}
+              </div>
+              {compliance.clinicalSupervisionRemaining !== null &&
+                compliance.clinicalSupervisionRemaining > 0 && (
+                  <div className="mt-0.5 text-xs text-amber-600">
+                    {compliance.clinicalSupervisionRemaining} hr
+                    {compliance.clinicalSupervisionRemaining !== 1 ? "s" : ""} needed
+                  </div>
+                )}
+            </div>
+          )}
+          {compliance.inServiceExcluded > 0 && (
+            <p className="mt-4 text-xs text-muted">
+              {compliance.inServiceExcluded} in-service hour
+              {compliance.inServiceExcluded !== 1 ? "s" : ""} above the {compliance.inServiceMax}-hour
+              ceiling stay on your record but do not count toward the total.
+            </p>
+          )}
         </div>
 
         {/* Active Certifications Table */}

@@ -5,8 +5,15 @@ import { PageHero } from "@/components/page-hero";
 import { CeuSubmitForm } from "@/components/ceu-submit-form";
 import { EditCeuForm, DeleteCeuButton } from "@/components/account/ceu-record-actions";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { computeCompliance, requirementsFromSchedule } from "@/lib/ceu-compliance";
-import { type CertSchedule, findScheduleFor } from "@/lib/schedules";
+import {
+  computeCompliance,
+  requirementLabel,
+  requirementsFromSchedule,
+  REQUIREMENT_PROVISIONAL_NOTE,
+  REQUIREMENT_UNSET_NOTE,
+} from "@/lib/ceu-compliance";
+import { logAndMask, MEMBER_LOAD_ERROR } from "@/lib/member-safe-error";
+import { CERT_SCHEDULE_SELECT, type CertSchedule, findScheduleFor } from "@/lib/schedules";
 import { formatDate as fmt } from "@/lib/format";
 
 export const metadata = { title: "CEU Tracker" };
@@ -30,16 +37,26 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
 export default async function CeusPage() {
   const supabase = createSupabaseServerClient();
   const __authUserId = await requireUserId();
-  const [{ data }, { data: certData }, { data: scheduleData }] = await Promise.all([
+  const [ceuRes, certRes, scheduleRes] = await Promise.all([
     supabase.from("ceu_records").select("*").eq("member_id", __authUserId).order("completion_date", { ascending: false }),
     supabase.from("certifications").select("cert_type, expiration_date, status").eq("member_id", __authUserId).eq("status", "active"),
     supabase
       .from("cert_schedules")
-      .select("credential_type, renewal_cycle_months, ceu_total_required, ceu_ethics_required, ceu_cultural_required, grace_period_days, notes"),
+      .select(CERT_SCHEDULE_SELECT),
   ]);
-  const records = (data as Ceu[]) ?? [];
-  const activeCerts = (certData as { cert_type: string | null; expiration_date: string | null }[]) ?? [];
-  const schedules = (scheduleData as CertSchedule[]) ?? [];
+  // A failed read must never show the member raw Postgres text, and must never
+  // be mistaken for "you have logged nothing": say so in one plain sentence.
+  const loadError =
+    ceuRes.error || certRes.error || scheduleRes.error
+      ? logAndMask(
+          "account/ceus load",
+          ceuRes.error ?? certRes.error ?? scheduleRes.error,
+          MEMBER_LOAD_ERROR,
+        )
+      : null;
+  const records = (ceuRes.data as Ceu[]) ?? [];
+  const activeCerts = (certRes.data as { cert_type: string | null; expiration_date: string | null }[]) ?? [];
+  const schedules = (scheduleRes.data as CertSchedule[]) ?? [];
   // Use the soonest-expiring active credential's schedule when known.
   const primaryCert = activeCerts
     .slice()
@@ -48,59 +65,138 @@ export default async function CeusPage() {
       const bD = b.expiration_date ? new Date(b.expiration_date).getTime() : Infinity;
       return aD - bD;
     })[0];
+  // THE requirement for this member: one row of cert_schedules, read through
+  // ceu-compliance. Nothing on this page carries a fixed 40 / 3 / 3 any more,
+  // and a requirement ABCAC has not set reads "not set" rather than 0.
   const requirements = requirementsFromSchedule(findScheduleFor(schedules, primaryCert?.cert_type));
-  const REQUIRED = requirements.total;
-  const approved = records.filter((r) => r.status === "approved");
-  const total = approved.reduce((s, r) => s + Number(r.hours || 0), 0);
-  const pct = Math.min(100, Math.round((total / REQUIRED) * 100));
-  const byCat = (cat: string) => approved.filter((r) => r.category === cat).reduce((s, r) => s + Number(r.hours || 0), 0);
-  const ethics = byCat("Ethics");
-  const cultural = byCat("Cultural Diversity");
-  const ethicsPct = requirements.ethics > 0 ? Math.min(100, Math.round((ethics / requirements.ethics) * 100)) : 100;
-  const culturalPct = requirements.cultural > 0 ? Math.min(100, Math.round((cultural / requirements.cultural) * 100)) : 100;
   const compliance = computeCompliance(records, requirements);
+  const unknown = compliance.status === "unknown";
+  const pct = compliance.percent ?? 0;
+  const ethicsPct =
+    compliance.requiredEthics && compliance.requiredEthics > 0
+      ? Math.min(100, Math.round((compliance.ethics / compliance.requiredEthics) * 100))
+      : 0;
+  const culturalPct =
+    compliance.requiredCultural && compliance.requiredCultural > 0
+      ? Math.min(100, Math.round((compliance.cultural / compliance.requiredCultural) * 100))
+      : 0;
+  // Clinical Supervision is only a requirement for some credentials (CCS: 6
+  // hours). Hide the tile where the schedule says 0 rather than show "0 / 0".
+  const showSupervision = compliance.requiredClinicalSupervision !== 0;
 
   return (
     <>
-      <PageHero eyebrow="Member Portal" title="Continuing Education Unit Tracker" intro={`Log your CEU hours and track progress toward your ${REQUIRED}-hour renewal requirement.`} />
+      <PageHero
+        eyebrow="Member Portal"
+        title="Continuing Education Unit Tracker"
+        intro={
+          unknown
+            ? "Log your CEU hours. ABCAC has not published the renewal requirement for your credential yet, so your hours are recorded but not scored."
+            : `Log your CEU hours and track progress toward your ${requirementLabel(compliance.requiredTotal)}-hour renewal requirement.`
+        }
+      />
       <Section compact>
+        {loadError && (
+          <div className="mb-6 rounded-xl border border-amber-300 bg-amber-50 px-5 py-4 text-sm text-amber-900">
+            {loadError}
+          </div>
+        )}
         <div className="mb-6 flex items-start gap-4 rounded-xl border border-info/20 bg-info/5 px-5 py-4">
           <span className="shrink-0 rounded bg-info px-3 py-1 text-xs font-semibold text-white">Note</span>
-          <p className="text-sm text-ink">
-            Recertification requires <strong>{REQUIRED} CEU hours</strong> per renewal cycle, including{" "}
-            <strong>{requirements.ethics} hrs Ethics</strong> and <strong>{requirements.cultural} hrs Cultural Diversity</strong>.
-            All training must be specifically related to substance abuse.
-          </p>
+          <div className="text-sm text-ink">
+            {unknown ? (
+              <p>
+                {REQUIREMENT_UNSET_NOTE} Keep logging your hours — they are saved against your
+                record and will be scored as soon as ABCAC publishes the requirement for{" "}
+                {primaryCert?.cert_type ?? "your credential"}.
+              </p>
+            ) : (
+              <p>
+                Recertification requires <strong>{requirementLabel(compliance.requiredTotal)} CEU hours</strong> per
+                renewal cycle, including <strong>{requirementLabel(compliance.requiredEthics)} hrs Ethics</strong> and{" "}
+                <strong>{requirementLabel(compliance.requiredCultural)} hrs Cultural Diversity</strong>
+                {compliance.requiredClinicalSupervision && compliance.requiredClinicalSupervision > 0 ? (
+                  <>
+                    {" "}and <strong>{compliance.requiredClinicalSupervision} hrs Clinical Supervision</strong>
+                  </>
+                ) : null}
+                . All training must be specifically related to substance abuse.
+              </p>
+            )}
+            {compliance.inServiceMax !== null && (
+              <p className="mt-2 text-muted">
+                At most <strong>{compliance.inServiceMax} hours</strong> of in-service training may count
+                toward the total. File those under the &ldquo;In-Service&rdquo; category.
+              </p>
+            )}
+            {!compliance.requirementsConfirmed && !unknown && (
+              <p className="mt-2 text-muted">{REQUIREMENT_PROVISIONAL_NOTE}</p>
+            )}
+          </div>
         </div>
         <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
           <div className="rounded-xl border border-line bg-surface p-6">
             <div className="text-xs font-semibold uppercase tracking-wide text-muted">Total Completed</div>
-            <div className="mt-1 font-display text-3xl font-bold text-brand">{total} / {REQUIRED}</div>
-            <div className="mt-3 h-2.5 overflow-hidden rounded-full bg-line" role="progressbar" aria-valuenow={total} aria-valuemin={0} aria-valuemax={REQUIRED} aria-label="Approved CEU hours toward renewal"><div className="h-full bg-brand" style={{ width: `${pct}%` }} /></div>
-            <div className="mt-2 text-sm text-muted">{pct}%</div>
+            <div className="mt-1 font-display text-3xl font-bold text-brand">{compliance.totalApproved} / {requirementLabel(compliance.requiredTotal)}</div>
+            {compliance.requiredTotal === null ? (
+              <div className="mt-3 text-sm text-muted">Requirement not yet set</div>
+            ) : (
+              <>
+                <div className="mt-3 h-2.5 overflow-hidden rounded-full bg-line" role="progressbar" aria-valuenow={compliance.totalApproved} aria-valuemin={0} aria-valuemax={compliance.requiredTotal} aria-label="Approved CEU hours toward renewal"><div className="h-full bg-brand" style={{ width: `${pct}%` }} /></div>
+                <div className="mt-2 text-sm text-muted">{pct}%</div>
+              </>
+            )}
           </div>
           <div className="rounded-xl border border-line bg-surface p-6">
             <div className="text-xs font-semibold uppercase tracking-wide text-muted">Ethics</div>
-            <div className="mt-1 font-display text-3xl font-bold text-brand">{ethics} / {requirements.ethics}</div>
-            <div className="mt-3 h-2.5 overflow-hidden rounded-full bg-line" role="progressbar" aria-valuenow={ethics} aria-valuemin={0} aria-valuemax={requirements.ethics} aria-label="Ethics CEU hours"><div className="h-full bg-success" style={{ width: `${ethicsPct}%` }} /></div>
+            <div className="mt-1 font-display text-3xl font-bold text-brand">{compliance.ethics} / {requirementLabel(compliance.requiredEthics)}</div>
+            {compliance.requiredEthics === null ? (
+              <div className="mt-3 text-sm text-muted">Requirement not yet set</div>
+            ) : (
+              <div className="mt-3 h-2.5 overflow-hidden rounded-full bg-line" role="progressbar" aria-valuenow={compliance.ethics} aria-valuemin={0} aria-valuemax={compliance.requiredEthics} aria-label="Ethics CEU hours"><div className="h-full bg-success" style={{ width: `${ethicsPct}%` }} /></div>
+            )}
           </div>
           <div className="rounded-xl border border-line bg-surface p-6">
             <div className="text-xs font-semibold uppercase tracking-wide text-muted">Cultural Diversity</div>
-            <div className="mt-1 font-display text-3xl font-bold text-brand">{cultural} / {requirements.cultural}</div>
-            <div className="mt-3 h-2.5 overflow-hidden rounded-full bg-line" role="progressbar" aria-valuenow={cultural} aria-valuemin={0} aria-valuemax={requirements.cultural} aria-label="Cultural Diversity CEU hours"><div className="h-full bg-accent" style={{ width: `${culturalPct}%` }} /></div>
+            <div className="mt-1 font-display text-3xl font-bold text-brand">{compliance.cultural} / {requirementLabel(compliance.requiredCultural)}</div>
+            {compliance.requiredCultural === null ? (
+              <div className="mt-3 text-sm text-muted">Requirement not yet set</div>
+            ) : (
+              <div className="mt-3 h-2.5 overflow-hidden rounded-full bg-line" role="progressbar" aria-valuenow={compliance.cultural} aria-valuemin={0} aria-valuemax={compliance.requiredCultural} aria-label="Cultural Diversity CEU hours"><div className="h-full bg-accent" style={{ width: `${culturalPct}%` }} /></div>
+            )}
           </div>
-          <div className="rounded-xl border border-line bg-surface p-6">
-            <div className="text-xs font-semibold uppercase tracking-wide text-muted">Hours Remaining</div>
-            <div className="mt-1 font-display text-3xl font-bold text-brand">{compliance.remaining}</div>
-            <div className="mt-2 text-sm text-muted">hours remaining</div>
-          </div>
+          {showSupervision ? (
+            <div className="rounded-xl border border-line bg-surface p-6">
+              <div className="text-xs font-semibold uppercase tracking-wide text-muted">Clinical Supervision</div>
+              <div className="mt-1 font-display text-3xl font-bold text-brand">{compliance.clinicalSupervision} / {requirementLabel(compliance.requiredClinicalSupervision)}</div>
+              <div className="mt-2 text-sm text-muted">
+                {compliance.requiredClinicalSupervision === null
+                  ? "Requirement not yet set"
+                  : compliance.clinicalSupervisionRemaining === 0
+                    ? "Requirement met"
+                    : `${compliance.clinicalSupervisionRemaining} hours remaining`}
+              </div>
+            </div>
+          ) : (
+            <div className="rounded-xl border border-line bg-surface p-6">
+              <div className="text-xs font-semibold uppercase tracking-wide text-muted">Hours Remaining</div>
+              <div className="mt-1 font-display text-3xl font-bold text-brand">
+                {compliance.remaining === null ? "—" : compliance.remaining}
+              </div>
+              <div className="mt-2 text-sm text-muted">
+                {compliance.remaining === null ? "Requirement not yet set" : "hours remaining"}
+              </div>
+            </div>
+          )}
         </div>
         {/* Renewal Compliance Card */}
         <div className="mt-5 rounded-xl border border-line bg-surface p-6">
           <div className="flex items-center justify-between gap-4">
             <h2 className="font-display text-lg font-bold">Renewal compliance</h2>
-            {compliance.compliant ? (
-              <span className="inline-flex items-center rounded-full bg-green-100 px-3 py-1 text-xs font-semibold text-green-800">Compliant</span>
+            {unknown ? (
+              <span className="inline-flex items-center rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-700">Requirement not yet set</span>
+            ) : compliance.compliant ? (
+              <span className="inline-flex items-center rounded-full bg-green-100 px-3 py-1 text-xs font-semibold text-green-800">Compliant{compliance.requirementsConfirmed ? "" : " (provisional)"}</span>
             ) : (
               <span className="inline-flex items-center rounded-full bg-amber-100 px-3 py-1 text-xs font-semibold text-amber-800">Not yet</span>
             )}
@@ -108,23 +204,29 @@ export default async function CeusPage() {
           <div className="mt-4 grid gap-4 sm:grid-cols-3">
             <div>
               <div className="text-sm text-muted">Hours remaining</div>
-              <div className="mt-1 font-display text-2xl font-bold text-ink">{compliance.remaining}</div>
+              <div className="mt-1 font-display text-2xl font-bold text-ink">{compliance.remaining === null ? "—" : compliance.remaining}</div>
             </div>
             <div>
               <div className="text-sm text-muted">Ethics</div>
-              <div className="mt-1 font-display text-2xl font-bold text-ink">{compliance.ethics} / {compliance.requiredEthics}</div>
-              {compliance.ethicsRemaining > 0 && (
+              <div className="mt-1 font-display text-2xl font-bold text-ink">{compliance.ethics} / {requirementLabel(compliance.requiredEthics)}</div>
+              {compliance.ethicsRemaining !== null && compliance.ethicsRemaining > 0 && (
                 <div className="mt-0.5 text-xs text-amber-600">{compliance.ethicsRemaining} hr{compliance.ethicsRemaining !== 1 ? "s" : ""} needed</div>
               )}
             </div>
             <div>
               <div className="text-sm text-muted">Cultural Diversity</div>
-              <div className="mt-1 font-display text-2xl font-bold text-ink">{compliance.cultural} / {compliance.requiredCultural}</div>
-              {compliance.culturalRemaining > 0 && (
+              <div className="mt-1 font-display text-2xl font-bold text-ink">{compliance.cultural} / {requirementLabel(compliance.requiredCultural)}</div>
+              {compliance.culturalRemaining !== null && compliance.culturalRemaining > 0 && (
                 <div className="mt-0.5 text-xs text-amber-600">{compliance.culturalRemaining} hr{compliance.culturalRemaining !== 1 ? "s" : ""} needed</div>
               )}
             </div>
           </div>
+          {compliance.inServiceExcluded > 0 && (
+            <p className="mt-4 text-xs text-muted">
+              {compliance.inServiceExcluded} in-service hour{compliance.inServiceExcluded !== 1 ? "s" : ""} above the{" "}
+              {compliance.inServiceMax}-hour ceiling stay on your record but do not count toward the total.
+            </p>
+          )}
         </div>
         <div className="mt-6"><CeuSubmitForm /></div>
       </Section>

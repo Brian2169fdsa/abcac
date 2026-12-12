@@ -16,15 +16,36 @@ export interface ScheduleRow {
   id: string;
   credential_type: string;
   renewal_cycle_months: number;
-  ceu_total_required: number;
-  ceu_ethics_required: number;
-  ceu_cultural_required: number;
+  /** null = ABCAC has not set this requirement yet (migration 066). */
+  ceu_total_required: number | null;
+  ceu_ethics_required: number | null;
+  ceu_cultural_required: number | null;
+  ceu_clinical_supervision_required: number | null;
+  ceu_in_service_max: number | null;
+  ceu_requirements_confirmed: boolean | null;
   grace_period_days: number;
   notes: string | null;
 }
 
 /** Default-shaped credentials so an admin can add a missing row in one click. */
-const KNOWN_CREDENTIALS = ["CAC", "CADAC", "AADC", "CCS", "CCJP", "CPRS", "CPS"] as const;
+const KNOWN_CREDENTIALS = ["CAC", "CADAC", "AADC", "CCS", "CCJP", "CPRS", "CPRS-A", "CPS"] as const;
+
+/**
+ * A blank CEU field means "ABCAC has not set this yet" and is stored as NULL,
+ * which the portal renders as "not set". It is deliberately NOT read as 0 —
+ * a member must never be told zero hours are required, or be scored compliant,
+ * against a requirement nobody has published.
+ */
+function nullableNumFrom(form: HTMLFormElement, name: string): number | null {
+  const raw = (form.elements.namedItem(name) as HTMLInputElement | null)?.value?.trim() ?? "";
+  if (raw === "") return null;
+  const n = parseInt(raw, 10);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
+function boolFrom(form: HTMLFormElement, name: string): boolean {
+  return (form.elements.namedItem(name) as HTMLInputElement | null)?.checked === true;
+}
 
 function numFrom(form: HTMLFormElement, name: string, fallback: number): number {
   const raw = (form.elements.namedItem(name) as HTMLInputElement | null)?.value ?? "";
@@ -47,9 +68,12 @@ function ScheduleEditRow({ row }: { row: ScheduleRow }) {
     const f = e.currentTarget;
     const patch = {
       renewal_cycle_months: numFrom(f, "renewal_cycle_months", row.renewal_cycle_months),
-      ceu_total_required: numFrom(f, "ceu_total_required", row.ceu_total_required),
-      ceu_ethics_required: numFrom(f, "ceu_ethics_required", row.ceu_ethics_required),
-      ceu_cultural_required: numFrom(f, "ceu_cultural_required", row.ceu_cultural_required),
+      ceu_total_required: nullableNumFrom(f, "ceu_total_required"),
+      ceu_ethics_required: nullableNumFrom(f, "ceu_ethics_required"),
+      ceu_cultural_required: nullableNumFrom(f, "ceu_cultural_required"),
+      ceu_clinical_supervision_required: nullableNumFrom(f, "ceu_clinical_supervision_required"),
+      ceu_in_service_max: nullableNumFrom(f, "ceu_in_service_max"),
+      ceu_requirements_confirmed: boolFrom(f, "ceu_requirements_confirmed"),
       grace_period_days: numFrom(f, "grace_period_days", row.grace_period_days),
       notes: (f.elements.namedItem("notes") as HTMLInputElement).value.trim() || null,
     };
@@ -92,15 +116,28 @@ function ScheduleEditRow({ row }: { row: ScheduleRow }) {
       </td>
       <td className="px-2 py-3">
         <input form={`sf-${row.id}`} name="ceu_total_required" type="number" min={0}
-          defaultValue={row.ceu_total_required} className={`${field} w-20`} />
+          defaultValue={row.ceu_total_required ?? ""} placeholder="not set" className={`${field} w-20`} />
       </td>
       <td className="px-2 py-3">
         <input form={`sf-${row.id}`} name="ceu_ethics_required" type="number" min={0}
-          defaultValue={row.ceu_ethics_required} className={`${field} w-16`} />
+          defaultValue={row.ceu_ethics_required ?? ""} placeholder="not set" className={`${field} w-16`} />
       </td>
       <td className="px-2 py-3">
         <input form={`sf-${row.id}`} name="ceu_cultural_required" type="number" min={0}
-          defaultValue={row.ceu_cultural_required} className={`${field} w-16`} />
+          defaultValue={row.ceu_cultural_required ?? ""} placeholder="not set" className={`${field} w-16`} />
+      </td>
+      <td className="px-2 py-3">
+        <input form={`sf-${row.id}`} name="ceu_clinical_supervision_required" type="number" min={0}
+          defaultValue={row.ceu_clinical_supervision_required ?? ""} placeholder="not set" className={`${field} w-16`} />
+      </td>
+      <td className="px-2 py-3">
+        <input form={`sf-${row.id}`} name="ceu_in_service_max" type="number" min={0}
+          defaultValue={row.ceu_in_service_max ?? ""} placeholder="none" className={`${field} w-16`} />
+      </td>
+      <td className="px-2 py-3 text-center">
+        <input form={`sf-${row.id}`} name="ceu_requirements_confirmed" type="checkbox"
+          defaultChecked={row.ceu_requirements_confirmed !== false}
+          aria-label={`${row.credential_type} CEU requirements confirmed by ABCAC`} />
       </td>
       <td className="px-2 py-3">
         <input form={`sf-${row.id}`} name="grace_period_days" type="number" min={0}
@@ -139,12 +176,16 @@ function AddScheduleForm({ existing }: { existing: string[] }) {
       return;
     }
     setBusy(true);
+    // Blank CEU fields stay NULL: a new credential is "not set yet", not 40/3/3.
     const insert = {
       credential_type: credential,
       renewal_cycle_months: numFrom(f, "renewal_cycle_months", 24),
-      ceu_total_required: numFrom(f, "ceu_total_required", 40),
-      ceu_ethics_required: numFrom(f, "ceu_ethics_required", 3),
-      ceu_cultural_required: numFrom(f, "ceu_cultural_required", 3),
+      ceu_total_required: nullableNumFrom(f, "ceu_total_required"),
+      ceu_ethics_required: nullableNumFrom(f, "ceu_ethics_required"),
+      ceu_cultural_required: nullableNumFrom(f, "ceu_cultural_required"),
+      ceu_clinical_supervision_required: nullableNumFrom(f, "ceu_clinical_supervision_required"),
+      ceu_in_service_max: nullableNumFrom(f, "ceu_in_service_max"),
+      ceu_requirements_confirmed: boolFrom(f, "ceu_requirements_confirmed"),
       grace_period_days: numFrom(f, "grace_period_days", 0),
       notes: (f.elements.namedItem("notes") as HTMLInputElement).value.trim() || null,
     };
@@ -196,15 +237,23 @@ function AddScheduleForm({ existing }: { existing: string[] }) {
         </label>
         <label className="block">
           <span className="mb-1.5 block text-sm font-semibold">CEU total required</span>
-          <input name="ceu_total_required" type="number" min={0} defaultValue={40} className={field} />
+          <input name="ceu_total_required" type="number" min={0} placeholder="leave blank if not set" className={field} />
         </label>
         <label className="block">
           <span className="mb-1.5 block text-sm font-semibold">Ethics required</span>
-          <input name="ceu_ethics_required" type="number" min={0} defaultValue={3} className={field} />
+          <input name="ceu_ethics_required" type="number" min={0} placeholder="leave blank if not set" className={field} />
         </label>
         <label className="block">
           <span className="mb-1.5 block text-sm font-semibold">Cultural Diversity required</span>
-          <input name="ceu_cultural_required" type="number" min={0} defaultValue={3} className={field} />
+          <input name="ceu_cultural_required" type="number" min={0} placeholder="leave blank if not set" className={field} />
+        </label>
+        <label className="block">
+          <span className="mb-1.5 block text-sm font-semibold">Clinical Supervision required</span>
+          <input name="ceu_clinical_supervision_required" type="number" min={0} placeholder="0 if not required" className={field} />
+        </label>
+        <label className="block">
+          <span className="mb-1.5 block text-sm font-semibold">In-Service maximum</span>
+          <input name="ceu_in_service_max" type="number" min={0} placeholder="blank = no ceiling" className={field} />
         </label>
         <label className="block">
           <span className="mb-1.5 block text-sm font-semibold">Grace period (days)</span>
@@ -214,6 +263,13 @@ function AddScheduleForm({ existing }: { existing: string[] }) {
       <label className="block">
         <span className="mb-1.5 block text-sm font-semibold">Notes <span className="font-normal text-muted">(optional)</span></span>
         <input name="notes" className={field} placeholder="Short description of this credential's rules" />
+      </label>
+      <label className="flex items-center gap-2 text-sm font-semibold">
+        <input name="ceu_requirements_confirmed" type="checkbox" />
+        These hours are confirmed by ABCAC
+        <span className="font-normal text-muted">
+          (leave unchecked while they are a placeholder — the portal then labels them provisional)
+        </span>
       </label>
       {msg && <p className={`text-sm ${isError ? "text-destructive" : "text-muted"}`}>{msg}</p>}
       <Button type="submit" disabled={busy}>Add schedule</Button>
@@ -225,6 +281,13 @@ function ScheduleEditorControl({ schedules }: { schedules: ScheduleRow[] }) {
   const existing = schedules.map((s) => s.credential_type);
   return (
     <div className="space-y-6">
+      <p className="text-sm text-muted">
+        These rows ARE the CEU requirement. The admin Compliance screen, each member&rsquo;s CEU
+        tracker and the renewals page all read them, so a figure changed here changes everywhere —
+        no code change. Leave a field blank where ABCAC has not set the requirement: blank is stored
+        as &ldquo;not set&rdquo;, which is shown to the member as such and never scored as met.
+        Un-tick <strong>Confirmed</strong> while a number is still a placeholder.
+      </p>
       <div className="overflow-x-auto rounded-xl border border-line bg-surface">
         <table className="w-full text-sm">
           <thead>
@@ -234,6 +297,9 @@ function ScheduleEditorControl({ schedules }: { schedules: ScheduleRow[] }) {
               <th className="px-2 py-3">CEU total</th>
               <th className="px-2 py-3">Ethics</th>
               <th className="px-2 py-3">Cultural</th>
+              <th className="px-2 py-3">Clin. Sup.</th>
+              <th className="px-2 py-3">In-Svc max</th>
+              <th className="px-2 py-3">Confirmed</th>
               <th className="px-2 py-3">Grace (d)</th>
               <th className="px-2 py-3">Notes</th>
               <th className="px-2 py-3">Action</th>
@@ -241,7 +307,7 @@ function ScheduleEditorControl({ schedules }: { schedules: ScheduleRow[] }) {
           </thead>
           <tbody>
             {schedules.length === 0 ? (
-              <tr><td colSpan={8} className="px-4 py-8 text-center text-muted">No cert schedules yet. Add one below.</td></tr>
+              <tr><td colSpan={11} className="px-4 py-8 text-center text-muted">No cert schedules yet. Add one below.</td></tr>
             ) : (
               schedules.map((row) => <ScheduleEditRow key={row.id} row={row} />)
             )}

@@ -5,9 +5,11 @@ import { useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
+import { CEU_CATEGORIES } from "@/lib/ceu-compliance";
 
 const field = "h-11 w-full rounded-lg border border-line bg-bg px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";
-const CATEGORIES = ["General", "Ethics", "Cultural Diversity", "HIV/AIDS"];
+// One list, shared with the edit form and the assistant tool schema.
+const CATEGORIES: readonly string[] = CEU_CATEGORIES;
 const MAX_BYTES = 10 * 1024 * 1024;
 const ALLOWED_EXT = ["pdf", "jpg", "jpeg", "png"];
 
