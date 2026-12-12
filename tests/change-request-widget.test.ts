@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 
 import {
@@ -59,9 +59,9 @@ import { CHANGE_REQUEST_LIMITS, type ChangeRequestRow } from "@/lib/change-reque
 //   2. the component SOURCE, for the handful of facts that are only true of
 //      the markup: that the launcher is a LABELLED tab on the left edge and so
 //      cannot collide with the AI assistant's bottom-right launcher, that the
-//      panel is a centred modal over a backdrop that closes it, that both
-//      signed-in layouts actually mount the widget, that no date is formatted
-//      outside @/lib/format, and that no raw error is ever rendered.
+//      panel is a centred modal over a backdrop that closes it, that the ROOT
+//      layout is the one and only place the widget is mounted, that no date is
+//      formatted outside @/lib/format, and that no raw error is ever rendered.
 //
 // (2) is not a substitute for a render test; it is a guard on the specific
 // regressions that would otherwise ship silently.
@@ -80,6 +80,7 @@ const AUTO = "src/components/change-request/change-request-widget-auto.tsx";
 const ADMIN_LAYOUT = "src/app/(admin)/admin/layout.tsx";
 const PORTAL_LAYOUT = "src/app/(portal)/layout.tsx";
 const SITE_LAYOUT = "src/app/(site)/layout.tsx";
+const ROOT_LAYOUT = "src/app/layout.tsx";
 
 /** A fabricated row. No real member data — see CLAUDE.md. */
 function row(over: Partial<ChangeRequestRow> = {}): ChangeRequestRow {
@@ -438,37 +439,100 @@ describe("remembering where it was put", () => {
 
 // ── Mounting ───────────────────────────────────────────────────────────────
 
+/** Every `layout.tsx` under src/app, as repo-relative paths. */
+function allLayouts(): string[] {
+  const found: string[] = [];
+  function walk(rel: string) {
+    for (const entry of readdirSync(path.join(ROOT, rel))) {
+      const child = `${rel}/${entry}`;
+      if (statSync(path.join(ROOT, child)).isDirectory()) walk(child);
+      else if (entry === "layout.tsx") found.push(child);
+    }
+  }
+  walk("src/app");
+  return found.sort();
+}
+
 describe("mounting", () => {
-  it("is mounted on the admin console beside the assistant", () => {
-    const src = source(ADMIN_LAYOUT);
-    expect(src).toContain('from "@/components/change-request/change-request-widget"');
-    expect(src).toContain("<ChangeRequestWidget />");
-    expect(src).toContain('<ChatWidget surface="admin" />');
-  });
+  // The six routes that had NO launcher before this was moved to the root
+  // layout, because no route group owns them. Four are signed-out auth flows
+  // where the gate correctly renders nothing; /styleguide and the application
+  // signing page are pages staff genuinely look at.
+  const PAGES_WITH_NO_GROUP_LAYOUT = [
+    "src/app/forgot/page.tsx",
+    "src/app/login/page.tsx",
+    "src/app/reset-password/page.tsx",
+    "src/app/sign/application/[token]/page.tsx",
+    "src/app/signup/page.tsx",
+    "src/app/styleguide/page.tsx",
+  ];
 
-  it("is mounted in the member portal inside the shell, beside the children", () => {
-    const src = source(PORTAL_LAYOUT);
-    expect(src).toContain('from "@/components/change-request/change-request-widget"');
-    expect(src).toContain("{children}");
-    // Inside <PortalShell>, after {children} — not floating outside the shell.
-    expect(src).toMatch(
-      /\{children\}\s*\n\s*\{canRequestChanges \? <ChangeRequestWidget \/> : null\}\s*\n\s*<\/PortalShell>/,
-    );
-    // Members never see it: they would compose a request and then be refused.
-    expect(src).toContain("canRequestChanges = isStaffRole(portalRole)");
-  });
-
-  it("is on the public site too, behind a client check that keeps those pages static", () => {
-    const src = source(SITE_LAYOUT);
+  it("is mounted in the root layout, which every single route goes through", () => {
+    const src = source(ROOT_LAYOUT);
     expect(src).toContain('from "@/components/change-request/change-request-widget-auto"');
-    expect(src).toContain("<ChangeRequestWidgetAuto />");
-    // The layout stays a plain synchronous component: an `async` layout reading
-    // a session here would make every prerendered marketing page dynamic.
-    expect(src).toContain("export default function SiteLayout(");
-    expect(src).not.toContain("async function SiteLayout");
+    expect(src.match(/<ChangeRequestWidgetAuto \/>/g)).toHaveLength(1);
+    // Inside <body>, after {children} — a sibling of the page, not a wrapper.
+    expect(src).toMatch(/\{children\}[\s\S]*<ChangeRequestWidgetAuto \/>[\s\S]*<\/body>/);
+    // The root layout stays a plain synchronous component. An `async` root
+    // layout reading a session here would make every prerendered page in the
+    // whole application dynamic — the entire point of the client gate.
+    expect(src).toContain("export default function RootLayout(");
+    expect(src).not.toContain("async function RootLayout");
     expect(src).not.toContain("force-dynamic");
-    // The visitor-facing assistant is untouched and still owns the corner.
-    expect(src).toContain('<ChatWidget surface="website" />');
+  });
+
+  it("is mounted in exactly one layout in the whole app, so it cannot double-mount", () => {
+    const mounting = allLayouts().filter((f) => /<ChangeRequestWidget(Auto)? \/>/.test(source(f)));
+    expect(mounting).toEqual([ROOT_LAYOUT]);
+  });
+
+  it("is not mounted again by any route group, which would stack two launchers", () => {
+    // These three used to mount it themselves, which is what left the pages
+    // below uncovered and put "who is staff" in three places at once.
+    for (const layout of [SITE_LAYOUT, PORTAL_LAYOUT, ADMIN_LAYOUT]) {
+      const src = source(layout);
+      expect(src).not.toContain("<ChangeRequestWidget />");
+      expect(src).not.toContain("<ChangeRequestWidgetAuto />");
+      expect(src).not.toContain("change-request-widget");
+    }
+    // The wrapper mounts the widget itself, and nothing else does.
+    expect(source(AUTO)).toContain("<ChangeRequestWidget />");
+  });
+
+  it("reaches the pages that no route group owns — the gap this closed", () => {
+    const layouts = new Set(allLayouts());
+    for (const page of PAGES_WITH_NO_GROUP_LAYOUT) {
+      // The page is really there. (If one is renamed, fix the list — do not
+      // delete the case: the point is that bare routes get the launcher too.)
+      expect(() => source(page), page).not.toThrow();
+      // Walk from the page up to src/app. If any directory in between had its
+      // own layout.tsx, this route would be owned by a group and the old
+      // three-mount arrangement would have covered it. None of them do, so the
+      // root mount is the ONLY thing that can put a launcher on these pages.
+      let dir = path.posix.dirname(page);
+      while (dir !== "src/app") {
+        expect(layouts.has(`${dir}/layout.tsx`), `${dir} must have no layout of its own`).toBe(false);
+        dir = path.posix.dirname(dir);
+      }
+    }
+  });
+
+  it("leaves each surface's AI assistant exactly where it was", () => {
+    // The launcher moving must not disturb the two chat widgets, which are
+    // still mounted per surface because their `surface` prop differs.
+    expect(source(SITE_LAYOUT)).toContain('<ChatWidget surface="website" />');
+    expect(source(ADMIN_LAYOUT)).toContain('<ChatWidget surface="admin" />');
+    expect(source(ROOT_LAYOUT)).not.toContain("ChatWidget");
+  });
+
+  it("no longer restates the staff rule in a layout, now that one gate owns it", () => {
+    // The portal used to read portal_role purely to decide this, and the admin
+    // layout mounted it unconditionally. Both are gone: the API is the rule.
+    const portal = source(PORTAL_LAYOUT);
+    expect(portal).not.toContain("canRequestChanges");
+    expect(portal).not.toContain("isStaffRole");
+    // It still reads the role for the things it actually needs it for.
+    expect(portal).toContain("isAdminRole(portalRole)");
   });
 
   it("asks the server who may file one, and never restates the rule in the browser", () => {
@@ -489,7 +553,8 @@ describe("mounting", () => {
   it("fails closed, renders nothing until it knows, and asks exactly once", () => {
     const src = source(AUTO);
     // 200 and only 200 mounts the widget; 401, 403, 500 and a thrown fetch all
-    // leave `allowed` false.
+    // leave `allowed` false. This matters more now that the gate runs on
+    // signed-out pages like /login, where 401 is the normal answer.
     expect(src).toContain("if (!cancelled && res.ok) setAllowed(true);");
     expect(src).toContain("if (!allowed) return null;");
     expect(src).toContain("useState(false)");
@@ -501,20 +566,6 @@ describe("mounting", () => {
     // never downloads it.
     expect(src).toContain("dynamic(");
     expect(src).toContain("ssr: false");
-  });
-
-  it("cannot double-mount: the widget is mounted once per layout chain", () => {
-    // (site), (portal) and (admin) are sibling route groups, so no URL can be
-    // inside two of them — Next.js would refuse two pages on one path. Each
-    // layout therefore mounts exactly one launcher, and the site mount is the
-    // gated wrapper rather than the widget itself.
-    const site = source(SITE_LAYOUT);
-    expect(site).not.toContain("<ChangeRequestWidget />");
-    expect(site.match(/<ChangeRequestWidgetAuto \/>/g)).toHaveLength(1);
-    expect(source(PORTAL_LAYOUT).match(/<ChangeRequestWidget \/>/g)).toHaveLength(1);
-    expect(source(ADMIN_LAYOUT).match(/<ChangeRequestWidget \/>/g)).toHaveLength(1);
-    // The wrapper mounts the widget itself, and nothing else does.
-    expect(source(AUTO)).toContain("<ChangeRequestWidget />");
   });
 });
 
