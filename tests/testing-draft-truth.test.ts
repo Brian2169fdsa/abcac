@@ -50,6 +50,7 @@ import * as React from "react";
 
 import { makeClient, type FakeClient, type Op, type QueryResult } from "./helpers/supabase-fake";
 import { blankComments } from "./helpers/supabase-queries";
+import { deepPrintedStrings } from "./helpers/element-walk";
 
 const ROOT = path.join(__dirname, "..");
 const read = (rel: string) => readFileSync(path.join(ROOT, rel), "utf8");
@@ -159,32 +160,12 @@ function client(resolve: Resolve = () => ({})): FakeClient {
   });
 }
 
-/** Every string the returned element tree would print. */
-function printedStrings(node: unknown, out: string[] = [], depth = 0): string[] {
-  if (depth > 80 || node == null || typeof node === "boolean") return out;
-  if (typeof node === "string" || typeof node === "number") {
-    out.push(String(node));
-    return out;
-  }
-  if (Array.isArray(node)) {
-    for (const child of node) printedStrings(child, out, depth + 1);
-    return out;
-  }
-  if (typeof node === "object") {
-    const element = node as { props?: Record<string, unknown> };
-    if (element.props) {
-      for (const value of Object.values(element.props)) printedStrings(value, out, depth + 1);
-      return out;
-    }
-    for (const value of Object.values(node as Record<string, unknown>)) {
-      if (typeof value !== "function") printedStrings(value, out, depth + 1);
-    }
-  }
-  return out;
-}
+// Every string the returned element tree would print. The walk is the shared
+// deep one (tests/helpers/element-walk.ts): a child component in the tree is
+// RENDERED rather than read through its props.
 
 async function printedByPage(searchParams: Record<string, string> = {}): Promise<string> {
-  return printedStrings(await AccountTestingPage({ searchParams } as never)).join("\u0000");
+  return deepPrintedStrings(await AccountTestingPage({ searchParams } as never)).join("\u0000");
 }
 
 /**
@@ -192,7 +173,7 @@ async function printedByPage(searchParams: Record<string, string> = {}): Promise
  *
  * The form is a CLIENT component, so it appears in the server component's
  * returned tree as an element reference — its own markup is never rendered
- * here, and printedStrings() cannot see a word of it. What the page DECIDED is
+ * here, and deepPrintedStrings() cannot see a word of it. What the page DECIDED is
  * in the props, which is the thing worth asserting anyway.
  */
 function formPropsFromPage(node: unknown, depth = 0): Record<string, unknown> | null {
@@ -1363,7 +1344,11 @@ describe("migration 077", () => {
     for (const taken of ["067", "069"]) {
       expect(names.filter((n) => n.startsWith(`${taken}_`))).toHaveLength(0);
     }
-    expect(Math.max(...names.map((n) => Number(n.slice(0, 3))))).toBe(77);
+    // "Next free" is a claim about what preceded 077, not a promise that no
+    // migration will ever follow it: asserting 077 is the highest number in the
+    // directory would fail the moment anything lands after it (078 did).
+    const numbers = names.map((n) => Number(n.slice(0, 3)));
+    expect(Math.max(...numbers.filter((n) => n < 77))).toBe(76);
   });
 
   it("the owner's paste-in script carries this migration VERBATIM, not a stale copy", () => {

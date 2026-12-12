@@ -51,6 +51,7 @@ import path from "node:path";
 (globalThis as unknown as { React: typeof React }).React = React;
 
 import { makeClient, type FakeClient, type Op, type QueryResult } from "./helpers/supabase-fake";
+import { deepPrintedStrings } from "./helpers/element-walk";
 
 const MEMBER_ID = "00000000-0000-4000-8000-000000000031";
 
@@ -372,29 +373,9 @@ describe("the new input defaults to readable, so no existing caller changes mean
 // 2. THE THREE SURFACES THE PLAN REACHES.
 // ═══════════════════════════════════════════════════════════════════════════
 
-/** Every string the returned element tree would print. */
-function printedStrings(node: unknown, out: string[] = [], depth = 0): string[] {
-  if (depth > 80 || node == null || typeof node === "boolean") return out;
-  if (typeof node === "string" || typeof node === "number") {
-    out.push(String(node));
-    return out;
-  }
-  if (Array.isArray(node)) {
-    for (const child of node) printedStrings(child, out, depth + 1);
-    return out;
-  }
-  if (typeof node === "object") {
-    const element = node as { props?: Record<string, unknown> };
-    if (element.props) {
-      for (const value of Object.values(element.props)) printedStrings(value, out, depth + 1);
-      return out;
-    }
-    for (const value of Object.values(node as Record<string, unknown>)) {
-      if (typeof value !== "function") printedStrings(value, out, depth + 1);
-    }
-  }
-  return out;
-}
+// The walk is the shared deep one (tests/helpers/element-walk.ts): a child
+// component in the tree is RENDERED rather than read through its props, so
+// what a component itself prints is part of what this page is asserted to say.
 
 type MemberPage = (props: never) => Promise<unknown>;
 
@@ -411,7 +392,7 @@ async function printedBy(
   resolve: (table: string, op: Op) => QueryResult,
 ): Promise<string> {
   active = client(resolve);
-  return printedStrings(await page({} as never)).join("\u0000");
+  return deepPrintedStrings(await page({} as never)).join("\u0000");
 }
 
 /** An active CAC whose 40/3/3 schedule ABCAC HAS published. */
@@ -543,7 +524,7 @@ async function printedByAdmin(
   resolve: (table: string, op: Op) => QueryResult,
 ): Promise<string> {
   active = client(resolve);
-  return printedStrings(
+  return deepPrintedStrings(
     await (AdminMemberPage as AdminPage)({ params: { id: MEMBER_ID } }),
   ).join("\u0000");
 }
