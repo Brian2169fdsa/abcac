@@ -5,6 +5,7 @@ import { PageHero } from "@/components/page-hero";
 import { CtaButton } from "@/components/cta-button";
 import { RenewalCertStatus } from "@/components/account/renewals-cert-status";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { logAndMask, MEMBER_LOAD_ERROR } from "@/lib/member-safe-error";
 import {
   computeCompliance,
   governingCredential,
@@ -64,7 +65,7 @@ export default async function RenewalsPage() {
   const supabase = createSupabaseServerClient();
   const __authUserId = await requireUserId();
 
-  const [{ data: certsData }, { data: ceuData }, { data: scheduleData }] = await Promise.all([
+  const [certRes, ceuRes, scheduleRes] = await Promise.all([
     // EVERY credential, not only the active ones. The "Active certifications"
     // table below still shows only active rows, but CEU readiness must be
     // scored against the credential that GOVERNS the member, and roughly 144 of
@@ -85,7 +86,20 @@ export default async function RenewalsPage() {
       .select(CERT_SCHEDULE_SELECT),
   ]);
 
-  const allCerts: Cert[] = (certsData ?? []) as Cert[];
+  // A failed read must never be rendered as "you hold nothing": with the
+  // governing-credential rule, an unreadable certifications table would
+  // otherwise tell a CAC holder they do not hold an ABCAC credential. Say so in
+  // one plain sentence instead, and never show the Postgres text.
+  const loadError =
+    certRes.error || ceuRes.error || scheduleRes.error
+      ? logAndMask(
+          "account/renewals load",
+          certRes.error ?? ceuRes.error ?? scheduleRes.error,
+          MEMBER_LOAD_ERROR,
+        )
+      : null;
+
+  const allCerts: Cert[] = (certRes.data ?? []) as Cert[];
   // The table below is headed "Active certifications" and keeps that meaning.
   const certs: Cert[] = allCerts
     .filter((c) => c.status === "active")
@@ -95,13 +109,13 @@ export default async function RenewalsPage() {
       return aDate - bDate;
     });
 
-  const schedules: CertSchedule[] = (scheduleData as CertSchedule[]) ?? [];
+  const schedules: CertSchedule[] = (scheduleRes.data as CertSchedule[]) ?? [];
 
-  const ceuRecords: CeuRecord[] = ceuData ?? [];
-  // CEU readiness is scored against the soonest-expiring active credential's
-  // cert_schedules row — the same row the CEU tracker and the admin Compliance
-  // screen read. Where ABCAC has not set a requirement, this page says so
-  // instead of scoring the member against the counselor 40/3/3.
+  const ceuRecords: CeuRecord[] = (ceuRes.data as CeuRecord[]) ?? [];
+  // CEU readiness is scored against ONE cert_schedules row — the same row the
+  // CEU tracker and the admin Compliance screen read. Where ABCAC has not set a
+  // requirement, this page says so instead of scoring the member against the
+  // counselor 40/3/3.
   // WHICH credential governs, and which of the three member states this is,
   // are decided by governingCredential() — the one definition, read by the
   // dashboard, /account/ceus and /account/certification too. A second copy of
@@ -120,10 +134,21 @@ export default async function RenewalsPage() {
       <PageHero
         eyebrow="Member Portal"
         title="Renewals"
-        intro="Track your active credentials and CEU readiness for renewal."
+        intro={
+          standing === "expired"
+            ? "Your credential has lapsed. Here are the hours on your record and what reinstating it is measured against."
+            : standing === "none"
+              ? "Track your credentials and CEU readiness for renewal."
+              : "Track your active credentials and CEU readiness for renewal."
+        }
       />
 
       <Section compact>
+        {loadError && (
+          <div className="mb-6 rounded-xl border border-amber-300 bg-amber-50 px-5 py-4 text-sm text-amber-900">
+            {loadError}
+          </div>
+        )}
         {/* CEU Readiness Card */}
         <div className="rounded-xl border border-line bg-surface p-6">
           <div className="flex items-center justify-between gap-4">

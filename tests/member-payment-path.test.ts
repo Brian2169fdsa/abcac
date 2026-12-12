@@ -240,6 +240,14 @@ describe("/account/renewals reads the one credential interpreter", () => {
     expect(page).not.toContain("REQUIREMENT_UNSET_NOTE");
   });
 
+  it("does not render a failed read as 'you hold no credential'", () => {
+    // With the governing-credential rule, an unreadable certifications table
+    // would otherwise tell a CAC holder they do not hold an ABCAC credential.
+    expect(page).toContain("logAndMask");
+    expect(page).toContain("MEMBER_LOAD_ERROR");
+    expect(page).toContain("loadError");
+  });
+
   it("sends a lapsed holder to recertification, not to a new initial application", () => {
     // /account/certification pre-selects recertification for this member and
     // says they do not need an initial application. The empty state here used

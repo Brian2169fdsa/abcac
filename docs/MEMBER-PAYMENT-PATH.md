@@ -195,6 +195,12 @@ someone with no credential (the gate `/account/ceus` uses), and points a lapsed
 holder at `/account/certification` to recertify. The "Active certifications"
 table still lists only active rows — that heading is still true.
 
+The page also had **no load-error handling**: a failed `certifications` read was
+rendered as "you have no certifications", which under the new rule becomes the
+worse sentence "you do not hold an ABCAC credential yet". It now captures the
+three Supabase errors, logs them through `logAndMask` and shows
+`MEMBER_LOAD_ERROR`, the same as `/account/ceus`.
+
 **Caveat passed through, not solved:** whether reinstatement after a lapse
 carries a different CE requirement (back hours, a fresh cycle) is **not**
 expressed in `cert_schedules`, and nothing in the migrations or docs confirms
@@ -252,6 +258,16 @@ can return has had its member-facing wording decided.
    `supabase/migrations/`, and read its header first: it fails loudly (and
    changes nothing else) if any exam request has somehow already been paid for
    twice, with the query to check for that in the comments.
+
+6. **Does reinstating a lapsed credential carry a different CE requirement?**
+   `cert_schedules` holds one requirement per credential and no reinstatement
+   variant, so every surface now measures a lapsed holder against the schedule
+   for the credential they held (§2.9). ABCAC's own FAQ says staff decide
+   "whether additional reinstatement steps are required", so the portal cannot
+   be more specific than it is. If the answer is "back hours" or "a fresh
+   cycle", it needs a column on `cert_schedules` and a migration — this is the
+   one unanswered question that changes what ~144 invitees are told about the
+   money they are about to pay.
 
 ### 3.2 Residual risks nobody has closed
 
