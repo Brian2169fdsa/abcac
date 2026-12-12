@@ -10,6 +10,7 @@ import {
   applicationTypeForProduct,
   productRequiresApplication,
   productRequiresDedicatedWorkflow,
+  productRequiresHeldCertification,
 } from "@/lib/portal-routing";
 import { sessionStampTarget } from "@/lib/payment-linkage";
 
@@ -92,13 +93,12 @@ async function hasPaidSubmissionForRecord(
  * the $25 printing fee with no certificate on file to print, leaving staff a
  * paid order they cannot fulfil and a refund to issue by hand.
  *
- * Kept as a local constant deliberately. A `productRequiresHeldCertification`
- * helper is being added to src/lib/portal-routing.ts by the stream that owns
- * the portal pages; when that lands, this set should be replaced by that import
- * so the page and the API read one rule. Duplicating the slug here for now
- * closes the hole without editing a file another stream is changing.
+ * The rule itself is `productRequiresHeldCertification` in
+ * src/lib/portal-routing.ts, which the portal Payments page reads to decide
+ * whether to render the item at all. Both read that one function, so hiding a
+ * product on the page and refusing it at Checkout can never disagree, and the
+ * slug is named in exactly one place (PRINT_PRODUCT_SLUG).
  */
-const SLUGS_REQUIRING_HELD_CERTIFICATION = new Set(["printed-certificate-copy"]);
 
 /**
  * Does this member have an ABCAC certification on file?
@@ -295,7 +295,7 @@ export async function POST(req: Request) {
 
   // A credential-dependent item (the printed certificate copy) needs a
   // certificate to print. The portal page hides it; this refuses it.
-  if (SLUGS_REQUIRING_HELD_CERTIFICATION.has(product.slug) && !(await holdsAnyCertification(admin, memberId))) {
+  if (productRequiresHeldCertification(product.slug) && !(await holdsAnyCertification(admin, memberId))) {
     return NextResponse.json({ error: "certification_required" }, { status: 409 });
   }
 
