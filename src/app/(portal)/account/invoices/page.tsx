@@ -5,7 +5,9 @@ import { PayInvoiceButton } from "@/components/pay-invoice-button";
 import { ReceiptDownload } from "@/components/receipt-download";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { InvoicesStatusChip } from "@/components/account/invoices-status-chip";
+import { isInvoicePayable, isNonPayableInvoiceStatus } from "@/lib/invoice-payability";
 import { formatDate as fmt } from "@/lib/format";
+import { memberTotalPaidCents } from "@/lib/figures";
 
 export const metadata = { title: "Invoices" };
 export const dynamic = "force-dynamic";
@@ -13,16 +15,26 @@ export const dynamic = "force-dynamic";
 interface Invoice {
   id: string; invoice_number: string | null; description: string | null;
   amount_cents: number | null; status: string | null; paid_at: string | null; created_at: string | null;
+  /** Set when the member paid this invoice through the portal (migration 068). */
+  stripe_session_id?: string | null; stripe_payment_intent?: string | null;
 }
 interface Payment {
   id: string; product_name: string | null; amount_cents: number | null;
+  amount_refunded_cents: number | null;
   status: string | null; created_at: string | null; stripe_session_id: string | null; mode: string | null;
 }
 function money(c: number | null) { return "$" + ((c ?? 0) / 100).toFixed(2); }
 function isPaid(status: string | null) { return status === "paid"; }
-/** Closed by staff — not owed and not payable. */
+/**
+ * Closed by staff — not owed and not payable. Read from the SAME list
+ * /api/stripe/invoice-checkout refuses (src/lib/invoice-payability.ts), so the
+ * page never offers a Pay Now button the route will answer 409 to. It missed
+ * "refunded" before, and it only used this for the "amount due" total: a
+ * voided or refunded invoice still rendered a working-looking Pay Now button
+ * whose only possible outcome was "Could not start checkout."
+ */
 function isVoid(status: string | null) {
-  return ["void", "voided", "canceled", "cancelled"].includes(status ?? "");
+  return isNonPayableInvoiceStatus(status);
 }
 
 export default async function InvoicesPage({ searchParams }: { searchParams?: { paid?: string } }) {
@@ -32,7 +44,9 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: { 
 
   const [{ data: invData }, { data: payData }, { data: profData }] = await Promise.all([
     supabase.from("invoices").select("*").eq("member_id", __authUserId).order("created_at", { ascending: false }),
-    supabase.from("payments").select("id,product_name,amount_cents,status,created_at,stripe_session_id,mode").eq("member_id", __authUserId).order("created_at", { ascending: false }),
+    // amount_refunded_cents is selected so "Total paid" can be net of a partial
+    // refund (migration 057) rather than showing the member the gross charge.
+    supabase.from("payments").select("id,product_name,amount_cents,amount_refunded_cents,status,created_at,stripe_session_id,mode").eq("member_id", __authUserId).order("created_at", { ascending: false }),
     supabase.from("profiles").select("first_name,last_name,email").eq("id", __authUserId).maybeSingle(),
   ]);
 
@@ -49,9 +63,12 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: { 
   const hasSubscription = payments.some((p) => p.mode === "subscription");
   const openInvoices = invoices.filter((inv) => !isPaid(inv.status) && !isVoid(inv.status));
   const amountDue = openInvoices.reduce((s, inv) => s + (inv.amount_cents ?? 0), 0);
-  const totalPaid =
-    invoices.filter((inv) => isPaid(inv.status)).reduce((s, inv) => s + (inv.amount_cents ?? 0), 0) +
-    payments.filter((p) => isPaid(p.status)).reduce((s, p) => s + (p.amount_cents ?? 0), 0);
+  // ONE definition, shared with the admin mirror of this page
+  // (src/lib/figures.ts memberTotalPaidCents). This used to be
+  // `paid invoices + paid payments`, which showed a member $300 for the one
+  // $150 invoice they settled through the portal — the Stripe webhook writes
+  // BOTH rows — and counted any seeded demo row sitting against their account.
+  const totalPaid = memberTotalPaidCents({ payments, invoices });
 
   return (
     <>
@@ -83,7 +100,7 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: { 
           <div className="rounded-xl border border-line bg-surface p-6 shadow-sm">
             <div className="text-xs font-semibold uppercase tracking-wide text-muted">Total paid</div>
             <div className="mt-1 font-display text-3xl font-bold text-brand">{money(totalPaid)}</div>
-            <div className="mt-2 text-sm text-muted">across invoices &amp; payments</div>
+            <div className="mt-2 text-sm text-muted">money received, net of refunds</div>
           </div>
           <div className="rounded-xl border border-line bg-surface p-6 shadow-sm">
             <div className="text-xs font-semibold uppercase tracking-wide text-muted">Invoices on file</div>
@@ -129,9 +146,13 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: { 
                             }}
                           />
                         </div>
-                      ) : (
+                      ) : isInvoicePayable(inv.status) ? (
                         <div className="flex justify-end">
                           <PayInvoiceButton invoiceId={inv.id} />
+                        </div>
+                      ) : (
+                        <div className="flex justify-end text-xs text-muted">
+                          Closed by ABCAC — nothing to pay
                         </div>
                       )}
                     </td>

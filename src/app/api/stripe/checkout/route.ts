@@ -55,8 +55,15 @@ const RESERVED_METADATA_KEYS = new Set([
  * and other ad-hoc catalog items carry no linked record at all and never reach
  * this check, while a further CEU workshop endorsement or a renewal in a later
  * cycle is filed as a NEW applications row, i.e. a new linked_record_id. Only
- * the three flows that settle one record exactly once — reciprocity transfer,
- * certification sync, application packet fee — call this.
+ * the flows that settle one record exactly once — exam pre-registration,
+ * reciprocity transfer, certification sync, application packet fee — call this.
+ *
+ * The exam seat was the one such flow that did NOT, relying only on the
+ * request's `status = 'awaiting_payment'`. That status is written by the
+ * webhook, so between paying and the webhook landing the request still reads
+ * payable and a second Checkout session could be opened and paid — the most
+ * expensive double charge in the catalog ($225-$425). Migration 074 is the
+ * DB-level backstop for the same window.
  *
  * Fails OPEN on a query error: a Supabase hiccup must not block a member who
  * has genuinely not paid yet. The duplicate is a billing annoyance; a hard
@@ -187,6 +194,13 @@ export async function POST(req: Request) {
       .eq("id", parsed.testingRequestId).eq("member_id", memberId).maybeSingle();
     if (!data) return NextResponse.json({ error: "testing_request_not_found" }, { status: 404 });
     if (data.status !== "awaiting_payment") return NextResponse.json({ error: "testing_request_not_payable" }, { status: 409 });
+    // One exam seat, one exam fee. The status check above is written by the
+    // webhook; this reads the settled intake row, which is written in the same
+    // transaction as the money, so a request already paid for cannot start a
+    // second session even before the webhook has moved its status.
+    if (await hasPaidSubmissionForRecord(admin, memberId, "testing_requests", data.id)) {
+      return NextResponse.json({ error: "already_paid" }, { status: 409 });
+    }
     if (!isTestingMode(data.testing_mode)) return NextResponse.json({ error: "invalid_testing_mode" }, { status: 400 });
     testingRequest = data;
     slug = TESTING_PRODUCT_BY_MODE[data.testing_mode];
