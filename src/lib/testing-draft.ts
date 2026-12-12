@@ -3,7 +3,7 @@
 // ── WHAT THIS IS FOR ───────────────────────────────────────────────────────
 // /account/testing is the longest form in the portal and the most expensive
 // charge in the catalogue ($225 in person, $275 remote, +$150 for the ABCAC
-// credential). Until migration 076 nothing was written until the member
+// credential). Until migration 077 nothing was written until the member
 // pressed "Save & Continue to Payment", so a reload lost every field and every
 // attached file. This module holds the pure rules for the draft that now backs
 // that form: the shape stored, the sanitizing on the way in, the form state
@@ -21,7 +21,7 @@
 
 import { isCredentialLevel, isExamCode, isTestingMode, type TestingMode } from "@/lib/testing-requests";
 
-/** The table migration 076 adds. Named once so a query cannot misspell it. */
+/** The table migration 077 adds. Named once so a query cannot misspell it. */
 export const TESTING_DRAFTS_TABLE = "testing_request_drafts";
 
 /** Caps, so a hostile or broken client cannot post an unbounded row. */

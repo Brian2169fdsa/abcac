@@ -1,4 +1,4 @@
--- 076_testing_registration_drafts.sql
+-- 077_testing_registration_drafts.sql
 --
 -- ABCAC — a half-finished exam registration survives a reload.
 --

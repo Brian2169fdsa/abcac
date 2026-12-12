@@ -46,7 +46,7 @@ export type TestingDraftWriteResult = { ok: boolean; error?: string };
  * Reuse rather than insert, for the reason saveDigitalApplication spells out
  * for the application packet: two drafts for one form both look alike, the page
  * cannot tell which one the member just typed into, and the symptom is a saved
- * draft that reads as EMPTY after a reload. Migration 076's unique index on
+ * draft that reads as EMPTY after a reload. Migration 077's unique index on
  * member_id is the backstop for the same rule, so even two tabs racing cannot
  * produce a second row.
  *

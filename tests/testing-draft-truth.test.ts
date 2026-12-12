@@ -6,7 +6,7 @@
 // charge in the catalogue ($225 in person, $275 remote, +$150 for the ABCAC
 // credential). Nothing was written anywhere until the member pressed "Save &
 // Continue to Payment", so a reload before that first submit lost every field
-// and every attached file. Migration 076 adds testing_request_drafts and this
+// and every attached file. Migration 077 adds testing_request_drafts and this
 // file pins what the draft path may and may not say.
 //
 // NOT a defect, though the brief for this work said it was: abandoning Stripe
@@ -40,7 +40,7 @@
 // appears.
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import * as React from "react";
 
@@ -60,7 +60,7 @@ const FORM = "src/app/(portal)/account/testing/testing-registration-form.tsx";
 const DRAFT_ACTIONS = "src/app/(portal)/account/testing/draft-actions.ts";
 const ACTIONS = "src/app/(portal)/account/testing/actions.ts";
 const PAGE = "src/app/(portal)/account/testing/page.tsx";
-const MIGRATION = "supabase/migrations/076_testing_registration_drafts.sql";
+const MIGRATION = "supabase/migrations/077_testing_registration_drafts.sql";
 
 /** Synthetic signed-in member. */
 const MEMBER_ID = "00000000-0000-4000-8000-00000000d7a0";
@@ -476,7 +476,7 @@ describe("saveTestingRequestDraft", () => {
   });
 
   it("a failed LOOKUP is refused, never guessed at as 'no draft yet'", async () => {
-    // Inserting on that assumption would hit migration 076's unique index, and
+    // Inserting on that assumption would hit migration 077's unique index, and
     // the member would read a database failure for a draft they do have.
     active = client((table, op) => (table === TESTING_DRAFTS_TABLE && op === "select" ? { error: dbError() } : {}));
     const result = await saveTestingRequestDraft(TYPED);
@@ -1165,7 +1165,7 @@ describe("every draft read and write binds its error", () => {
 // 8. THE MIGRATION. Additive, idempotent, and it leaves the money alone.
 // ═══════════════════════════════════════════════════════════════════════════
 
-describe("migration 076", () => {
+describe("migration 077", () => {
   const sql = () => read(MIGRATION);
 
   it("creates the drafts table with one row per member, enforced", () => {
@@ -1195,7 +1195,7 @@ describe("migration 076", () => {
     // NOT NULL to relax, and nothing for a draft to leak into.
     const body = sql().replace(/^\s*--.*$/gm, "");
     for (const table of ["testing_requests", "payment_submissions", "checkout_reservations", "payments", "invoices"]) {
-      expect(body, `migration 076 touches ${table}`).not.toMatch(new RegExp(`(ALTER|DROP|UPDATE|INSERT)[^;]*\\b${table}\\b`, "i"));
+      expect(body, `migration 077 touches ${table}`).not.toMatch(new RegExp(`(ALTER|DROP|UPDATE|INSERT)[^;]*\\b${table}\\b`, "i"));
     }
     expect(body).not.toMatch(/testing_requests_status_check/i);
   });
@@ -1208,6 +1208,41 @@ describe("migration 076", () => {
   });
 
   it("its header names itself, as the numbering test requires", () => {
-    expect(sql().split("\n")[0]).toBe("-- 076_testing_registration_drafts.sql");
+    expect(sql().split("\n")[0]).toBe("-- 077_testing_registration_drafts.sql");
+  });
+
+  it("takes the next free number, and does not reuse 076 or the reserved 067/069", () => {
+    // 076 is application_threads, which landed on main while this branch was
+    // open; 067 and 069 were reserved by streams that needed no database change
+    // and were never used. tests/migration-numbering.test.ts catches a genuine
+    // collision — this says which number this work is entitled to and why.
+    const names = readdirSync(path.join(ROOT, "supabase", "migrations")).filter((n) => n.endsWith(".sql"));
+    expect(names).toContain("077_testing_registration_drafts.sql");
+    expect(names.filter((n) => n.startsWith("077_"))).toHaveLength(1);
+    for (const taken of ["067", "069"]) {
+      expect(names.filter((n) => n.startsWith(`${taken}_`))).toHaveLength(0);
+    }
+    expect(Math.max(...names.map((n) => Number(n.slice(0, 3))))).toBe(77);
+  });
+
+  it("the owner's paste-in script carries this migration VERBATIM, not a stale copy", () => {
+    // tests/migration-076-contract.test.ts already requires the `BEGIN <name>`
+    // marker to be present. Presence is not the whole contract: the block is
+    // what the owner actually pastes into the SQL editor, so a block that has
+    // drifted from the file is SQL nobody reviewed being run on production.
+    const catalogue = read("APPLY-PENDING-MIGRATIONS.sql");
+    const begin = "-- BEGIN 077_testing_registration_drafts.sql\n";
+    const end = "-- --- END 077_testing_registration_drafts.sql ---";
+    expect(catalogue).toContain(begin);
+    expect(catalogue).toContain(end);
+    const block = catalogue.slice(catalogue.indexOf(begin), catalogue.indexOf(end));
+    // Every statement of the file, in order, byte for byte.
+    for (const line of sql().split("\n")) {
+      if (/^\s*(--)?\s*$/.test(line)) continue;
+      expect(block, `the catalogue block is missing: ${line.trim().slice(0, 70)}`).toContain(line);
+    }
+    // And the header still says this one has not been applied.
+    expect(catalogue).toMatch(/077\s+testing_request_drafts/);
+    expect(catalogue).toMatch(/077\s+exam registration drafts\s+— \*\* NOT APPLIED/);
   });
 });
