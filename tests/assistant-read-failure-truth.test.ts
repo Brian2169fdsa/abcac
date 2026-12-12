@@ -13,8 +13,9 @@
 //     reported "unknown", and the staff plan emitted "ABCAC has not set the
 //     total hours, … for this credential … Set the figures in Admin → Cert
 //     Schedules" — ABCAC told its own configuration was missing and sent to
-//     re-enter figures that are almost certainly already there (migration 066,
-//     unapplied in production, is why the read fails at all).
+//     re-enter figures that are almost certainly already there (any failed
+//     read does this — not an outstanding migration; 066 is applied, measured,
+//     per src/lib/ceu-compliance.ts, "The fourth state").
 //
 //   • member-tools.ts `get_my_ceu_status` dropped BOTH of its own errors and
 //     threw away the `readFailed` flag #234 had already added to
