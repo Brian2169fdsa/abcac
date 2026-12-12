@@ -39,6 +39,11 @@ describe("exact routes beat dynamic ones", () => {
     // resolver's hardest case has stopped being exercised.
     expect(COLLISIONS.length).toBeGreaterThan(0);
     expect(COLLISIONS).toEqual([
+      // /account/testing/[id] (the member's exam thread) sits beside
+      // /account/testing/checkout. Next resolves the static segment first and
+      // so does findPage — "each collision resolves to the static page from
+      // both directions" below proves it for this pair too.
+      { exact: "/account/testing/checkout", dynamic: "/account/testing/[id]" },
       { exact: "/admin/content/facts", dynamic: "/admin/content/[id]" },
       { exact: "/admin/content/list", dynamic: "/admin/content/[id]" },
       { exact: "/admin/content/settings", dynamic: "/admin/content/[id]" },

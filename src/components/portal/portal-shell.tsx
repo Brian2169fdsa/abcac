@@ -24,6 +24,7 @@ export function PortalShell({
   notifications = [],
   notificationsUnavailable = false,
   applicationThreadUnread,
+  testingThreadUnread,
   children,
 }: {
   memberName: string;
@@ -44,6 +45,7 @@ export function PortalShell({
    * nothing, because nothing would say "no replies are waiting".
    */
   applicationThreadUnread?: number | null;
+  testingThreadUnread?: number | null;
   children: React.ReactNode;
 }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -82,7 +84,7 @@ export function PortalShell({
 
       <div className="flex">
         {/* Desktop sidebar (fixed) */}
-        <PortalSidebar isAdmin={isAdmin} restricted={restricted} approvalLabel={approval?.label ?? null} badges={{ applicationThreads: applicationThreadUnread }} className="fixed bottom-0 left-0 top-[120px] z-30 hidden lg:block" />
+        <PortalSidebar isAdmin={isAdmin} restricted={restricted} approvalLabel={approval?.label ?? null} badges={{ applicationThreads: applicationThreadUnread, testingThreads: testingThreadUnread }} className="fixed bottom-0 left-0 top-[120px] z-30 hidden lg:block" />
 
         {/* Mobile drawer + overlay */}
         {drawerOpen && (
@@ -99,7 +101,7 @@ export function PortalShell({
             drawerOpen ? "translate-x-0" : "-translate-x-full",
           )}
         >
-          <PortalSidebar isAdmin={isAdmin} restricted={restricted} approvalLabel={approval?.label ?? null} badges={{ applicationThreads: applicationThreadUnread }} className="h-full" onClose={() => setDrawerOpen(false)} />
+          <PortalSidebar isAdmin={isAdmin} restricted={restricted} approvalLabel={approval?.label ?? null} badges={{ applicationThreads: applicationThreadUnread, testingThreads: testingThreadUnread }} className="h-full" onClose={() => setDrawerOpen(false)} />
         </div>
 
         {/* Main content */}
