@@ -18,6 +18,7 @@ import {
 import { CtaButton } from "@/components/cta-button";
 import { FaqSection } from "@/components/faq-section";
 import { PriceTag } from "@/components/price-tag";
+import { ceuWorkshopDestination, ceuWorkshopTierForProduct } from "@/lib/portal-routing";
 import { getProductBySlug } from "@/lib/catalog";
 import { siteConfig } from "@/lib/site-config";
 
@@ -245,7 +246,7 @@ export default function CeuPage() {
                     <h3 className="mt-3 text-xl">{tier.hours}</h3>
                     <PriceTag product={product} className="mt-4 text-3xl font-semibold text-brand" />
                     <p className="mt-3 flex-1 text-sm leading-relaxed text-muted">{tier.description}</p>
-                    <CtaButton href="/account/forms?workflow=ceu%3Aworkshop" className="mt-6 w-full">Apply With This Tier</CtaButton>
+                    <CtaButton href={ceuWorkshopDestination(ceuWorkshopTierForProduct(tier.slug))} className="mt-6 w-full">Apply With This Tier</CtaButton>
                   </div>
                 </article>
               );

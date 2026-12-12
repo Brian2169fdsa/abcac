@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { AzbbheLogo } from "@/components/azbbhe-logo";
 import { CtaButton } from "@/components/cta-button";
+import { testingDestination } from "@/lib/portal-routing";
 import { FaqSection } from "@/components/faq-section";
 import { PriceTag } from "@/components/price-tag";
 import { getProductBySlug } from "@/lib/catalog";
@@ -317,7 +318,7 @@ export default function TestingPage() {
                       <li key={item} className="flex gap-2"><CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-success" aria-hidden /> {item}</li>
                     ))}
                   </ul>
-                  <CtaButton href="/account/testing?mode=in_person" size="lg" className="mt-7 w-full">Start In-Person Pre-Registration</CtaButton>
+                  <CtaButton href={testingDestination("in_person")} size="lg" className="mt-7 w-full">Start In-Person Pre-Registration</CtaButton>
                 </div>
               </article>
             )}
@@ -339,7 +340,7 @@ export default function TestingPage() {
                     ))}
                   </ul>
                   <p className="mt-4 rounded-xl bg-brand/[0.06] px-4 py-3 text-sm font-semibold text-brand">Remote proctoring fee: $50, in addition to the exam cost. Testing partner: Prometric — a global leader in online assessment.</p>
-                  <CtaButton href="/account/testing?mode=remote" size="lg" className="mt-7 w-full">Start Remote Pre-Registration</CtaButton>
+                  <CtaButton href={testingDestination("remote")} size="lg" className="mt-7 w-full">Start Remote Pre-Registration</CtaButton>
                 </div>
               </article>
             )}

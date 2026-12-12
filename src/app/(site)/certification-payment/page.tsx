@@ -4,6 +4,7 @@ import { ArrowRight, CheckCircle2, FileCheck2, LockKeyhole, ShieldCheck } from "
 import { CtaButton } from "@/components/cta-button";
 import { PriceTag } from "@/components/price-tag";
 import { getProductBySlug } from "@/lib/catalog";
+import { certificationPackageDestination, type CertificationPackage } from "@/lib/portal-routing";
 
 export const metadata: Metadata = {
   title: "Initial Certification Payment",
@@ -11,9 +12,19 @@ export const metadata: Metadata = {
     "Compare ABCAC initial certification payment options for in-person testing, remote-proctored testing, or certification-only processing.",
 };
 
-const options = [
+const options: Array<{
+  slug: string;
+  /** Carried to the portal as ?package= so the choice survives sign-in. */
+  pkg: CertificationPackage;
+  eyebrow: string;
+  title: string;
+  description: string;
+  button: string;
+  featured: boolean;
+}> = [
   {
     slug: "initial-certification-full-application-exam-fee",
+    pkg: "in_person",
     eyebrow: "In-Person Testing",
     title: "Application + In-Person Exam",
     description: "For first-time applicants testing at an approved Arizona testing center.",
@@ -22,6 +33,7 @@ const options = [
   },
   {
     slug: "initial-certification-full-application-exam-fee-remote-proctored-exam",
+    pkg: "remote",
     eyebrow: "Most Flexible",
     title: "Application + Remote Exam",
     description: "For first-time applicants who prefer a secure remote-proctored IC&RC exam.",
@@ -30,6 +42,7 @@ const options = [
   },
   {
     slug: "certification-certification-only-fee-already-passed-icrc-exam",
+    pkg: "certification_only",
     eyebrow: "Exam Already Complete",
     title: "Certification-Only Processing",
     description: "For applicants who already passed the applicable IC&RC exam.",
@@ -79,10 +92,10 @@ export default function CertificationPaymentPage() {
           <div className="mx-auto max-w-3xl text-center">
             <p className="text-sm font-semibold uppercase tracking-[0.14em] text-brand">Payment Options</p>
             <h2 className="mt-3 text-3xl sm:text-4xl">Select one certification package</h2>
-            <p className="mt-4 text-lg text-muted">Each package opens a review page and then the sign-in or account-creation gateway. Stripe checkout is available only after the required application packet has been submitted.</p>
+            <p className="mt-4 text-lg text-muted">Each package takes you to the sign-in or account-creation gateway and then to your certification workspace. Stripe checkout is available only after the required application packet has been submitted.</p>
           </div>
           <div className="mt-10 grid gap-5 lg:grid-cols-3">
-            {products.map(({ product, eyebrow, title, description, button, featured }) => (
+            {products.map(({ product, pkg, eyebrow, title, description, button, featured }) => (
               <article
                 key={product!.slug}
                 className={`relative flex h-full flex-col overflow-hidden rounded-3xl border bg-surface p-6 shadow-[0_24px_60px_-45px_rgba(13,34,63,0.5)] sm:p-7 ${featured ? "border-brand/30 ring-4 ring-brand/[0.06]" : "border-line"}`}
@@ -100,7 +113,7 @@ export default function CertificationPaymentPage() {
                     </li>
                   ))}
                 </ul>
-                <CtaButton href="/account/certification" size="lg" className="mt-7 w-full justify-center">{button}</CtaButton>
+                <CtaButton href={certificationPackageDestination(pkg)} size="lg" className="mt-7 w-full justify-center">{button}</CtaButton>
               </article>
             ))}
           </div>
@@ -123,7 +136,7 @@ export default function CertificationPaymentPage() {
             <ShieldCheck className="h-7 w-7 text-white" aria-hidden />
             <h2 className="mt-5 text-2xl text-white">How secure payment works</h2>
             <p className="mt-4 leading-relaxed text-white/70">
-              Your package review page sends you through the member gateway. After the submitted application is verified, Stripe securely collects card details and ABCAC links the payment and receipt to that exact application.
+              Choosing a package sends you through the member gateway to your certification workspace. After the submitted application is verified, Stripe securely collects card details and ABCAC links the payment and receipt to that exact application.
             </p>
             <p className="mt-4 text-sm text-white/60">Do not email card numbers or include payment details in uploaded documents.</p>
           </div>

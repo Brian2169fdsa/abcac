@@ -78,6 +78,21 @@ function endTurn(text: string) {
   return { stop_reason: "end_turn", content: [{ type: "text", text }] };
 }
 
+/**
+ * An error shaped like one from the Anthropic SDK: every SDK error class
+ * carries `status` and `requestID` as own properties, which is what the route
+ * classifies on.
+ */
+function providerError(status: number | undefined, message: string): Error {
+  return Object.assign(new Error(message), {
+    status,
+    headers: undefined,
+    requestID: "req_test",
+    error: undefined,
+    type: null,
+  });
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   process.env.ANTHROPIC_API_KEY = "test-key";
@@ -89,11 +104,30 @@ beforeEach(() => {
 });
 
 describe("POST /api/assistant — configuration gate", () => {
-  it("503 when ANTHROPIC_API_KEY is unset", async () => {
+  // The route used to answer 503 here, which the widget rendered as a dead end.
+  // It now serves the human fallback so a visitor always gets a way to reach
+  // staff. Covered in depth in tests/assistant-fallback.test.ts.
+  it("serves the contact fallback (not an error) when ANTHROPIC_API_KEY is unset", async () => {
     delete process.env.ANTHROPIC_API_KEY;
     const res = await POST(req({ surface: "website", messages: [{ role: "user", content: "hi" }] }));
-    expect(res.status).toBe(503);
-    expect(await res.json()).toEqual({ error: "assistant_not_configured" });
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.fallback).toBe("not_configured");
+    expect(body.reply).toContain("480-980-1770");
+    expect(body.reply).toContain("abcac@abcac.org");
+    expect(body.actions).toEqual([]);
+    // Never calls the provider when there is no usable key.
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it("serves the contact fallback when the key is blank or a placeholder", async () => {
+    for (const value of ["   ", "YOUR_ANTHROPIC_API_KEY", "changeme"]) {
+      process.env.ANTHROPIC_API_KEY = value;
+      const res = await POST(req({ surface: "website", messages: [{ role: "user", content: "hi" }] }));
+      expect(res.status).toBe(200);
+      expect((await res.json()).fallback).toBe("not_configured");
+    }
+    expect(create).not.toHaveBeenCalled();
   });
 });
 
@@ -236,5 +270,18 @@ describe("POST /api/assistant — authenticated surfaces", () => {
     const body = await res.json();
     expect(body.error).toBe("assistant_error");
     expect(body.detail).toBe("upstream exploded");
+  });
+
+  it("serves the contact fallback when the PROVIDER rejects the call", async () => {
+    authUser = { id: "user-1" };
+    profileRow = { portal_role: "member" };
+    create.mockRejectedValue(providerError(401, "invalid x-api-key"));
+    const res = await POST(req({ surface: "member", messages: [{ role: "user", content: "hi" }] }));
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.fallback).toBe("provider_unavailable");
+    expect(body.reply).toContain("480-980-1770");
+    // The upstream message never reaches the browser.
+    expect(JSON.stringify(body)).not.toContain("invalid x-api-key");
   });
 });

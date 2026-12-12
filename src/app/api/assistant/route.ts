@@ -5,7 +5,8 @@ import {
   createSupabaseServerClient,
   createSupabaseAdminClient,
 } from "@/lib/supabase/server";
-import { isAssistantConfigured } from "@/lib/assistant/anthropic";
+import { isAssistantConfigured, isProviderError } from "@/lib/assistant/anthropic";
+import { assistantFallbackResponse } from "@/lib/assistant/fallback";
 import { runAssistant, type AssistantTool, type ToolExecutor } from "@/lib/assistant/run";
 import { getMemberTools, getMemberExecutors } from "@/lib/assistant/member-tools";
 import { getAdminTools, getAdminExecutors } from "@/lib/assistant/admin-tools";
@@ -26,8 +27,9 @@ import {
  * POST /api/assistant — the conversational assistant endpoint (all 3 surfaces).
  *
  * Flow:
- *  1. If ANTHROPIC_API_KEY is missing → 503 { error: "assistant_not_configured" }
- *     (the widget degrades gracefully). Build passes with no env vars.
+ *  1. If ANTHROPIC_API_KEY is missing/blank/placeholder → 200 with the human
+ *     fallback reply (office phone + email + /contact) instead of an error, so
+ *     a visitor is never left at a dead end. Build passes with no env vars.
  *  2. Parse + sanitize the posted history to text turns only (no injected
  *     tool_result blocks or non user/assistant roles).
  *  3. PUBLIC surface: if surface === "website", serve the Level-1 public
@@ -44,6 +46,11 @@ import {
  *  - Conversation length / input-size cap (reject overly long input → 400).
  *  - Bounded max_tokens (ASSISTANT_MAX_TOKENS) + capped tool loop in run.ts.
  *  - 429 with a friendly message when rate limited.
+ *
+ * PROVIDER FAILURES: any error from the model provider (rejected key, missing
+ * model, upstream 429/5xx, connection failure) answers with the same human
+ * fallback — the real error is logged server-side, never returned to the
+ * browser. Only a bug on our side still surfaces as a 500.
  */
 
 interface IncomingMessage {
@@ -84,10 +91,26 @@ function rateLimited(retryAfter: number): Response {
   );
 }
 
+/**
+ * Map a thrown error to a response. A provider failure means the assistant is
+ * genuinely unavailable → answer with the human fallback (200) so the visitor
+ * gets the office phone/email rather than "something went wrong". Anything else
+ * is our bug and keeps the 500 + detail that operators rely on.
+ */
+function assistantErrorResponse(err: unknown, surface: string): Response {
+  const message = err instanceof Error ? err.message : "assistant_error";
+  if (isProviderError(err)) {
+    console.error(`[assistant:${surface}] provider unavailable: ${message}`);
+    return assistantFallbackResponse("provider_unavailable");
+  }
+  console.error(`[assistant:${surface}] unexpected failure: ${message}`);
+  return Response.json({ error: "assistant_error", detail: message }, { status: 500 });
+}
+
 export async function POST(req: Request): Promise<Response> {
-  // 1. Graceful degradation when the key is absent.
+  // 1. Graceful degradation when the key is absent, blank, or a placeholder.
   if (!isAssistantConfigured()) {
-    return Response.json({ error: "assistant_not_configured" }, { status: 503 });
+    return assistantFallbackResponse("not_configured");
   }
 
   let body: unknown;
@@ -127,8 +150,7 @@ export async function POST(req: Request): Promise<Response> {
       });
       return Response.json({ reply: result.reply, actions: result.actions });
     } catch (err) {
-      const message = err instanceof Error ? err.message : "assistant_error";
-      return Response.json({ error: "assistant_error", detail: message }, { status: 500 });
+      return assistantErrorResponse(err, "website");
     }
   }
 
@@ -182,7 +204,6 @@ export async function POST(req: Request): Promise<Response> {
     const result = await runAssistant({ system, messages, tools, executors });
     return Response.json({ reply: result.reply, actions: result.actions });
   } catch (err) {
-    const message = err instanceof Error ? err.message : "assistant_error";
-    return Response.json({ error: "assistant_error", detail: message }, { status: 500 });
+    return assistantErrorResponse(err, useAdmin ? "admin" : "member");
   }
 }
