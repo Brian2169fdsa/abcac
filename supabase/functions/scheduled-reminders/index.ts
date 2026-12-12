@@ -37,6 +37,30 @@ interface CertScheduleRow {
 }
 
 Deno.serve(async () => {
+  // RETIRED, AND IT REFUSES TO RUN.
+  //
+  // This function sends on every invocation with no dedupe log of any kind:
+  // the CEU alert below fires for every run while a credential is inside 60
+  // days, so one member hears from it once a DAY. That is the shape of the
+  // February 2026 incident (122 emails to ~25 recipients over three days).
+  // Migration 047 removed its pg_cron schedule, but an unscheduled function is
+  // still one HTTP call away from the whole roster, so the refusal is in the
+  // code rather than only in the schedule. The supported path is the Vercel
+  // cron (/api/cron/reminders → src/lib/reminders-runner.ts), which claims
+  // every reminder in reminder_log before sending, is dry-run by default and
+  // is capped.
+  if (Deno.env.get("LEGACY_REMINDERS_ENABLED") !== "true") {
+    return new Response(
+      JSON.stringify({
+        ok: false,
+        error: "retired",
+        detail:
+          "This reminder function is retired and has no dedupe log. Reminders run from /api/cron/reminders. Do not enable this; it would double-send.",
+      }),
+      { status: 410, headers: { "content-type": "application/json" } },
+    );
+  }
+
   // RESEND_API_KEY is optional — emails are skipped when absent but DB work
   // (invoices) still runs so we no longer early-exit here.
   const RESEND_API_KEY = Deno.env.get("RESEND_API_KEY") ?? null;
