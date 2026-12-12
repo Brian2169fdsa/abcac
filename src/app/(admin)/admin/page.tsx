@@ -2,14 +2,11 @@ import Link from "next/link";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { AdminOverview, type OverviewStat } from "@/components/admin/admin-overview";
 import { AttentionQueue, type AttentionItem } from "@/components/admin/attention-queue";
+import { formatDate as fmt, todayInDisplayZone } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
 type Sb = ReturnType<typeof createSupabaseServerClient>;
-
-function fmt(d: string | null) {
-  return d ? new Date(d).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" }) : "—";
-}
 
 async function countOf(sb: Sb, table: string, build?: (q: any) => any) {
   try {
@@ -34,8 +31,10 @@ const QUEUE_LIMIT = 8;
 export default async function AdminDashboard() {
   const sb = createSupabaseServerClient();
   const now = new Date();
-  const today = now.toISOString().slice(0, 10);
-  const in60 = new Date(now.getTime() + 60 * 86_400_000).toISOString().slice(0, 10);
+  // Phoenix calendar dates: the UTC date is already tomorrow after 5pm local,
+  // which would start the "expiring in 60 days" window a day early.
+  const today = todayInDisplayZone(now);
+  const in60 = todayInDisplayZone(new Date(now.getTime() + 60 * 86_400_000));
 
   // KPI counts — mirror the layout's queueCounts plus member / expiring stats.
   const [members, approvals, docsPending, ceusPending, ncReq, verReq, recReq, expiringCount] = await Promise.all([

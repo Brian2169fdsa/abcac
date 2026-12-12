@@ -1,17 +1,38 @@
 "use client";
 
-import { useCanWrite, ReadOnlyNotice } from "@/components/admin/admin-capabilities";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
+import { decideDocument, type DocumentDecision } from "@/lib/document-decision";
 import { Button } from "@/components/ui/button";
 import { logAndMask } from "@/lib/member-safe-error";
+import { useCanWrite, ReadOnlyNotice } from "@/components/admin/admin-capabilities";
 
 const UPDATE_FAILED = "That change could not be saved. Please try again, and contact ABCAC if it keeps happening.";
 
 // Approve/reject for documents and ceu_records. The migration-005 status
 // triggers email the member automatically when the status changes.
-function ReviewActionsControl({ table, id, status }: { table: "documents" | "ceu_records"; id: string; status: string | null }) {
+//
+// For documents the write goes through decideDocument(), which returns the real
+// failure (Approve used to be silently rejected by documents_status_check) and
+// makes sure the member's in-app notification exists whether or not migration
+// 048's trigger is installed in this database.
+function ReviewActionsControl({
+  table,
+  id,
+  status,
+  memberId,
+  documentType,
+  fileName,
+}: {
+  table: "documents" | "ceu_records";
+  id: string;
+  status: string | null;
+  /** documents only: who to notify, and what to call the document. */
+  memberId?: string | null;
+  documentType?: string | null;
+  fileName?: string | null;
+}) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
 
@@ -19,13 +40,24 @@ function ReviewActionsControl({ table, id, status }: { table: "documents" | "ceu
     setBusy(true);
     try {
       const supabase = createSupabaseBrowserClient();
-      const patch: Record<string, unknown> = { status: next, reviewed_at: new Date().toISOString() };
+      let reason: string | null = null;
       if (next === "rejected") {
-        const note = window.prompt("Reason (optional, shared with the member):") ?? "";
-        patch.admin_notes = note || null;
+        reason = (window.prompt("Reason (optional, shared with the member):") ?? "") || null;
       }
-      const { error } = await supabase.from(table).update(patch).eq("id", id);
-      if (error) { alert(logAndMask("admin-review-action", error, UPDATE_FAILED)); return; }
+
+      if (table === "documents") {
+        const result = await decideDocument(supabase, {
+          target: { id, member_id: memberId ?? null, document_type: documentType ?? null, file_name: fileName ?? null },
+          decision: next as DocumentDecision,
+          reason,
+        });
+        if (!result.ok) { alert("Update failed: " + (result.error ?? "unknown error")); return; }
+      } else {
+        const patch: Record<string, unknown> = { status: next, reviewed_at: new Date().toISOString() };
+        if (next === "rejected") patch.admin_notes = reason;
+        const { error } = await supabase.from(table).update(patch).eq("id", id);
+        if (error) { alert(logAndMask("admin-review-action", error, UPDATE_FAILED)); return; }
+      }
       try {
         const { data: { user } } = await supabase.auth.getUser();
         await supabase.from("admin_audit_log").insert({
@@ -55,10 +87,10 @@ function ReviewActionsControl({ table, id, status }: { table: "documents" | "ceu
 
 /**
  * Write gate. Calls the one hook unconditionally and then mounts the control or
- * the notice, so ReviewActionsControl's own hook order is untouched. The limited-staff
- * tier holds SELECT-only RLS policies: its writes here would fail, and an
- * UPDATE would fail SILENTLY (no rows matched, no error), so the control is not
- * drawn for it at all.
+ * the notice, so ReviewActionsControl's own hook order is untouched. The
+ * limited-staff tier holds SELECT-only RLS policies: its writes here would
+ * fail, and an UPDATE would fail SILENTLY (no rows matched, no error), so the
+ * control is not drawn for it at all.
  */
 export function ReviewActions(props: React.ComponentProps<typeof ReviewActionsControl>) {
   const canWrite = useCanWrite();

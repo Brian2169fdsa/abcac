@@ -6,6 +6,9 @@ import { OpenRequestsUpload } from "@/components/account/open-requests-upload";
 import { SectionCard, EmptyState } from "@/components/account/section-card";
 import { DocumentRow } from "@/components/account/documents-list-card";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+// The per-credential requirement list lives in lib/document-checklist so this
+// page and the dashboard's "Required documents" step cannot disagree.
+import { buildDocumentChecklist } from "@/lib/document-checklist";
 
 export const metadata = { title: "Documents" };
 export const dynamic = "force-dynamic";
@@ -27,26 +30,6 @@ function badgeClass(s: string | null) {
   return "text-amber-600";
 }
 
-// Document requirements, adapted to the member's most recent application
-// credential. Falls back to a sensible default set.
-const ID_ITEM = { label: "Government Photo ID", match: "id" };
-const EDU_ITEM = { label: "Education Verification (transcript)", match: "education" };
-const EXP_ITEM = { label: "Experience Documentation (hours log)", match: "experience" };
-const TRAIN_ITEM = { label: "Training Verification (certificate)", match: "training" };
-const SUP_ITEM = { label: "Clinical Supervision Documentation", match: "supervision" };
-
-const DEFAULT_CHECKLIST = [ID_ITEM, EDU_ITEM, EXP_ITEM, TRAIN_ITEM];
-
-const CREDENTIAL_CHECKLIST: Record<string, { label: string; match: string }[]> = {
-  CAC: [ID_ITEM, EDU_ITEM, EXP_ITEM],
-  CADAC: [ID_ITEM, EDU_ITEM, EXP_ITEM],
-  AADC: [ID_ITEM, EDU_ITEM, EXP_ITEM],
-  CCS: [ID_ITEM, EDU_ITEM, EXP_ITEM, SUP_ITEM],
-  CCJP: [ID_ITEM, EDU_ITEM, EXP_ITEM],
-  CPRS: [ID_ITEM, EDU_ITEM, EXP_ITEM, TRAIN_ITEM],
-  CPS: [ID_ITEM, EDU_ITEM, EXP_ITEM, TRAIN_ITEM],
-};
-
 export default async function DocumentsPage() {
   const supabase = createSupabaseServerClient();
   const __authUserId = await requireUserId();
@@ -58,12 +41,7 @@ export default async function DocumentsPage() {
   const docs = (data as Doc[]) ?? [];
   const openRequests = (openReqData as DocumentRequest[]) ?? [];
   const credential: string | null = (latestApp?.cert_type as string | null) ?? null;
-  const requiredDocs = (credential && CREDENTIAL_CHECKLIST[credential]) || DEFAULT_CHECKLIST;
-
-  const checklist = requiredDocs.map((item: { label: string; match: string }) => {
-    const match = docs.find((d) => (d.document_type ?? "").toLowerCase().includes(item.match));
-    return { ...item, status: match?.status ?? null, present: Boolean(match) };
-  });
+  const checklist = buildDocumentChecklist(docs, credential);
 
   return (
     <>
@@ -82,11 +60,11 @@ export default async function DocumentsPage() {
           <div className="grid gap-3 sm:grid-cols-2">
             {checklist.map((c) => (
               <div key={c.label} className="flex items-center gap-3 rounded-lg border border-line bg-bg p-4">
-                {c.present ? <Check className="h-5 w-5 flex-shrink-0 text-success" aria-hidden /> : <AlertCircle className="h-5 w-5 flex-shrink-0 text-amber-600" aria-hidden />}
+                {c.satisfied ? <Check className="h-5 w-5 flex-shrink-0 text-success" aria-hidden /> : <AlertCircle className="h-5 w-5 flex-shrink-0 text-amber-600" aria-hidden />}
                 <div className="flex-1">
                   <div className="text-sm font-semibold text-ink">{c.label}</div>
                   <div className={`text-xs capitalize ${c.present ? badgeClass(c.status) : "text-muted"}`}>
-                    {c.present ? c.status ?? "submitted" : "Needed"}
+                    {c.present ? (c.status === "rejected" ? "Rejected — upload a replacement" : c.status ?? "submitted") : "Needed"}
                   </div>
                 </div>
               </div>

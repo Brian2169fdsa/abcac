@@ -95,6 +95,36 @@ describe("done vs todo detection", () => {
     const none = buildMemberPlan(base({ missingDocuments: 0 }));
     expect(none.find((s) => s.id === "upload-documents")!.status).toBe("done");
   });
+
+  it("is not done while the member's own document checklist is outstanding", () => {
+    // The dashboard read "Required documents submitted" with four checklist
+    // items still needed, because it only counted staff-raised requests.
+    const plan = buildMemberPlan(base({ missingDocuments: 0, outstandingChecklistDocuments: 4 }));
+    const step = plan.find((s) => s.id === "upload-documents")!;
+    expect(step.status).toBe("todo");
+    expect(step.priority).toBe("high");
+    expect(step.title).toBe("Upload 4 required documents");
+    expect(step.detail).toContain("4 items");
+  });
+
+  it("singularizes a lone outstanding checklist item", () => {
+    const plan = buildMemberPlan(base({ missingDocuments: 0, outstandingChecklistDocuments: 1 }));
+    expect(plan.find((s) => s.id === "upload-documents")!.title).toBe("Upload 1 required document");
+  });
+
+  it("leads with staff requests but still mentions the checklist", () => {
+    const plan = buildMemberPlan(base({ missingDocuments: 2, outstandingChecklistDocuments: 3 }));
+    const step = plan.find((s) => s.id === "upload-documents")!;
+    expect(step.title).toBe("Upload 2 requested documents");
+    expect(step.detail).toContain("still needs 3");
+  });
+
+  it("is done only when both the requests and the checklist are clear", () => {
+    const plan = buildMemberPlan(base({ missingDocuments: 0, outstandingChecklistDocuments: 0 }));
+    const step = plan.find((s) => s.id === "upload-documents")!;
+    expect(step.status).toBe("done");
+    expect(step.title).toBe("Required documents submitted");
+  });
 });
 
 describe("CEU shortfall step", () => {

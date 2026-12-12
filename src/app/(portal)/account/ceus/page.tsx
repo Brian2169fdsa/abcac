@@ -7,6 +7,7 @@ import { EditCeuForm, DeleteCeuButton } from "@/components/account/ceu-record-ac
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { computeCompliance, requirementsFromSchedule } from "@/lib/ceu-compliance";
 import { type CertSchedule, findScheduleFor } from "@/lib/schedules";
+import { formatDate as fmt } from "@/lib/format";
 
 export const metadata = { title: "CEU Tracker" };
 export const dynamic = "force-dynamic";
@@ -14,9 +15,6 @@ export const dynamic = "force-dynamic";
 interface Ceu {
   id: string; course_name: string | null; provider: string | null; hours: number | null;
   category: string | null; completion_date: string | null; status: string | null;
-}
-function fmt(d: string | null) {
-  return d ? new Date(d).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" }) : "—";
 }
 
 /** Label/value pair used by the stacked mobile card layout. */

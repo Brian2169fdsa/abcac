@@ -1,9 +1,9 @@
 import { AccountApprovalActions } from "@/components/admin/account-approval-actions";
 import { describeLegacyRecord, matchLegacyRecords, type LegacyMemberRecord } from "@/lib/legacy-members";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { formatDate as fmt } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
-function fmt(d: string | null) { return d ? new Date(d).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" }) : "—"; }
 
 export default async function AdminApprovals() {
   const sb = createSupabaseServerClient();

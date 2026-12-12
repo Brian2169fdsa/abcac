@@ -9,13 +9,10 @@ import { ViewFileButton } from "@/components/view-file-button";
 import { buttonVariants } from "@/components/ui/button";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { siteConfig } from "@/lib/site-config";
+import { formatDate as fmt } from "@/lib/format";
 
 export const metadata = { title: "Certifications" };
 export const dynamic = "force-dynamic";
-
-function fmt(d: string | null) {
-  return d ? new Date(d).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" }) : "—";
-}
 
 /** Label/value pair used by the stacked mobile card layout. */
 function CertStatusPill({ status }: { status: string | null }) {

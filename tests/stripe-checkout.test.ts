@@ -393,6 +393,26 @@ describe("POST /api/stripe/checkout", () => {
     expect(arg.metadata).toMatchObject({ payment_type: "testing", testing_request_id: "tr-1", exam_code: "ADC", credential_level: "CAC", exam_mode: "remote", member_id: "user-test" });
   });
 
+  it("stamps the Checkout session id on the exam request so staff can match the payment", async () => {
+    serverClient = fakeProfileClient({
+      user: { id: "user-test", email: "tester@example.com" },
+      profile: { stripe_customer_id: null },
+      testingRequest: { id: "tr-1", member_id: "user-test", exam_code: "ADC", testing_mode: "in_person", seeks_abcac_credential: false, credential_level: null, status: "awaiting_payment", purchaser_first_name: "Jamie", purchaser_last_name: "Counselor", purchaser_email: "jamie@example.com", purchaser_phone: "4805551212", tester_first_name: "Taylor", tester_last_name: "Tester", tester_email: "tester@example.com" },
+    });
+    getProductBySlug.mockReturnValue({ ...PRODUCT, slug: "testing-for-licensure-with-azbbhe", name: "In-person testing", category: "Testing" });
+    sessionsCreate.mockResolvedValue({ id: "cs_exam_1", url: "https://stripe.test/exam" });
+    const res = await POST(req({ testingRequestId: "tr-1" }));
+    expect(res.status).toBe(200);
+    const stamp = adminClient.calls.find((c) => c.table === "testing_requests" && c.op === "update");
+    expect(stamp?.payload).toEqual({ stripe_session_id: "cs_exam_1" });
+    // Scoped to this member's own request, and only while it is unpaid.
+    expect(stamp?.filters).toEqual([
+      { col: "id", val: "tr-1" },
+      { col: "member_id", val: "user-test" },
+      { col: "status", val: "awaiting_payment" },
+    ]);
+  });
+
   it("coerces caller-supplied metadata to strings", async () => {
     const res = await POST(req({ slug: "initial-cert", metadata: { qty: 3, flag: true, skip: null } }));
     expect(res.status).toBe(200);

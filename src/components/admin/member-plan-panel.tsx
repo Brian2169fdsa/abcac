@@ -1,4 +1,5 @@
 import type { PlanStep, PlanStatus } from "@/lib/member-plan";
+import { formatDate as fmtDate } from "@/lib/format";
 
 /**
  * ADMIN MIRROR — the member's guided "Your Next Steps" plan, rendered exactly
@@ -8,10 +9,6 @@ import type { PlanStep, PlanStatus } from "@/lib/member-plan";
  *
  * Accepts a pre-built PlanStep[] (assembled on the page via buildMemberPlan).
  */
-
-function fmtDate(d: string) {
-  return new Date(d).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" });
-}
 
 function daysUntil(d: string) {
   return Math.ceil((new Date(d).getTime() - Date.now()) / 86_400_000);

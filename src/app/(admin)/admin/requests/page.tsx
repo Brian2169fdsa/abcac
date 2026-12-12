@@ -1,9 +1,9 @@
 import { RequestReviewActions } from "@/components/admin/request-review-actions";
 import { ViewFileButton } from "@/components/view-file-button";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { formatDate as fmt } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
-function fmt(d: string | null) { return d ? new Date(d).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" }) : "—"; }
 function name(p: any) { return [p?.first_name, p?.last_name].filter(Boolean).join(" ") || p?.email || "—"; }
 
 function Card({ title, children }: { title: string; children: React.ReactNode }) {

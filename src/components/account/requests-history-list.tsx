@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { formatDate as fmt } from "@/lib/format";
 
 /**
  * Compact, brand-matched history list for previously submitted member requests
@@ -24,12 +25,6 @@ export interface RequestHistoryRow {
   status: string | null;
   submittedAt: string | null;
   trailing?: ReactNode;
-}
-
-function fmt(d: string | null) {
-  return d
-    ? new Date(d).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" })
-    : "—";
 }
 
 export function RequestsHistoryList({

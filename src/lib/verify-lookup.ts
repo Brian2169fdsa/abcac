@@ -4,6 +4,7 @@
 // page stays thin and the parsing / decision logic is unit-testable.
 
 import type { PublicCredential } from "@/lib/directory";
+import { formatDate } from "@/lib/format";
 
 /** Raw Next.js searchParams for the /verify page (plain object in Next 14.2). */
 export type VerifySearchParams = Record<string, string | string[] | undefined>;
@@ -73,12 +74,7 @@ export function clampLimit(raw: number | undefined, fallback = 10): number {
 
 /** Format an ISO date (yyyy-mm-dd) as "May 19, 2028"; em dash when missing/bad. */
 export function formatCredDate(d: string | null): string {
-  if (!d) return "—";
-  // Parse as a plain calendar date (avoid TZ shifting yyyy-mm-dd back a day).
-  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(d);
-  const date = m
-    ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]))
-    : new Date(d);
-  if (Number.isNaN(date.getTime())) return "—";
-  return date.toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" });
+  // formatDate renders a plain `date` column as written and an instant on the
+  // Phoenix clock, so a credential date never shifts by a viewer's time zone.
+  return formatDate(d);
 }

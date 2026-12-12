@@ -6,6 +6,7 @@ import { Loader2 } from "lucide-react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
 import { logAndMask } from "@/lib/member-safe-error";
+import { formatDateTime } from "@/lib/format";
 
 const REPLY_FAILED = "That reply could not be sent. Please try again, and contact ABCAC if it keeps happening.";
 
@@ -37,9 +38,7 @@ const field =
   "h-11 w-full rounded-lg border border-line bg-bg px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";
 
 function fmt(d: string | null) {
-  return d
-    ? new Date(d).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
-    : "";
+  return formatDateTime(d, "");
 }
 
 function AdminMessagingControl({

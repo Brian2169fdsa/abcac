@@ -7,6 +7,8 @@
  * Data shape mirrors the member's messages rows.
  */
 
+import { formatDate } from "@/lib/format";
+
 export interface MemberMessage {
   id: string;
   from_name: string | null;
@@ -18,7 +20,7 @@ export interface MemberMessage {
 }
 
 function fmt(d: string | null) {
-  return d ? new Date(d).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" }) : "";
+  return formatDate(d, "");
 }
 
 export function MemberMessagesThread({ messages }: { messages: MemberMessage[] }) {
