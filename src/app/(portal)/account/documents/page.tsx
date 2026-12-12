@@ -9,6 +9,7 @@ import { createSupabaseServerClient } from "@/lib/supabase/server";
 // The per-credential requirement list lives in lib/document-checklist so this
 // page and the dashboard's "Required documents" step cannot disagree.
 import { buildDocumentChecklist } from "@/lib/document-checklist";
+import { logAndMask, MEMBER_LOAD_ERROR } from "@/lib/member-safe-error";
 
 export const metadata = { title: "Documents" };
 export const dynamic = "force-dynamic";
@@ -33,11 +34,16 @@ function badgeClass(s: string | null) {
 export default async function DocumentsPage() {
   const supabase = createSupabaseServerClient();
   const __authUserId = await requireUserId();
-  const [{ data }, { data: latestApp }, { data: openReqData }] = await Promise.all([
+  const [{ data, error: docsError }, { data: latestApp }, { data: openReqData }] = await Promise.all([
     supabase.from("documents").select("*").eq("member_id", __authUserId).order("uploaded_at", { ascending: false }),
     supabase.from("applications").select("cert_type").eq("member_id", __authUserId).order("submitted_at", { ascending: false }).limit(1).maybeSingle(),
     supabase.from("document_requests").select("id,document_type,note,created_at").eq("member_id", __authUserId).eq("status", "open").order("created_at", { ascending: false }),
   ]);
+  // A failed read must not render as "No documents uploaded yet" — a member who
+  // believes their uploads vanished re-uploads everything, or emails staff.
+  const loadError = docsError
+    ? logAndMask("account/documents:load", docsError, MEMBER_LOAD_ERROR)
+    : null;
   const docs = (data as Doc[]) ?? [];
   const openRequests = (openReqData as DocumentRequest[]) ?? [];
   const credential: string | null = (latestApp?.cert_type as string | null) ?? null;
@@ -46,6 +52,15 @@ export default async function DocumentsPage() {
   return (
     <>
       <PageHero eyebrow="Member Portal" title="Documents" intro="Upload supporting documents and track ABCAC's review. Files are stored privately and only visible to you and ABCAC staff." />
+
+      {loadError && (
+        <Section compact>
+          <div className="rounded-xl border border-amber-300 bg-amber-50 px-5 py-4 text-sm text-amber-900">
+            {loadError} The checklist below cannot be scored until your documents load, so treat it as
+            incomplete rather than as a list of things still missing.
+          </div>
+        </Section>
+      )}
 
       {/* Tracking checklist */}
       <Section compact title="Document checklist">
@@ -75,7 +90,11 @@ export default async function DocumentsPage() {
 
       <Section compact title="Your documents">
         <SectionCard title="Uploaded documents">
-          {docs.length === 0 ? (
+          {loadError ? (
+            <div className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+              {loadError}
+            </div>
+          ) : docs.length === 0 ? (
             <EmptyState>No documents uploaded yet. Use the upload form below to add your first file.</EmptyState>
           ) : (
             <div className="space-y-3">

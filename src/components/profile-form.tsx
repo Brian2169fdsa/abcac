@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { Loader2 } from "lucide-react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
+import { logAndMask } from "@/lib/member-safe-error";
 import { Button } from "@/components/ui/button";
 
 const field = "h-11 w-full rounded-lg border border-line bg-bg px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";
@@ -56,7 +57,7 @@ export function ProfileForm({
     try {
       const supabase = createSupabaseBrowserClient();
       const { data: { user } } = await supabase.auth.getUser();
-      if (!user) return;
+      if (!user) return flash("Your session has expired — please sign in again.");
       // Name columns are omitted for approved accounts: the guard trigger would
       // silently revert them, and the form must not claim otherwise.
       const nameFields = namesLocked
@@ -67,7 +68,17 @@ export function ProfileForm({
         phone: get("phone"), date_of_birth: get("date_of_birth"), ssn_last4: ssnRaw,
         address_line1: get("address_line1"), city: get("city"), state: get("state"), zip_code: get("zip_code"),
       }).eq("id", user.id);
-      flash(error ? "Could not save your information." : "Personal information saved.");
+      // The member gets one plain sentence; the real reason went nowhere before,
+      // so a member reporting "it won't save" left staff nothing to look at.
+      flash(
+        error
+          ? logAndMask(
+              "account/profile:save",
+              error,
+              "Could not save your information. Your entries are still on this page — please try again.",
+            )
+          : "Personal information saved.",
+      );
     } finally { setSavingInfo(false); }
   }
 

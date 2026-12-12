@@ -7,10 +7,11 @@ import { EditCeuForm, DeleteCeuButton } from "@/components/account/ceu-record-ac
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import {
   computeCompliance,
+  governingCredential,
   requirementLabel,
   requirementsFromSchedule,
+  standingNote,
   REQUIREMENT_PROVISIONAL_NOTE,
-  REQUIREMENT_UNSET_NOTE,
 } from "@/lib/ceu-compliance";
 import { logAndMask, MEMBER_LOAD_ERROR } from "@/lib/member-safe-error";
 import { CERT_SCHEDULE_SELECT, type CertSchedule, findScheduleFor } from "@/lib/schedules";
@@ -39,7 +40,13 @@ export default async function CeusPage() {
   const __authUserId = await requireUserId();
   const [ceuRes, certRes, scheduleRes] = await Promise.all([
     supabase.from("ceu_records").select("*").eq("member_id", __authUserId).order("completion_date", { ascending: false }),
-    supabase.from("certifications").select("cert_type, expiration_date, status").eq("member_id", __authUserId).eq("status", "active"),
+    // EVERY credential, not only the active ones. Roughly 144 of the 260 live
+    // certifications are recorded expired — the legacy roster being invited in
+    // — and an active-only read left every one of those members reading
+    // "ABCAC has not published this requirement yet" about a CAC whose
+    // schedule has been published for years. governingCredential() picks the
+    // row and names the member's standing.
+    supabase.from("certifications").select("cert_type, expiration_date, status").eq("member_id", __authUserId),
     supabase
       .from("cert_schedules")
       .select(CERT_SCHEDULE_SELECT),
@@ -55,22 +62,20 @@ export default async function CeusPage() {
         )
       : null;
   const records = (ceuRes.data as Ceu[]) ?? [];
-  const activeCerts = (certRes.data as { cert_type: string | null; expiration_date: string | null }[]) ?? [];
+  const certs =
+    (certRes.data as { cert_type: string | null; expiration_date: string | null; status: string | null }[]) ?? [];
   const schedules = (scheduleRes.data as CertSchedule[]) ?? [];
-  // Use the soonest-expiring active credential's schedule when known.
-  const primaryCert = activeCerts
-    .slice()
-    .sort((a, b) => {
-      const aD = a.expiration_date ? new Date(a.expiration_date).getTime() : Infinity;
-      const bD = b.expiration_date ? new Date(b.expiration_date).getTime() : Infinity;
-      return aD - bD;
-    })[0];
   // THE requirement for this member: one row of cert_schedules, read through
   // ceu-compliance. Nothing on this page carries a fixed 40 / 3 / 3 any more,
-  // and a requirement ABCAC has not set reads "not set" rather than 0.
+  // and a requirement ABCAC has not set reads "not set" rather than 0. Which
+  // credential's row, and which of the three member states this is, are both
+  // decided by governingCredential() so the dashboard cannot differ.
+  const { credential: primaryCert, standing } = governingCredential(certs);
   const requirements = requirementsFromSchedule(findScheduleFor(schedules, primaryCert?.cert_type));
   const compliance = computeCompliance(records, requirements);
   const unknown = compliance.status === "unknown";
+  /** True only in the one state where "ABCAC has not published it" is the truth. */
+  const unsetForHolder = unknown && standing === "active";
   const pct = compliance.percent ?? 0;
   const ethicsPct =
     compliance.requiredEthics && compliance.requiredEthics > 0
@@ -82,7 +87,9 @@ export default async function CeusPage() {
       : 0;
   // Clinical Supervision is only a requirement for some credentials (CCS: 6
   // hours). Hide the tile where the schedule says 0 rather than show "0 / 0".
-  const showSupervision = compliance.requiredClinicalSupervision !== 0;
+  // With no credential at all there is no supervisory requirement to show, so
+  // the tile would read "0 / not set" — a figure about nothing.
+  const showSupervision = compliance.requiredClinicalSupervision !== 0 && standing !== "none";
 
   return (
     <>
@@ -90,9 +97,13 @@ export default async function CeusPage() {
         eyebrow="Member Portal"
         title="Continuing Education Unit Tracker"
         intro={
-          unknown
-            ? "Log your CEU hours. ABCAC has not published the renewal requirement for your credential yet, so your hours are recorded but not scored."
-            : `Log your CEU hours and track progress toward your ${requirementLabel(compliance.requiredTotal)}-hour renewal requirement.`
+          standing === "none"
+            ? "Log your CEU hours. You do not hold an ABCAC credential yet, so there is nothing to renew — your hours are kept on your record and count once your credential is issued."
+            : unknown
+              ? "Log your CEU hours. ABCAC has not published the renewal requirement for your credential yet, so your hours are recorded but not scored."
+              : standing === "expired"
+                ? `Log your CEU hours. Your credential has expired — this is the ${requirementLabel(compliance.requiredTotal)}-hour requirement for reinstating the ${primaryCert?.cert_type ?? "credential"} you held.`
+                : `Log your CEU hours and track progress toward your ${requirementLabel(compliance.requiredTotal)}-hour renewal requirement.`
         }
       />
       <Section compact>
@@ -106,12 +117,18 @@ export default async function CeusPage() {
           <div className="text-sm text-ink">
             {unknown ? (
               <p>
-                {REQUIREMENT_UNSET_NOTE} Keep logging your hours — they are saved against your
-                record and will be scored as soon as ABCAC publishes the requirement for{" "}
-                {primaryCert?.cert_type ?? "your credential"}.
+                {standingNote(standing)}
+                {unsetForHolder ? (
+                  <>
+                    {" "}Keep logging your hours — they are saved against your record and will be
+                    scored as soon as ABCAC publishes the requirement for{" "}
+                    {primaryCert?.cert_type ?? "your credential"}.
+                  </>
+                ) : null}
               </p>
             ) : (
               <p>
+                {standing === "expired" ? <>{standingNote(standing)}{" "}</> : null}
                 Recertification requires <strong>{requirementLabel(compliance.requiredTotal)} CEU hours</strong> per
                 renewal cycle, including <strong>{requirementLabel(compliance.requiredEthics)} hrs Ethics</strong> and{" "}
                 <strong>{requirementLabel(compliance.requiredCultural)} hrs Cultural Diversity</strong>
@@ -194,7 +211,9 @@ export default async function CeusPage() {
           <div className="flex items-center justify-between gap-4">
             <h2 className="font-display text-lg font-bold">Renewal compliance</h2>
             {unknown ? (
-              <span className="inline-flex items-center rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-700">Requirement not yet set</span>
+              <span className="inline-flex items-center rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-700">
+                {standing === "none" ? "No credential to renew yet" : "Requirement not yet set"}
+              </span>
             ) : compliance.compliant ? (
               <span className="inline-flex items-center rounded-full bg-green-100 px-3 py-1 text-xs font-semibold text-green-800">Compliant{compliance.requirementsConfirmed ? "" : " (provisional)"}</span>
             ) : (

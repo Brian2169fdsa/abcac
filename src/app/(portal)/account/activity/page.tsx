@@ -10,6 +10,7 @@ import {
   parseActivityType,
   ACTIVITY_TYPES,
 } from "@/lib/account-activity";
+import { logAndMask, MEMBER_LOAD_ERROR } from "@/lib/member-safe-error";
 
 export const metadata = { title: "Activity" };
 export const dynamic = "force-dynamic";
@@ -23,18 +24,7 @@ export default async function AccountActivityPage({
   const __authUserId = await requireUserId();
   const uid = __authUserId;
 
-  const [
-    { data: applications },
-    { data: certifications },
-    { data: payments },
-    { data: invoices },
-    { data: ceuRecords },
-    { data: documents },
-    { data: documentRequests },
-    { data: messages },
-    { data: nameChangeRequests },
-    { data: reciprocityRequests },
-  ] = await Promise.all([
+  const results = await Promise.all([
     supabase.from("applications").select("*").eq("member_id", uid),
     supabase.from("certifications").select("*").eq("member_id", uid),
     supabase.from("payments").select("*").eq("member_id", uid),
@@ -46,6 +36,27 @@ export default async function AccountActivityPage({
     supabase.from("name_change_requests").select("*").eq("member_id", uid),
     supabase.from("reciprocity_requests").select("*").eq("member_id", uid),
   ]);
+
+  const [
+    { data: applications },
+    { data: certifications },
+    { data: payments },
+    { data: invoices },
+    { data: ceuRecords },
+    { data: documents },
+    { data: documentRequests },
+    { data: messages },
+    { data: nameChangeRequests },
+    { data: reciprocityRequests },
+  ] = results;
+
+  // Ten independent reads build one feed. Dropping their errors meant a single
+  // failure rendered as "No activity yet." — a member reading that concludes
+  // the portal lost their history. Say the feed is incomplete instead.
+  const readError = results.find((r) => r.error)?.error ?? null;
+  const loadError = readError
+    ? logAndMask("account/activity:load", readError, MEMBER_LOAD_ERROR)
+    : null;
 
   const sources = assembleSources({
     applications,
@@ -72,6 +83,11 @@ export default async function AccountActivityPage({
         intro="Your full ABCAC history — applications, payments, credentials, and more."
       />
       <Section compact>
+        {loadError && (
+          <div className="mb-6 rounded-xl border border-amber-300 bg-amber-50 px-5 py-4 text-sm text-amber-900">
+            {loadError} Part of your history is missing from the list below — it has not been deleted.
+          </div>
+        )}
         {/* Type filter */}
         <div className="mb-6 flex flex-wrap gap-2">
           <Link

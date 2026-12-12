@@ -5,10 +5,29 @@ import { useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
+import { logAndMask } from "@/lib/member-safe-error";
 import { CEU_CATEGORIES } from "@/lib/ceu-compliance";
 
 const field = "h-10 w-full rounded-lg border border-line bg-bg px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";
 const CATEGORIES: readonly string[] = CEU_CATEGORIES;
+
+// The sentences a member reads when a write fails. Module constants so the copy
+// is reviewable in one place and `logAndMask` can never be handed the provider's
+// own text by accident.
+const SAVE_FAILED =
+  "We couldn't save that CEU record. A record ABCAC has already reviewed can no longer be edited — refresh the page to see where it stands, then try again.";
+const DELETE_FAILED =
+  "We couldn't delete that CEU record. A record ABCAC has already reviewed can no longer be removed — refresh the page to see where it stands.";
+const SESSION_EXPIRED = "Your session has expired. Please sign in again, then try once more.";
+
+/** The inline failure line shown under a control. Never a database sentence. */
+function Notice({ children }: { children: React.ReactNode }) {
+  return (
+    <p role="status" className="mt-1 text-xs text-red-600">
+      {children}
+    </p>
+  );
+}
 
 export interface CeuRecordForEdit {
   id: string;
@@ -40,7 +59,7 @@ export function EditCeuForm({ record }: { record: CeuRecordForEdit }) {
     try {
       const supabase = createSupabaseBrowserClient();
       const { data: { user } } = await supabase.auth.getUser();
-      if (!user) { setError("Session expired — sign in again."); return; }
+      if (!user) { setError(SESSION_EXPIRED); return; }
       const { error: updErr } = await supabase
         .from("ceu_records")
         .update({ course_name: course, provider, hours: parseFloat(hours), category, completion_date: date })
@@ -50,7 +69,7 @@ export function EditCeuForm({ record }: { record: CeuRecordForEdit }) {
       setOpen(false);
       router.refresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not save. Reviewed records can no longer be edited.");
+      setError(logAndMask("account/ceus:edit-record", err, SAVE_FAILED));
     } finally {
       setLoading(false);
     }
@@ -84,23 +103,33 @@ export function EditCeuForm({ record }: { record: CeuRecordForEdit }) {
 export function DeleteCeuButton({ id }: { id: string }) {
   const router = useRouter();
   const [loading, setLoading] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
   async function onDelete() {
     if (!confirm("Delete this CEU record? This cannot be undone.")) return;
     setLoading(true);
+    // Clear the previous failure so a successful retry does not leave a stale
+    // line of red text under the button.
+    setNotice(null);
     try {
       const supabase = createSupabaseBrowserClient();
       const { data: { user } } = await supabase.auth.getUser();
-      if (!user) return;
+      if (!user) { setNotice(SESSION_EXPIRED); return; }
       const { error } = await supabase.from("ceu_records").delete().eq("id", id).eq("member_id", user.id);
-      if (error) { alert(error.message); return; }
+      // Migration 053's guard rejects a delete once ABCAC has reviewed the
+      // record. Its Postgres text names our tables back at the member and reads
+      // as a crash, so it goes to the console and the member reads DELETE_FAILED.
+      if (error) { setNotice(logAndMask("account/ceus:delete-record", error, DELETE_FAILED)); return; }
       router.refresh();
     } finally {
       setLoading(false);
     }
   }
   return (
-    <Button size="sm" variant="ghost" onClick={onDelete} disabled={loading} className="text-red-600 hover:text-red-700">
-      {loading ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : "Delete"}
-    </Button>
+    <span className="inline-flex flex-col items-start">
+      <Button size="sm" variant="ghost" onClick={onDelete} disabled={loading} className="text-red-600 hover:text-red-700">
+        {loading ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : "Delete"}
+      </Button>
+      {notice && <Notice>{notice}</Notice>}
+    </span>
   );
 }
