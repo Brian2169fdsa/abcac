@@ -6,6 +6,19 @@ import { requireUserId } from "@/lib/auth/current-user";
 import { createSupabaseAdminClient } from "@/lib/supabase/server";
 import { logAndMask } from "@/lib/member-safe-error";
 import { buildCertSyncPlan, type CertSyncPlan } from "@/lib/cert-sync";
+import {
+  CERT_SYNC_CERTIFICATIONS_UNAVAILABLE,
+  CERT_SYNC_REQUEST_NOT_FOUND,
+  CERT_SYNC_REQUEST_UNAVAILABLE,
+  CERT_SYNC_SELECT_TWO,
+} from "@/lib/cert-sync-refusal-copy";
+
+// Every refusal below names a cause this action established. The two reads
+// each bind their own `error`, because supabase-js RESOLVES a failed query
+// (`{ data: null, error }`, nothing thrown) and a failed select yields
+// `data: null`, not `[]` — so `certs ?? []` used to answer a database outage
+// with "select at least two", to a member who had just selected three. The
+// reasoning and the copy are in src/lib/cert-sync-refusal-copy.ts.
 
 export type CertificationSyncInput = {
   id?: string | null;
@@ -25,7 +38,14 @@ export type CertificationSyncInput = {
 
 export type CertificationSyncResult =
   | { ok: true; id: string; status: "draft" | "submitted"; plan: CertSyncPlan | null }
-  | { ok: false; error: string };
+  /**
+   * `unavailable` marks the failures that are ABCAC's, not the member's: a read
+   * or write that did not happen. The member has no next action for one of
+   * these beyond trying again, so the form renders it as a fault rather than as
+   * something to go and correct (see ./certification-sync-form.tsx). Absent
+   * means a genuine refusal, where the sentence names what to do.
+   */
+  | { ok: false; error: string; unavailable?: true };
 
 function clean(value: string, max = 200) {
   return value.trim().slice(0, max);
@@ -40,24 +60,41 @@ export async function saveCertificationSync(input: CertificationSyncInput): Prom
   const certificationIds = Array.from(new Set((input.certificationIds ?? []).slice(0, 6).map((id) => clean(id, 60))));
 
   let plan: CertSyncPlan | null = null;
+  /** Set only when the read itself failed — never derived from empty data. */
+  let certificationsUnavailable: string | null = null;
   if (submissionMode === "digital" && certificationIds.length > 0) {
     // Authoritative: read the member's OWN certifications fresh from the
     // database and compute the plan server-side — the client never supplies
     // a credential type, number, expiration date, month count, or fee.
-    const { data: certs } = await admin
+    const { data: certs, error: certsError } = await admin
       .from("certifications")
       .select("id,cert_type,cert_number,expiration_date,status")
       .eq("member_id", memberId)
       .in("id", certificationIds);
-    const result = buildCertSyncPlan(certs ?? []);
-    if (result.ok) plan = result.plan;
-    else if (input.status === "submitted") return { ok: false, error: result.error };
+    if (certsError || !certs) {
+      // Deliberately NOT `certs ?? []`: an unreadable table is not an empty
+      // selection, and buildCertSyncPlan cannot tell the two apart. Logged
+      // here, at the failure, so that a draft save — which is not refused —
+      // still leaves staff the real Postgres detail.
+      certificationsUnavailable = logAndMask(
+        "account/certification-sync:certifications-read",
+        certsError ?? "certifications read returned neither data nor an error",
+        CERT_SYNC_CERTIFICATIONS_UNAVAILABLE,
+      );
+    } else {
+      const result = buildCertSyncPlan(certs);
+      if (result.ok) plan = result.plan;
+      else if (input.status === "submitted") return { ok: false, error: result.error };
+    }
   }
 
   if (input.status === "submitted") {
     if (!fullName) return { ok: false, error: "Enter your full legal name." };
     if (submissionMode === "digital") {
-      if (!plan) return { ok: false, error: "Select at least two of your active certifications to synchronize." };
+      // Ahead of the selection check, which is the sentence this one replaces:
+      // a read that did not happen is not evidence about the selection.
+      if (certificationsUnavailable) return { ok: false, error: certificationsUnavailable, unavailable: true };
+      if (!plan) return { ok: false, error: CERT_SYNC_SELECT_TWO };
       if (!signatureName) return { ok: false, error: "Type your full name to sign the request." };
     }
     if (submissionMode === "paper" && !input.paperDocumentPath) return { ok: false, error: "Upload your completed paper form." };
@@ -76,8 +113,19 @@ export async function saveCertificationSync(input: CertificationSyncInput): Prom
 
   let previousStatus: string | null = null;
   if (input.id) {
-    const { data: existing } = await admin.from("applications").select("id,status").eq("id", input.id).eq("member_id", memberId).eq("app_type", "cert_sync").maybeSingle();
-    if (!existing) return { ok: false, error: "Certification Sync request not found." };
+    const { data: existing, error: existingError } = await admin.from("applications").select("id,status").eq("id", input.id).eq("member_id", memberId).eq("app_type", "cert_sync").maybeSingle();
+    // A lookup that failed is not a row that is missing. maybeSingle() reports
+    // a genuine no-match as `{ data: null, error: null }`, so the two are
+    // separable here — `!existing` on its own cannot tell them apart, and it
+    // used to answer a database outage with "request not found".
+    if (existingError) {
+      return {
+        ok: false,
+        error: logAndMask("account/certification-sync:request-lookup", existingError, CERT_SYNC_REQUEST_UNAVAILABLE),
+        unavailable: true,
+      };
+    }
+    if (!existing) return { ok: false, error: CERT_SYNC_REQUEST_NOT_FOUND };
     previousStatus = existing.status ?? null;
     if (!["draft", "submitted"].includes(previousStatus ?? "")) return { ok: false, error: "This request is already being reviewed." };
   }
@@ -102,7 +150,11 @@ export async function saveCertificationSync(input: CertificationSyncInput): Prom
   // `error.message` here is raw Postgres — a check-constraint name or an RLS
   // refusal — and the form prints whatever comes back straight at the member.
   if (error || !data?.id) {
-    return { ok: false, error: logAndMask("account/certification-sync:save", error ?? "no row returned") };
+    return {
+      ok: false,
+      error: logAndMask("account/certification-sync:save", error ?? "no row returned"),
+      unavailable: true,
+    };
   }
 
   if (input.status === "submitted" && previousStatus !== "submitted") {
