@@ -79,6 +79,13 @@ export function checkoutErrorMessage(
       return "We could not find that item on your account. Please contact ABCAC.";
     case "payment_profile_incomplete":
       return "Add an email address to your profile before paying, then try again.";
+    // One payable Checkout session per record (migration 075). Almost always
+    // the member is simply sent back to the session they already have open —
+    // this code is only reached in the instant TWO requests race for the same
+    // record and the winner has not got a Stripe URL yet, so "try again" is
+    // genuinely the right advice and it works within seconds.
+    case "checkout_in_progress":
+      return "A payment for this is already being opened. Give it a moment and try again.";
     default:
       return options.fallback ?? DEFAULT_FALLBACK;
   }

@@ -41,9 +41,11 @@ annual provider fee).
 | 8 | `/checkout/success` | `/account/requests` | Yes — **as of this change** (§2.4) |
 | 10 | `/account/invoices?paid=1` | `/account/invoices` | Yes — "Pay Now" stays on the open invoice |
 
-`/checkout/cancel` exists but **nothing links to it**: every `cancel_url` goes
-back to the portal page the member started from, which is the better behaviour.
-The page is dead code; it is harmless and was left alone.
+`/checkout/cancel` used to exist but **nothing linked to it**: every
+`cancel_url` goes back to the portal page the member started from, which is the
+better behaviour, and Stripe only ever sends a member to a `cancel_url` this
+code sets. It was dead code and has been **deleted** (2026-12-12); the page map
+was regenerated with `npx tsx scripts/build-page-map.ts`.
 
 ---
 
@@ -279,6 +281,24 @@ can return has had its member-facing wording decided.
    a payment with no settled intake form in `/admin/finance` is a charge that
    needs refunding. Closing it fully means reserving the record at
    session-creation time plus proactively expiring abandoned sessions.
+
+   **Closed for every flow that has a workflow record (2026-12-12).**
+   `src/lib/checkout-reservation.ts` reserves `(linked_record_type,
+   linked_record_id)` in `checkout_reservations` (migration **075**,
+   *unapplied*) *before* Stripe is called, so Postgres decides the race on a
+   unique index rather than the route deciding it on a stale read. The lockout
+   this could cause is answered two ways: a live reservation hands the member
+   back the Checkout URL they already have (so a second click, second tab or
+   reload never refuses them), and `expires_at` is the Stripe session's own
+   expiry — 30 minutes, Stripe's minimum, set with `expires_at` on
+   `sessions.create`. **Nothing has to run the expiry**: a lapsed reservation is
+   taken over by the next attempt with an `expires_at < now()` compare-and-set,
+   so no cron and no sweep is involved. It is also released early when the
+   payment settles, when Stripe expires or fails the session, and when
+   `sessions.create` throws. Where 075 is unapplied — as in production today —
+   the reservation **fails open** and the behaviour is exactly as it was before.
+   A `general_payment` with no linked record is still unreserved, by design:
+   there is no record for two sessions to disagree about.
 2. **A webhook run that dies between the `payments` insert and the record
    update leaves the money recorded and the record unpaid.** The `payments`
    insert *is* the idempotency point, so the redelivery stops there and the
@@ -286,6 +306,30 @@ can return has had its member-facing wording decided.
    reads `paid`, so `/admin/finance` and the admin fee chips show the money —
    but `examPaymentGate` will refuse to pre-register the candidate until staff
    intervene. Narrow, and a real re-architecture to close.
+
+   **Closed (2026-12-12).** The `payments` insert stays the idempotency point —
+   it is the only thing that makes the money record exactly-once — but the
+   redelivery no longer *stops* there. For `checkout.session.completed` and
+   `checkout.session.async_payment_succeeded` the route skips the top-of-route
+   `payments` pre-check and lets the duplicate insert tell it "already
+   recorded", then **resumes**: `settleWorkflowRecord`
+   (`src/lib/checkout-settle.ts`) re-attempts the record transition. Every
+   status-guarded update is now a compare-and-set (`.update(...).eq(...)
+   .neq("status", …).select("id")`), and the once-only side effects — the staff
+   `member_tasks` row, the ClickUp card, the receipt email — hang off whether
+   that CAS actually changed a row, so a resumed run finishes the work without
+   repeating it. (That also fixed a live bug: `completed` followed by
+   `async_payment_succeeded` for one seat used to open two staff tasks and push
+   two ClickUp cards.) A record update that fails now throws
+   `RecordSettlementError` and the route answers **500**, so Stripe retries at
+   all; the old code logged it and answered 200. `src/lib/checkout-reconcile.ts`
+   plus `GET /api/stripe/reconcile` is the backstop sweep for anything that
+   still slips through; it classifies with `isRealPayment`, never writes
+   `payments` or `payment_submissions`, and reports a paid charge whose intake
+   row never settled as a refund candidate. **Nothing schedules it yet** —
+   `CRON_SECRET` is not set in Vercel (owner's action) and `vercel.json`
+   deliberately holds at two cron entries. `invoice.paid` (the one subscription)
+   settles no workflow record at all, so it keeps the old pre-check.
 3. **A partial refund stops at the money records on purpose.** What a half-
    refunded exam seat means is an ABCAC policy question, and the webhook says
    so rather than guessing.
@@ -332,8 +376,11 @@ The notice itself names the alternative: a cheque or money order payable to
 | One exam seat, one exam fee | `supabase/migrations/074_guard_duplicate_testing_payments.sql` *(new)* |
 | Which credential governs a member's renewal, and their standing | `src/lib/ceu-compliance.ts` (`governingCredential`, `standingNote`) |
 | What a member is told when a payment will not start | `src/lib/checkout-error-copy.ts` *(new)* |
+| One payable Checkout session per record, and when it lapses | `src/lib/checkout-reservation.ts` *(new)*, `supabase/migrations/075_checkout_reservations.sql` *(new, unapplied)* |
+| Which record transition a settled payment owes, idempotently | `src/lib/checkout-settle.ts` *(new)* |
+| Finding money that landed on a record that never settled | `src/lib/checkout-reconcile.ts` *(new)*, `src/app/api/stripe/reconcile/route.ts` *(new, unscheduled)* |
 
 Tests: `tests/checkout-outcome.test.ts`, `tests/invoice-payability.test.ts`,
 `tests/payment-notifications.test.ts`, `tests/member-payment-path.test.ts`
-(new), plus additions to `tests/stripe-checkout.test.ts` and
-`tests/stripe-webhook.test.ts`.
+(new), `tests/payment-durability.test.ts` (new), plus additions to
+`tests/stripe-checkout.test.ts` and `tests/stripe-webhook.test.ts`.

@@ -37,6 +37,7 @@ describe("checkoutErrorMessage", () => {
       "invoice_not_found",
       "application_not_found",
       "payment_profile_incomplete",
+      "checkout_in_progress",
       "checkout_failed",
       "payment_form_save_failed",
       "invalid_json",
@@ -114,6 +115,10 @@ describe("checkoutErrorMessage", () => {
       "product_not_found",
       // The member has to add something to their profile first.
       "payment_profile_incomplete",
+      // One payable session per record (migration 075). Reached only when two
+      // requests race for the same record, so "try again in a moment" is both
+      // true and useful — unlike a settled error, a retry here works.
+      "checkout_in_progress",
       // Deliberately generic — the member's next step is the same for all of
       // these: try again, then contact ABCAC. They are bad requests or server
       // faults the member cannot act on.

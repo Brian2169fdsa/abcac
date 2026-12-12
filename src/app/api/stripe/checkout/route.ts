@@ -13,6 +13,13 @@ import {
   productRequiresHeldCertification,
 } from "@/lib/portal-routing";
 import { sessionStampTarget } from "@/lib/payment-linkage";
+import {
+  attachSessionToReservation,
+  releaseCheckoutReservation,
+  reservationExpiryFromStripe,
+  reserveCheckoutRecord,
+  stripeSessionExpiresAt,
+} from "@/lib/checkout-reservation";
 
 export const runtime = "nodejs";
 
@@ -339,6 +346,39 @@ export async function POST(req: Request) {
     lineItems.push({ price: certificationPriceId, quantity: 1 });
   }
 
+  // ── One payable Checkout session per workflow record ──────────────────────
+  //
+  // `hasPaidSubmissionForRecord` above is read-then-create: two requests in the
+  // same instant both read "nothing paid yet". Postgres decides instead — the
+  // UNIQUE index in migration 075 — and it decides BEFORE Stripe is called, so
+  // the second request never opens a session rather than being caught after
+  // the money is taken (which is all 056 and 074 can do, since they only
+  // constrain `status = 'paid'`).
+  //
+  // A member is never blocked by this: a live reservation hands back the
+  // Checkout URL it is holding, so a double click or a second tab lands in the
+  // SAME session. See src/lib/checkout-reservation.ts for the expiry, which
+  // needs nothing to run it, and for why an unapplied 075 simply means
+  // checkout behaves exactly as it does today.
+  const reservable = Boolean(linkedRecordType && linkedRecordId);
+  let reservationId: string | null = null;
+  if (reservable) {
+    const reservation = await reserveCheckoutRecord(admin, {
+      memberId,
+      formType,
+      linkedRecordType: linkedRecordType!,
+      linkedRecordId: linkedRecordId!,
+    });
+    if (reservation.kind === "held") {
+      // Not an error: this is the session the member already has open.
+      return NextResponse.json({ url: reservation.checkoutUrl });
+    }
+    if (reservation.kind === "busy") {
+      return NextResponse.json({ error: "checkout_in_progress" }, { status: 409 });
+    }
+    if (reservation.kind === "reserved") reservationId = reservation.reservationId;
+  }
+
   const { data: paymentSubmission, error: submissionError } = await admin.from("payment_submissions").insert({
     member_id: memberId,
     form_type: formType,
@@ -356,7 +396,12 @@ export async function POST(req: Request) {
     notes: intake.notes,
     form_payload: formPayload,
   }).select("id").single();
-  if (submissionError || !paymentSubmission?.id) return NextResponse.json({ error: "payment_form_save_failed" }, { status: 500 });
+  if (submissionError || !paymentSubmission?.id) {
+    // Nothing was charged and no session exists: give the record straight back
+    // rather than making the member wait out the reservation.
+    await releaseCheckoutReservation(admin, { reservationId });
+    return NextResponse.json({ error: "payment_form_save_failed" }, { status: 500 });
+  }
 
   // Caller-supplied metadata is informational only. Any key the webhook uses to
   // decide WHAT a payment settles (invoice ids, request ids, payment_type…) is
@@ -433,8 +478,23 @@ export async function POST(req: Request) {
         : { customer_email: intake.email, ...(product.mode === "payment" ? { customer_creation: "always" as const } : {}) }),
       ...(memberId ? { client_reference_id: memberId } : {}),
       metadata: checkoutMetadata,
+      // A reserved record's session gets Stripe's MINIMUM lifetime (30
+      // minutes), because the reservation lives exactly as long as the session
+      // it protects: any longer and a member whose session is already dead
+      // would still be holding the record. Unreserved purchases (printed
+      // copies, the annual provider subscription) keep Stripe's 24h default —
+      // there is no record for them to hold.
+      ...(reservationId ? { expires_at: stripeSessionExpiresAt() } : {}),
       ...(product.mode === "subscription" ? { subscription_data: { metadata: checkoutMetadata } } : {}),
     });
+    if (reservationId) {
+      await attachSessionToReservation(admin, reservationId, {
+        sessionId: session.id,
+        checkoutUrl: session.url ?? null,
+        paymentSubmissionId: paymentSubmission.id,
+        expiresAt: reservationExpiryFromStripe(session.expires_at),
+      });
+    }
     await admin.from("payment_submissions").update({ status: "checkout_created", stripe_session_id: session.id }).eq("id", paymentSubmission.id);
     // Stamp the Checkout session on the WORKFLOW record itself, not only on the
     // intake row, so the admin detail page for that record shows a session id
@@ -465,6 +525,9 @@ export async function POST(req: Request) {
     return NextResponse.json({ url: session.url });
   } catch (error) {
     console.error("checkout error", error);
+    // Stripe never answered, so there is no session anyone could pay: release
+    // the record immediately instead of holding it for the full 30 minutes.
+    await releaseCheckoutReservation(admin, { reservationId });
     return NextResponse.json({ error: "checkout_failed" }, { status: 500 });
   }
 }

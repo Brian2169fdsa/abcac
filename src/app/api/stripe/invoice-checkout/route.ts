@@ -7,6 +7,17 @@ import { createSupabaseServerClient, createSupabaseAdminClient } from "@/lib/sup
 // /account/invoices has to decide from the SAME list whether to offer a Pay Now
 // button at all — otherwise the page offers a payment this route refuses.
 import { isNonPayableInvoiceStatus } from "@/lib/invoice-payability";
+// One payable Checkout session per invoice. `invoice.status === 'paid'` above is
+// written by the webhook, so between a member paying and the webhook landing
+// this route would happily open a second session for the same bill — the same
+// read-then-create race migration 075 closes for the other four flows.
+import {
+  attachSessionToReservation,
+  releaseCheckoutReservation,
+  reservationExpiryFromStripe,
+  reserveCheckoutRecord,
+  stripeSessionExpiresAt,
+} from "@/lib/checkout-reservation";
 
 export const runtime = "nodejs";
 
@@ -49,6 +60,20 @@ export async function POST(req: Request) {
   const payerPhone = String(user.phone || user.user_metadata?.phone || "Not provided").trim();
   if (!payerEmail) return NextResponse.json({ error: "payment_profile_incomplete" }, { status: 400 });
 
+  const reservation = await reserveCheckoutRecord(admin, {
+    memberId: user.id,
+    formType: "invoice",
+    linkedRecordType: "invoices",
+    linkedRecordId: invoice.id,
+  });
+  // A live reservation is the session this member already has open for this
+  // invoice — send them back to it rather than opening a second one.
+  if (reservation.kind === "held") return NextResponse.json({ url: reservation.checkoutUrl });
+  if (reservation.kind === "busy") {
+    return NextResponse.json({ error: "checkout_in_progress" }, { status: 409 });
+  }
+  const reservationId = reservation.kind === "reserved" ? reservation.reservationId : null;
+
   const { data: paymentSubmission, error: submissionError } = await admin.from("payment_submissions").insert({
     member_id: user.id,
     form_type: "invoice",
@@ -64,6 +89,7 @@ export async function POST(req: Request) {
     form_payload: { invoiceNumber: invoice.invoice_number, description: invoice.description },
   }).select("id").single();
   if (submissionError || !paymentSubmission?.id) {
+    await releaseCheckoutReservation(admin, { reservationId });
     return NextResponse.json({ error: "payment_form_save_failed" }, { status: 500 });
   }
 
@@ -93,7 +119,18 @@ export async function POST(req: Request) {
       },
       success_url: `${siteUrl}/account/invoices?paid=1`,
       cancel_url: `${siteUrl}/account/invoices`,
+      // Stripe's minimum session lifetime, so the reservation can never
+      // outlive the session it is protecting. See checkout-reservation.ts.
+      ...(reservationId ? { expires_at: stripeSessionExpiresAt() } : {}),
     });
+    if (reservationId) {
+      await attachSessionToReservation(admin, reservationId, {
+        sessionId: session.id,
+        checkoutUrl: session.url ?? null,
+        paymentSubmissionId: paymentSubmission.id,
+        expiresAt: reservationExpiryFromStripe(session.expires_at),
+      });
+    }
     await admin.from("payment_submissions").update({ status: "checkout_created", stripe_session_id: session.id }).eq("id", paymentSubmission.id);
     // Stamp the Checkout session on the invoice itself (migration 068) so
     // Admin → Invoices can show staff which Stripe session a member opened for
@@ -115,6 +152,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ url: session.url });
   } catch (err) {
     console.error("invoice checkout error", err);
+    await releaseCheckoutReservation(admin, { reservationId });
     return NextResponse.json({ error: "checkout_failed" }, { status: 500 });
   }
 }
