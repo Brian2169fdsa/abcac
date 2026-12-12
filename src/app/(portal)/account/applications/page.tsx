@@ -164,6 +164,11 @@ export default async function ApplicationsPage() {
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     {(() => { const link = workspaceHref(a); return link ? <CtaButton href={link.href} size="sm" variant={a.status === "draft" ? "primary" : "outline"}>{link.label}</CtaButton> : null; })()}
+                    {/* The thread for this one application. Tied to the record
+                        rather than the member's general mailbox, so a question
+                        about a packet reaches the administrator with the packet
+                        in front of them (migration 076). */}
+                    <CtaButton href={`/account/applications/${a.id}`} size="sm" variant="outline">Messages</CtaButton>
                     <ApplicationsStatusChip status={a.status} />
                   </div>
                 </div>

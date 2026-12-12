@@ -73,6 +73,7 @@ export const PAGE_MAP: readonly PageMapEntry[] = [
       "src/lib/format.ts",
       "src/lib/member-payment-visibility.ts",
       "src/lib/member-plan.ts",
+      "src/lib/member-safe-error.ts",
       "src/lib/mock/agent-data.ts",
       "src/lib/schedules.ts",
       "src/lib/supabase/server.ts",
@@ -113,7 +114,28 @@ export const PAGE_MAP: readonly PageMapEntry[] = [
       "src/lib/feature-flags.ts",
       "src/lib/form-library.ts",
       "src/lib/format.ts",
+      "src/lib/member-safe-error.ts",
       "src/lib/portal-routing.ts",
+      "src/lib/supabase/server.ts",
+      "src/lib/utils.ts"
+    ]
+  },
+  {
+    "route": "/account/applications/[id]",
+    "label": "Account · Applications · Detail",
+    "files": [
+      "src/app/(portal)/account/applications/[id]/page.tsx",
+      "src/components/account/applications-status-chip.tsx",
+      "src/components/application-thread.tsx",
+      "src/components/brand-logo.tsx",
+      "src/components/page-hero.tsx",
+      "src/components/section.tsx",
+      "src/components/ui/button.tsx",
+      "src/lib/application-threads-server.ts",
+      "src/lib/application-threads.ts",
+      "src/lib/auth/current-user.ts",
+      "src/lib/format.ts",
+      "src/lib/member-safe-error.ts",
       "src/lib/supabase/server.ts",
       "src/lib/utils.ts"
     ]
@@ -153,6 +175,7 @@ export const PAGE_MAP: readonly PageMapEntry[] = [
       "src/components/page-hero.tsx",
       "src/components/section.tsx",
       "src/lib/auth/current-user.ts",
+      "src/lib/member-safe-error.ts",
       "src/lib/supabase/server.ts",
       "src/lib/utils.ts"
     ]
@@ -194,6 +217,7 @@ export const PAGE_MAP: readonly PageMapEntry[] = [
       "src/components/ui/button.tsx",
       "src/lib/auth/current-user.ts",
       "src/lib/ceu-compliance.ts",
+      "src/lib/ceu-submission.ts",
       "src/lib/format.ts",
       "src/lib/member-safe-error.ts",
       "src/lib/schedules.ts",
@@ -297,7 +321,9 @@ export const PAGE_MAP: readonly PageMapEntry[] = [
       "src/lib/figures.ts",
       "src/lib/format.ts",
       "src/lib/invoice-payability.ts",
+      "src/lib/member-invoice-receipt.ts",
       "src/lib/member-payment-visibility.ts",
+      "src/lib/member-safe-error.ts",
       "src/lib/site-config.ts",
       "src/lib/supabase/server.ts",
       "src/lib/utils.ts"
@@ -316,7 +342,8 @@ export const PAGE_MAP: readonly PageMapEntry[] = [
       "src/lib/format.ts",
       "src/lib/member-safe-error.ts",
       "src/lib/supabase/client.ts",
-      "src/lib/utils.ts"
+      "src/lib/utils.ts",
+      "src/lib/write-outcome.ts"
     ]
   },
   {
@@ -331,6 +358,7 @@ export const PAGE_MAP: readonly PageMapEntry[] = [
       "src/components/portal/mark-all-read-button.tsx",
       "src/components/portal/notification-row.tsx",
       "src/components/section.tsx",
+      "src/lib/member-safe-error.ts",
       "src/lib/notifications.ts",
       "src/lib/supabase/server.ts",
       "src/lib/utils.ts"
@@ -389,11 +417,13 @@ export const PAGE_MAP: readonly PageMapEntry[] = [
       "src/components/section.tsx",
       "src/components/sign-out-button.tsx",
       "src/components/ui/button.tsx",
+      "src/lib/account-export.ts",
       "src/lib/auth/current-user.ts",
       "src/lib/member-safe-error.ts",
       "src/lib/supabase/client.ts",
       "src/lib/supabase/server.ts",
-      "src/lib/utils.ts"
+      "src/lib/utils.ts",
+      "src/lib/write-outcome.ts"
     ]
   },
   {
@@ -461,6 +491,7 @@ export const PAGE_MAP: readonly PageMapEntry[] = [
       "src/components/section.tsx",
       "src/components/ui/button.tsx",
       "src/lib/auth/current-user.ts",
+      "src/lib/member-safe-error.ts",
       "src/lib/reminder-policy.ts",
       "src/lib/supabase/client.ts",
       "src/lib/supabase/server.ts",
@@ -496,6 +527,7 @@ export const PAGE_MAP: readonly PageMapEntry[] = [
       "src/lib/catalog.ts",
       "src/lib/feature-flags.ts",
       "src/lib/format.ts",
+      "src/lib/member-safe-error.ts",
       "src/lib/supabase/server.ts",
       "src/lib/testing-requests.ts"
     ]
@@ -543,9 +575,12 @@ export const PAGE_MAP: readonly PageMapEntry[] = [
       "src/app/(admin)/admin/applications/page.tsx",
       "src/app/(admin)/admin/members/[id]/cert-actions.ts",
       "src/components/admin/admin-capabilities.tsx",
+      "src/components/admin/admin-list-pager.tsx",
       "src/components/admin/app-status-control.tsx",
       "src/components/admin/apply-cert-sync-button.tsx",
       "src/components/ui/button.tsx",
+      "src/lib/admin-action-error.ts",
+      "src/lib/admin-list-window.ts",
       "src/lib/automation/workflows/cert-sync-apply.ts",
       "src/lib/format.ts",
       "src/lib/member-safe-error.ts",
@@ -585,8 +620,11 @@ export const PAGE_MAP: readonly PageMapEntry[] = [
       "src/app/(admin)/admin/approvals/page.tsx",
       "src/components/admin/account-approval-actions.tsx",
       "src/components/admin/admin-capabilities.tsx",
+      "src/components/admin/admin-list-pager.tsx",
       "src/components/admin/link-legacy-record-button.tsx",
       "src/components/ui/button.tsx",
+      "src/lib/admin-action-error.ts",
+      "src/lib/admin-list-window.ts",
       "src/lib/format.ts",
       "src/lib/legacy-members.ts",
       "src/lib/member-safe-error.ts",
@@ -614,6 +652,7 @@ export const PAGE_MAP: readonly PageMapEntry[] = [
       "src/components/admin/admin-capabilities.tsx",
       "src/components/admin/automation-queue.tsx",
       "src/components/ui/button.tsx",
+      "src/lib/admin-action-error.ts",
       "src/lib/format.ts",
       "src/lib/reminder-policy.ts",
       "src/lib/supabase/server.ts"
@@ -653,6 +692,7 @@ export const PAGE_MAP: readonly PageMapEntry[] = [
       "src/components/admin/admin-capabilities.tsx",
       "src/components/admin/automation-config-panel.tsx",
       "src/components/ui/button.tsx",
+      "src/lib/admin-action-error.ts",
       "src/lib/auth/roles.ts",
       "src/lib/supabase/server.ts"
     ]
@@ -696,13 +736,18 @@ export const PAGE_MAP: readonly PageMapEntry[] = [
     "files": [
       "src/app/(admin)/admin/ceus/page.tsx",
       "src/components/admin/admin-capabilities.tsx",
+      "src/components/admin/admin-list-pager.tsx",
       "src/components/admin/review-actions.tsx",
       "src/components/ui/button.tsx",
       "src/components/view-file-button.tsx",
+      "src/lib/admin-action-error.ts",
+      "src/lib/admin-ceu-queue.ts",
+      "src/lib/admin-list-window.ts",
       "src/lib/document-decision.ts",
       "src/lib/format.ts",
       "src/lib/member-safe-error.ts",
       "src/lib/notification-events.ts",
+      "src/lib/review-decision.ts",
       "src/lib/supabase/client.ts",
       "src/lib/supabase/server.ts"
     ]
@@ -740,6 +785,7 @@ export const PAGE_MAP: readonly PageMapEntry[] = [
     "label": "Admin · Compliance",
     "files": [
       "src/app/(admin)/admin/compliance/page.tsx",
+      "src/lib/admin-list-window.ts",
       "src/lib/ceu-compliance.ts",
       "src/lib/schedules.ts",
       "src/lib/supabase/server.ts"
@@ -817,16 +863,20 @@ export const PAGE_MAP: readonly PageMapEntry[] = [
     "files": [
       "src/app/(admin)/admin/documents/page.tsx",
       "src/components/admin/admin-capabilities.tsx",
+      "src/components/admin/admin-list-pager.tsx",
       "src/components/admin/fulfill-request-button.tsx",
       "src/components/admin/request-document.tsx",
       "src/components/admin/review-actions.tsx",
       "src/components/ui/button.tsx",
       "src/components/view-file-button.tsx",
+      "src/lib/admin-action-error.ts",
+      "src/lib/admin-list-window.ts",
       "src/lib/document-decision.ts",
       "src/lib/format.ts",
       "src/lib/member-picker.ts",
       "src/lib/member-safe-error.ts",
       "src/lib/notification-events.ts",
+      "src/lib/review-decision.ts",
       "src/lib/supabase/client.ts",
       "src/lib/supabase/server.ts"
     ]
@@ -836,6 +886,8 @@ export const PAGE_MAP: readonly PageMapEntry[] = [
     "label": "Admin · Finance",
     "files": [
       "src/app/(admin)/admin/finance/page.tsx",
+      "src/components/admin/payment-provenance-badge.tsx",
+      "src/lib/admin-payment-provenance.ts",
       "src/lib/figures.ts",
       "src/lib/supabase/server.ts"
     ]
@@ -845,6 +897,8 @@ export const PAGE_MAP: readonly PageMapEntry[] = [
     "label": "Admin · Finance · Payments · Detail",
     "files": [
       "src/app/(admin)/admin/finance/payments/[id]/page.tsx",
+      "src/components/admin/payment-provenance-badge.tsx",
+      "src/lib/admin-payment-provenance.ts",
       "src/lib/format.ts",
       "src/lib/supabase/server.ts"
     ]
@@ -854,6 +908,8 @@ export const PAGE_MAP: readonly PageMapEntry[] = [
     "label": "Admin · Inbox",
     "files": [
       "src/app/(admin)/admin/inbox/page.tsx",
+      "src/components/admin/admin-list-pager.tsx",
+      "src/lib/admin-list-window.ts",
       "src/lib/format.ts",
       "src/lib/supabase/server.ts"
     ]
@@ -864,10 +920,14 @@ export const PAGE_MAP: readonly PageMapEntry[] = [
     "files": [
       "src/app/(admin)/admin/invoices/page.tsx",
       "src/components/admin/admin-capabilities.tsx",
+      "src/components/admin/admin-list-pager.tsx",
       "src/components/admin/create-invoice-form.tsx",
       "src/components/admin/send-message-form.tsx",
       "src/components/receipt-download.tsx",
       "src/components/ui/button.tsx",
+      "src/lib/admin-action-error.ts",
+      "src/lib/admin-list-window.ts",
+      "src/lib/admin-payment-provenance.ts",
       "src/lib/format.ts",
       "src/lib/member-picker.ts",
       "src/lib/member-safe-error.ts",
@@ -898,6 +958,7 @@ export const PAGE_MAP: readonly PageMapEntry[] = [
       "src/components/admin/member-manage.tsx",
       "src/components/admin/role-badge.tsx",
       "src/components/ui/button.tsx",
+      "src/lib/admin-list-window.ts",
       "src/lib/auth/roles.ts",
       "src/lib/certificate-pdf.ts",
       "src/lib/format.ts",
@@ -951,6 +1012,7 @@ export const PAGE_MAP: readonly PageMapEntry[] = [
       "src/components/admin/member-progress-panel.tsx",
       "src/components/admin/member-supervision-manage.tsx",
       "src/components/admin/member-tasks-panel.tsx",
+      "src/components/admin/payment-provenance-badge.tsx",
       "src/components/admin/request-document.tsx",
       "src/components/admin/request-review-actions.tsx",
       "src/components/admin/review-actions.tsx",
@@ -962,6 +1024,7 @@ export const PAGE_MAP: readonly PageMapEntry[] = [
       "src/components/view-file-button.tsx",
       "src/lib/activity.ts",
       "src/lib/admin-action-error.ts",
+      "src/lib/admin-payment-provenance.ts",
       "src/lib/auth/current-user.ts",
       "src/lib/auth/roles.ts",
       "src/lib/certificate-pdf.ts",
@@ -975,6 +1038,8 @@ export const PAGE_MAP: readonly PageMapEntry[] = [
       "src/lib/member-plan.ts",
       "src/lib/member-safe-error.ts",
       "src/lib/notification-events.ts",
+      "src/lib/request-decision.ts",
+      "src/lib/review-decision.ts",
       "src/lib/schedules.ts",
       "src/lib/supabase/client.ts",
       "src/lib/supabase/server.ts"
@@ -986,9 +1051,12 @@ export const PAGE_MAP: readonly PageMapEntry[] = [
     "files": [
       "src/app/(admin)/admin/messaging/page.tsx",
       "src/components/admin/admin-capabilities.tsx",
+      "src/components/admin/admin-list-pager.tsx",
       "src/components/admin/admin-messaging.tsx",
       "src/components/admin/send-message-form.tsx",
       "src/components/ui/button.tsx",
+      "src/lib/admin-action-error.ts",
+      "src/lib/admin-list-window.ts",
       "src/lib/format.ts",
       "src/lib/member-picker.ts",
       "src/lib/member-safe-error.ts",
@@ -1028,13 +1096,16 @@ export const PAGE_MAP: readonly PageMapEntry[] = [
       "src/app/(admin)/admin/requests/decide-verification.ts",
       "src/app/(admin)/admin/requests/page.tsx",
       "src/components/admin/admin-capabilities.tsx",
+      "src/components/admin/admin-list-pager.tsx",
       "src/components/admin/request-review-actions.tsx",
       "src/components/ui/button.tsx",
       "src/components/view-file-button.tsx",
       "src/lib/admin-action-error.ts",
+      "src/lib/admin-list-window.ts",
       "src/lib/format.ts",
       "src/lib/member-safe-error.ts",
       "src/lib/profile-embed.ts",
+      "src/lib/request-decision.ts",
       "src/lib/request-rules.ts",
       "src/lib/supabase/client.ts",
       "src/lib/supabase/server.ts"
@@ -1071,6 +1142,8 @@ export const PAGE_MAP: readonly PageMapEntry[] = [
     "label": "Admin · Testing",
     "files": [
       "src/app/(admin)/admin/testing/page.tsx",
+      "src/components/admin/admin-list-pager.tsx",
+      "src/lib/admin-list-window.ts",
       "src/lib/format.ts",
       "src/lib/supabase/server.ts",
       "src/lib/testing-requests.ts"
@@ -1371,7 +1444,11 @@ export const PAGE_MAP: readonly PageMapEntry[] = [
     "label": "Reset Password",
     "files": [
       "src/app/reset-password/page.tsx",
+      "src/components/auth-page-header.tsx",
+      "src/components/brand-logo.tsx",
       "src/components/ui/button.tsx",
+      "src/lib/auth-feedback.ts",
+      "src/lib/member-safe-error.ts",
       "src/lib/supabase/client.ts",
       "src/lib/utils.ts"
     ]
