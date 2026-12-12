@@ -6,13 +6,10 @@ import { SectionCard } from "@/components/account/section-card";
 import { DataTable } from "@/components/account/data-table";
 import { StatusChip } from "@/components/account/status-chip";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { formatDate as fmt } from "@/lib/format";
 
 export const metadata = { title: "Experience & Credentials" };
 export const dynamic = "force-dynamic";
-
-function fmt(d: string | null) {
-  return d ? new Date(d).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" }) : "—";
-}
 
 /** Profile fields joined in via `supervisor:supervisor_id(...)`. */
 interface SupervisorProfile {

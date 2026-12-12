@@ -20,6 +20,7 @@ import { computeCompliance, requirementsFromSchedule, CeuLike } from "@/lib/ceu-
 import { type CertSchedule, findScheduleFor, computeDueFromExpiration } from "@/lib/schedules";
 import { isAdminRole } from "@/lib/auth/roles";
 import { agentWorkspaceEnabled, paymentsEnabled } from "@/lib/feature-flags";
+import { formatDate as fmtDate, formatMonthYear } from "@/lib/format";
 
 export const metadata = { title: "My Account" };
 export const dynamic = "force-dynamic";
@@ -71,10 +72,6 @@ function completeness(p: Profile | null): number {
   return Math.round((filled / fields.length) * 100);
 }
 
-function fmtDate(d: string | null) {
-  if (!d) return "—";
-  return new Date(d).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" });
-}
 function daysLeft(d: string | null) {
   if (!d) return null;
   return Math.ceil((new Date(d).getTime() - Date.now()) / 86400000);
@@ -379,11 +376,7 @@ export default async function AccountPage() {
           />
           <KpiCard
             label="Next Renewal"
-            value={
-              primaryDue
-                ? new Date(primaryDue.date).toLocaleDateString("en-US", { month: "short", year: "numeric" })
-                : "—"
-            }
+            value={primaryDue ? formatMonthYear(primaryDue.date) : "—"}
             sub={
               primaryDue
                 ? primaryDue.days !== null && primaryDue.days > 0

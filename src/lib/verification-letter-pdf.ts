@@ -1,5 +1,6 @@
 import { PDFDocument, PageSizes, StandardFonts, rgb } from "pdf-lib";
 import { siteConfig } from "@/lib/site-config";
+import { formatDateLong as fmt } from "@/lib/format";
 
 // Server-safe (no browser APIs) generation of a one-page verification-decision
 // letter, produced the moment an admin decides a verification_requests row.
@@ -20,10 +21,6 @@ const BRAND = rgb(0x86 / 255, 0x1f / 255, 0x24 / 255);
 const GOLD = rgb(0xc8 / 255, 0xa0 / 255, 0x4a / 255);
 const INK = rgb(0x1c / 255, 0x24 / 255, 0x30 / 255);
 const MUTED = rgb(0x55 / 255, 0x5f / 255, 0x6e / 255);
-
-function fmt(d: string) {
-  return new Date(d).toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" });
-}
 
 function winAnsiSafe(value: string): string {
   return value

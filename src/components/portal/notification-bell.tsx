@@ -12,7 +12,15 @@ import { Bell } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { categoryMeta, type Notification } from "@/lib/notifications";
 import { markReadAction, markAllReadAction } from "@/app/(portal)/account/notifications/actions";
+import { formatDateTime } from "@/lib/format";
 
+/**
+ * "5m ago". Relative to the moment it is called, so it is the one string on
+ * this page that genuinely cannot be made deterministic by pinning a time zone:
+ * the server renders it seconds before the browser hydrates. It is therefore
+ * mount-gated below — until mount the absolute Phoenix timestamp is shown,
+ * which the server and the browser agree on. See @/lib/format.
+ */
 function timeAgo(iso: string | null): string {
   if (!iso) return "";
   const diff = Date.now() - Date.parse(iso);
@@ -34,6 +42,10 @@ export function NotificationBell({
   items: Notification[];
 }) {
   const [open, setOpen] = useState(false);
+  // timeAgo() reads the clock, so the first client render must match the server
+  // render exactly: show the fixed-zone timestamp until after hydration.
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
   const [, startTransition] = useTransition();
   const ref = useRef<HTMLDivElement>(null);
   const router = useRouter();
@@ -102,7 +114,7 @@ export function NotificationBell({
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-sm font-semibold">{n.title}</span>
                       {n.body && <span className="mt-0.5 block truncate text-xs text-muted">{n.body}</span>}
-                      <span className="mt-0.5 block text-[11px] text-muted">{timeAgo(n.created_at)}</span>
+                      <span className="mt-0.5 block text-[11px] text-muted">{mounted ? timeAgo(n.created_at) : formatDateTime(n.created_at, "")}</span>
                     </span>
                     {!n.read_at && <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-brand" aria-hidden />}
                   </button>

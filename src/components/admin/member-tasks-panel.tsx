@@ -8,6 +8,7 @@ import {
   updateMemberTask,
   deleteMemberTask,
 } from "@/app/(admin)/admin/members/[id]/task-actions";
+import { formatDate } from "@/lib/format";
 
 const field =
   "h-11 w-full rounded-lg border border-line bg-bg px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";
@@ -39,18 +40,9 @@ const STATUS_LABEL: Record<string, string> = {
 const PRIORITY_RANK: Record<string, number> = { high: 0, normal: 1, low: 2 };
 
 function fmtDate(d: string | null | undefined): string {
-  if (!d) return "";
-  // due_date is a plain date — parse as local to avoid TZ drift.
-  const parts = d.slice(0, 10).split("-").map(Number);
-  if (parts.length === 3 && parts.every((n) => !Number.isNaN(n))) {
-    const [y, m, day] = parts;
-    return new Date(y, m - 1, day).toLocaleDateString("en-US", {
-      year: "numeric",
-      month: "short",
-      day: "numeric",
-    });
-  }
-  return new Date(d).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" });
+  // due_date is a plain `date` column: formatDate renders it as written rather
+  // than converting it, so it cannot drift by a day in a viewer's time zone.
+  return formatDate(d, "");
 }
 
 function isOverdue(task: MemberTask): boolean {

@@ -1,4 +1,5 @@
 import { ViewFileButton } from "@/components/view-file-button";
+import { formatDate as fmt } from "@/lib/format";
 
 /** Shape of a `documents` row this panel needs (loose — page passes raw rows). */
 export interface MemberDoc {
@@ -8,10 +9,6 @@ export interface MemberDoc {
   file_path?: string | null;
   status?: string | null;
   uploaded_at?: string | null;
-}
-
-function fmt(d: string | null | undefined) {
-  return d ? new Date(d).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" }) : "—";
 }
 
 function StatusChip({ status }: { status: string | null | undefined }) {
