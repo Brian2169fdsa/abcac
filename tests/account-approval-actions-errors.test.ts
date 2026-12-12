@@ -15,6 +15,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, it, expect } from "vitest";
 import { logAndMask, describeError } from "@/lib/member-safe-error";
+import { ADMIN_WRITE_MISSED } from "@/lib/scoped-write";
 
 const ROOT = path.resolve(__dirname, "..");
 const FILE = path.join(ROOT, "src", "components", "admin", "account-approval-actions.tsx");
@@ -54,11 +55,37 @@ describe("account-approval-actions.tsx never puts a database error in front of s
   });
 
   it("the only thing it ever shows is state it set itself from a constant", () => {
+    // Three shapes are allowed, and nothing else: `null` to clear the line, a
+    // `logAndMask(...)` return, and a SCREAMING_CASE identifier — the repo's
+    // convention for reviewed, module-level copy. The identifier must actually
+    // be imported or declared here, so a local variable holding a provider
+    // sentence cannot sneak in under a capitalised name.
     const shown = [...source.matchAll(/setNotice\(([^;]+?)\);/g)].map((m) => m[1].trim());
     expect(shown.length).toBeGreaterThan(0);
+    const named = new Set<string>();
     for (const arg of shown) {
-      expect(arg === "null" || arg.startsWith("logAndMask(")).toBe(true);
+      if (arg === "null" || arg.startsWith("logAndMask(")) continue;
+      expect(arg).toMatch(/^[A-Z][A-Z0-9_]*$/);
+      named.add(arg);
     }
+    // At least one such constant is in play — the zero-row write branch uses
+    // one — so this loop is not vacuous.
+    expect(named.size).toBeGreaterThan(0);
+    for (const name of named) {
+      const imported = new RegExp(`import\\s*\\{[^}]*\\b${name}\\b[^}]*\\}\\s*from\\s*"@/lib/`).test(source);
+      const declared = new RegExp(`^const ${name} =`, "m").test(source);
+      expect(imported || declared).toBe(true);
+    }
+  });
+
+  it("the zero-row write branch shows that reviewed copy, not a success", () => {
+    // A PostgREST UPDATE that matches no row returns no error, so an RLS
+    // refusal used to leave the member emailed a welcome for an account that
+    // was never approved. Both writes ask for the row back and stop without it.
+    expect(source).toContain('from "@/lib/scoped-write"');
+    expect(source).toContain("if (!writeLanded(approved)) { setNotice(ADMIN_WRITE_MISSED); return; }");
+    expect(source).toContain("if (!writeLanded(rejected)) { setNotice(ADMIN_WRITE_MISSED); return; }");
+    expect(ADMIN_WRITE_MISSED).not.toMatch(/constraint|relation|supabase|postgres|PGRST|\bSQL\b/i);
   });
 });
 

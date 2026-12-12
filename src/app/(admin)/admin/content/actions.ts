@@ -28,6 +28,7 @@ import { getContentSettings } from "@/lib/content/settings";
 import { zonedTimeToUtc } from "@/lib/content/zoned-time";
 import { logAndMask } from "@/lib/member-safe-error";
 import { ADMIN_ACTION_FAILED } from "@/lib/admin-action-error";
+import { missedWrite, writeLanded } from "@/lib/scoped-write";
 
 export type ActionResult = { ok: true } | { ok: false; error: string };
 export type PlanActionResult =
@@ -507,7 +508,7 @@ export async function updateCadence(input: CadenceInput): Promise<ActionResult> 
   }
 
   const sb = createSupabaseServerClient();
-  const { error } = await sb
+  const { data: changed, error } = await sb
     .from("content_cadence")
     .update({
       enabled: Boolean(input.enabled),
@@ -519,8 +520,12 @@ export async function updateCadence(input: CadenceInput): Promise<ActionResult> 
       updated_at: new Date().toISOString(),
       updated_by: caller.userId,
     })
-    .eq("platform", input.platform);
+    .eq("platform", input.platform)
+    .select("platform");
   if (error) return { ok: false, error: logAndMask("admin/content:write", error, ADMIN_ACTION_FAILED) };
+  if (!writeLanded(changed)) {
+    return { ok: false, error: missedWrite("admin/content:write", `cadence=${input.platform}`) };
+  }
 
   // content_cadence is keyed by TEXT platform, so target_id is null.
   await audit(sb, caller.userId, "content_cadence_updated", "content_cadence", null, {
@@ -607,15 +612,25 @@ export async function verifyFact(key: string): Promise<ActionResult> {
   if (!caller.ok) return caller;
 
   const sb = createSupabaseServerClient();
-  const { error } = await sb
+  const { data: changed, error } = await sb
     .from("abcac_facts")
     .update({
       verified: true,
       verified_by: caller.userId,
       verified_at: new Date().toISOString(),
     })
-    .eq("key", key);
+    .eq("key", key)
+    .select("key");
   if (error) return { ok: false, error: logAndMask("admin/content:write", error, ADMIN_ACTION_FAILED) };
+  // These writes go through the RLS-SCOPED cookie client, so a role without an
+  // UPDATE policy is not refused — it matches zero rows and reports no error.
+  // rescheduleContentItem and skipContentItem above already read the row count;
+  // the fact actions did not, and this is the one place a human takes
+  // responsibility for an ABCAC number, so a `fact_verified` entry for a fact
+  // that was never verified is the entry that must not exist.
+  if (!writeLanded(changed)) {
+    return { ok: false, error: missedWrite("admin/content:write", `fact=${key}`) };
+  }
 
   // abcac_facts is keyed by TEXT, so the key goes in details and target_id null.
   await audit(sb, caller.userId, "fact_verified", "abcac_facts", null, { key });
@@ -632,11 +647,15 @@ export async function unverifyFact(key: string): Promise<ActionResult> {
   if (!caller.ok) return caller;
 
   const sb = createSupabaseServerClient();
-  const { error } = await sb
+  const { data: changed, error } = await sb
     .from("abcac_facts")
     .update({ verified: false, verified_by: null, verified_at: null })
-    .eq("key", key);
+    .eq("key", key)
+    .select("key");
   if (error) return { ok: false, error: logAndMask("admin/content:write", error, ADMIN_ACTION_FAILED) };
+  if (!writeLanded(changed)) {
+    return { ok: false, error: missedWrite("admin/content:write", `fact=${key}`) };
+  }
 
   await audit(sb, caller.userId, "fact_unverified", "abcac_facts", null, { key });
 
@@ -659,8 +678,15 @@ export async function updateFactValue(key: string, value: string): Promise<Actio
   if (!caller.ok) return caller;
 
   const sb = createSupabaseServerClient();
-  const { error } = await sb.from("abcac_facts").update({ value: trimmed }).eq("key", key);
+  const { data: changed, error } = await sb
+    .from("abcac_facts")
+    .update({ value: trimmed })
+    .eq("key", key)
+    .select("key");
   if (error) return { ok: false, error: logAndMask("admin/content:write", error, ADMIN_ACTION_FAILED) };
+  if (!writeLanded(changed)) {
+    return { ok: false, error: missedWrite("admin/content:write", `fact=${key}`) };
+  }
 
   // The new value is the point of the entry; the DB trigger drops the
   // confirmation on any change, which the reader needs to know happened.

@@ -7,6 +7,7 @@ import { isAdminRole } from "@/lib/auth/roles";
 // /api/stripe/invoice-checkout (which refuses a Checkout session for them) and
 // /account/invoices (which does not offer a Pay Now button for them).
 import { isNonPayableInvoiceStatus } from "@/lib/invoice-payability";
+import { missedWrite, writeLanded } from "@/lib/scoped-write";
 
 // Member-detail billing + review actions — closes parity gaps B6 (invoice
 // admin controls), B7 (application review fields) and B8 (document deletion).
@@ -97,12 +98,19 @@ export async function setInvoiceStatus(
     return { ok: false, error: "invoice_not_payable" };
   }
 
-  const { error } = await admin
+  const { data: changed, error } = await admin
     .from("invoices")
     .update({ status, paid_at: status === "paid" ? new Date().toISOString() : null })
     .eq("id", id)
-    .eq("member_id", memberId);
+    .eq("member_id", memberId)
+    .select("id");
   if (error) return { ok: false, error: error.message };
+  // The readInvoiceStatus() check above closes the precondition, not the race:
+  // the row can still be deleted or reassigned between that read and this
+  // write, and a zero-row UPDATE is not an error. Audit nothing in that case.
+  if (!writeLanded(changed)) {
+    return { ok: false, error: missedWrite("admin/member:invoice", `invoice=${id} member=${memberId}`) };
+  }
 
   try {
     await admin.from("admin_audit_log").insert({
@@ -165,12 +173,16 @@ export async function updateInvoice(
     return { ok: false, error: "invoice_not_payable" };
   }
 
-  const { error } = await admin
+  const { data: changed, error } = await admin
     .from("invoices")
     .update(patch)
     .eq("id", id)
-    .eq("member_id", memberId);
+    .eq("member_id", memberId)
+    .select("id");
   if (error) return { ok: false, error: error.message };
+  if (!writeLanded(changed)) {
+    return { ok: false, error: missedWrite("admin/member:invoice", `invoice=${id} member=${memberId}`) };
+  }
 
   try {
     await admin.from("admin_audit_log").insert({
@@ -214,12 +226,16 @@ export async function setApplicationReview(
   const est_completion = est === "" ? null : est;
 
   const admin = createSupabaseAdminClient();
-  const { error } = await admin
+  const { data: changed, error } = await admin
     .from("applications")
     .update({ admin_notes, est_completion, reviewed_at: new Date().toISOString() })
     .eq("id", id)
-    .eq("member_id", memberId);
+    .eq("member_id", memberId)
+    .select("id");
   if (error) return { ok: false, error: error.message };
+  if (!writeLanded(changed)) {
+    return { ok: false, error: missedWrite("admin/member:application-review", `application=${id} member=${memberId}`) };
+  }
 
   try {
     await admin.from("admin_audit_log").insert({
@@ -269,12 +285,18 @@ export async function deleteDocument(
     /* best-effort lookup */
   }
 
-  const { error } = await admin
+  const { data: removed, error } = await admin
     .from("documents")
     .delete()
     .eq("id", id)
-    .eq("member_id", memberId);
+    .eq("member_id", memberId)
+    .select("id");
   if (error) return { ok: false, error: error.message };
+  // Checked BEFORE the storage cleanup below. A zero-row delete that still ran
+  // the cleanup would leave the surviving row pointing at a file that is gone.
+  if (!writeLanded(removed)) {
+    return { ok: false, error: missedWrite("admin/member:document-delete", `document=${id} member=${memberId}`) };
+  }
 
   // Best-effort storage cleanup — never fails the action.
   if (filePath) {

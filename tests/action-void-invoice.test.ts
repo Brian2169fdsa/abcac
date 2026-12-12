@@ -35,6 +35,8 @@ function setup(opts: {
   callerRole?: string | null;
   invoice?: Record<string, unknown> | null;
   updateError?: unknown;
+  /** Rows the void UPDATE reports back. `[]` is the lost-the-race shape. */
+  voidedRows?: unknown[];
 }) {
   const user = opts.user === undefined ? { id: "admin1" } : opts.user;
   const role = opts.callerRole === undefined ? "admin" : opts.callerRole;
@@ -45,7 +47,9 @@ function setup(opts: {
   );
   const adminResult: ResultFor = (table, op): QueryResult => {
     if (table === "invoices" && op === "select") return { data: invoice };
-    if (table === "invoices" && op === "update") return { error: opts.updateError ?? null };
+    if (table === "invoices" && op === "update") {
+      return { data: opts.voidedRows ?? [{ id: "inv-1" }], error: opts.updateError ?? null };
+    }
     if (table === "automation_runs" && op === "insert") return { data: { id: "run-1" } };
     return { data: null };
   };
