@@ -6,6 +6,7 @@ import { isAdminRole } from "@/lib/auth/roles";
 import { generateVerificationLetterPdf } from "@/lib/verification-letter-pdf";
 import { logAndMask } from "@/lib/member-safe-error";
 import { ADMIN_ACTION_FAILED } from "@/lib/admin-action-error";
+import { missedWrite } from "@/lib/scoped-write";
 
 type DecisionResult = { ok: true } | { ok: false; error: string };
 
@@ -59,6 +60,12 @@ export async function decideVerification(
     .maybeSingle();
 
   if (error) return { ok: false, error: logAndMask("admin/requests:decide-verification", error, ADMIN_ACTION_FAILED) };
+  // No row came back: the id is stale and nothing was decided. Stop here rather
+  // than audit the decision, generate a letter with a blank subject name, and
+  // report success.
+  if (!row) {
+    return { ok: false, error: missedWrite("admin/requests:decide-verification", `verification_request=${id}`) };
+  }
 
   // 3. Best-effort audit log.
   try {

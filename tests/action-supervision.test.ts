@@ -10,7 +10,7 @@
 import { ADMIN_ACTION_FAILED } from "@/lib/admin-action-error";
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { makeClient, type ResultFor, type QueryResult } from "./helpers/supabase-fake";
+import { makeClient, writesLand, type ResultFor, type QueryResult } from "./helpers/supabase-fake";
 
 const serverRef: { current: ReturnType<typeof makeClient> | null } = { current: null };
 const adminRef: { current: ReturnType<typeof makeClient> | null } = { current: null };
@@ -40,7 +40,7 @@ function setup(opts: { user: { id: string } | null; callerRole: string | null; a
   );
   adminRef.current = makeClient(
     opts.user,
-    opts.adminResult ?? ((table, op) => (op === "insert" ? { data: { id: "new1" } } : { data: null })),
+    writesLand(opts.adminResult ?? ((table, op) => (op === "insert" ? { data: { id: "new1" } } : { data: null }))),
   );
 }
 

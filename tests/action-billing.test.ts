@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { makeClient, type ResultFor, type QueryResult } from "./helpers/supabase-fake";
+import { makeClient, writesLand, type ResultFor, type QueryResult } from "./helpers/supabase-fake";
 
 const serverRef: { current: ReturnType<typeof makeClient> | null } = { current: null };
 const adminRef: { current: ReturnType<typeof makeClient> | null } = { current: null };
@@ -38,12 +38,12 @@ function setup(opts: {
   );
   const invoiceStatus = opts.invoiceStatus === undefined ? "unpaid" : opts.invoiceStatus;
   const custom = opts.adminResult;
-  adminRef.current = makeClient(opts.user, (table, op) => {
+  adminRef.current = makeClient(opts.user, writesLand((table, op) => {
     if (table === "invoices" && op === "select") {
       return { data: invoiceStatus === null ? null : { status: invoiceStatus } };
     }
     return custom ? custom(table, op) : { data: null };
-  });
+  }));
 }
 
 describe("setInvoiceStatus", () => {

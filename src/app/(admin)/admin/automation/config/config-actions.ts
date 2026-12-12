@@ -5,6 +5,7 @@ import { createSupabaseServerClient, createSupabaseAdminClient } from "@/lib/sup
 import { isAdminRole, isSuperadminRole } from "@/lib/auth/roles";
 import { logAndMask } from "@/lib/member-safe-error";
 import { ADMIN_ACTION_FAILED } from "@/lib/admin-action-error";
+import { missedWrite, writeLanded } from "@/lib/scoped-write";
 
 // Admin "automation CONFIG" actions: per-workflow kill switches + thresholds and
 // a global pause. Every action RE-CHECKS the caller's portal_role server-side on
@@ -56,15 +57,24 @@ export async function setWorkflowEnabled(
   if (!isAdminRole(caller.role)) return { ok: false, error: "forbidden" };
 
   const admin = createSupabaseAdminClient();
-  const { error } = await admin
+  const { data: changed, error } = await admin
     .from("automation_config")
     .update({
       enabled,
       updated_at: new Date().toISOString(),
       updated_by: caller.userId,
     })
-    .eq("workflow", workflow);
+    .eq("workflow", workflow)
+    .select("workflow");
   if (error) return { ok: false, error: logAndMask("admin/automation:config", error, ADMIN_ACTION_FAILED) };
+  // `workflow` is the key here, and migration 031 seeds a row per workflow — but
+  // a workflow added since has none, and the UPDATE then matches nothing with no
+  // error. Staff turning a workflow OFF were told it was off and the audit log
+  // agreed, while the sweep kept running it. That is the worst way for this
+  // particular control to fail.
+  if (!writeLanded(changed)) {
+    return { ok: false, error: missedWrite("admin/automation:config", `workflow=${workflow}`) };
+  }
 
   try {
     await admin.from("admin_audit_log").insert({
@@ -104,7 +114,7 @@ export async function setWorkflowThresholds(
   if (!isAdminRole(caller.role)) return { ok: false, error: "forbidden" };
 
   const admin = createSupabaseAdminClient();
-  const { error } = await admin
+  const { data: changed, error } = await admin
     .from("automation_config")
     .update({
       auto_threshold: auto,
@@ -112,8 +122,12 @@ export async function setWorkflowThresholds(
       updated_at: new Date().toISOString(),
       updated_by: caller.userId,
     })
-    .eq("workflow", workflow);
+    .eq("workflow", workflow)
+    .select("workflow");
   if (error) return { ok: false, error: logAndMask("admin/automation:config", error, ADMIN_ACTION_FAILED) };
+  if (!writeLanded(changed)) {
+    return { ok: false, error: missedWrite("admin/automation:config", `workflow=${workflow}`) };
+  }
 
   try {
     await admin.from("admin_audit_log").insert({

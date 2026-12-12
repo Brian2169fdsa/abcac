@@ -9,6 +9,7 @@ import {
   REFUND_VOID_RULE_VERSION,
   REFUND_VOID_WORKFLOW,
 } from "@/lib/automation/workflows/refund-void";
+import { missedWrite, writeLanded } from "@/lib/scoped-write";
 
 // Void an invoice from Admin → Invoices & Receipts.
 //
@@ -110,17 +111,34 @@ export async function voidInvoice(id: string, note?: string | null): Promise<Act
       `${trimmedNote ? ` — ${trimmedNote}` : ""}. Voids are never automated; closed out by staff.`,
   });
 
-  const { error } = await admin
+  let write = admin
     .from("invoices")
     .update({ status: "void", paid_at: null })
-    .eq("id", invoice.id)
-    // Re-assert the precondition in the write itself, so two staff members
-    // clicking at once cannot have the second one void an invoice the first
-    // one's member has just paid.
-    .eq("status", invoice.status);
+    .eq("id", invoice.id);
+  // Re-assert the precondition in the write itself, so two staff members
+  // clicking at once cannot have the second one void an invoice the first
+  // one's member has just paid. `.is` for a null status, because PostgREST
+  // cannot compare a null with `eq` — written as `eq` it matched nothing and
+  // the void silently did not happen.
+  write = invoice.status == null ? write.is("status", null) : write.eq("status", invoice.status);
+  const { data: voided, error } = await write.select("id");
   if (error) {
     await resolveRefundVoidRun(admin, runId, caller.userId, "failed", `Invoice void failed: ${error.message}`);
     return { ok: false, error: error.message };
+  }
+  // Losing that race is not a database error — it matches zero rows. Reporting
+  // success here resolved the escalated refund_void run as APPROVED and wrote
+  // an audit row with payload_after status 'void', for an invoice that is now
+  // paid. The run is resolved as failed instead and nothing is audited.
+  if (!writeLanded(voided)) {
+    await resolveRefundVoidRun(
+      admin,
+      runId,
+      caller.userId,
+      "failed",
+      `Invoice void did not apply: ${invoice.id} is no longer ${invoice.status ?? "unset"}.`,
+    );
+    return { ok: false, error: missedWrite("admin/invoices:void", `invoice=${invoice.id} was=${invoice.status ?? "unset"}`) };
   }
 
   await resolveRefundVoidRun(admin, runId, caller.userId, "approved");

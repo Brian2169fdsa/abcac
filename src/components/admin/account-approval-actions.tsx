@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
 import { logAndMask } from "@/lib/member-safe-error";
+import { ADMIN_WRITE_MISSED, writeLanded } from "@/lib/scoped-write";
 import { sendApprovalCredentialsEmail } from "@/app/(admin)/admin/approvals/approve-account";
 
 const APPROVE_FAILED = "This account could not be approved. Please try again, and contact ABCAC if it keeps happening.";
@@ -35,10 +36,18 @@ function AccountApprovalActionsControl({ memberId }: { memberId: string }) {
     setNotice(null);
     try {
       const supabase = createSupabaseBrowserClient();
-      const { error } = await supabase.from("profiles")
+      const { data: approved, error } = await supabase.from("profiles")
         .update({ account_status: "approved", account_reviewed_at: new Date().toISOString(), account_review_notes: null })
-        .eq("id", memberId);
+        .eq("id", memberId)
+        .select("id");
       if (error) { setNotice(logAndMask("admin-approve-account", error, APPROVE_FAILED)); return; }
+      // The wrapper below keeps this control away from the read-only tier, but
+      // an RLS refusal is still the shape this write fails in: zero rows, no
+      // error. Stopping here is what keeps a member from being emailed a
+      // welcome and their credentials for an account that is still pending.
+      if (!writeLanded(approved)) { setNotice(ADMIN_WRITE_MISSED); return; }
+      // Activating the self-reported certifications is NOT row-count checked:
+      // a member with nothing pending matches zero rows as a matter of course.
       await supabase.from("certifications").update({ status: "active" }).eq("member_id", memberId).eq("status", "pending");
       notify("Your ABCAC account is approved", "Welcome! Your member portal account has been approved. You can now sign in and access the full portal.");
       // Send the credentials email (admin-gated server action; fetches the
@@ -67,10 +76,12 @@ function AccountApprovalActionsControl({ memberId }: { memberId: string }) {
     setNotice(null);
     try {
       const supabase = createSupabaseBrowserClient();
-      const { error } = await supabase.from("profiles")
+      const { data: rejected, error } = await supabase.from("profiles")
         .update({ account_status: "rejected", account_reviewed_at: new Date().toISOString(), account_review_notes: note || null })
-        .eq("id", memberId);
+        .eq("id", memberId)
+        .select("id");
       if (error) { setNotice(logAndMask("admin-reject-account", error, REJECT_FAILED)); return; }
+      if (!writeLanded(rejected)) { setNotice(ADMIN_WRITE_MISSED); return; }
       notify("Your ABCAC account needs changes", "Your registration needs updates before approval." + (note ? " Note: " + note : "") + " Please sign in to update and resubmit.");
       try {
         const { data: { user } } = await supabase.auth.getUser();

@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
 import { logAndMask } from "@/lib/member-safe-error";
+import { ADMIN_WRITE_MISSED, writeLanded } from "@/lib/scoped-write";
 
 const UPDATE_FAILED = "That change could not be saved. Please try again, and contact ABCAC if it keeps happening.";
 
@@ -17,12 +18,19 @@ function FulfillRequestButtonControl({ id }: { id: string }) {
     setBusy(true);
     try {
       const supabase = createSupabaseBrowserClient();
-      const { error } = await supabase
+      const { data: fulfilled, error } = await supabase
         .from("document_requests")
         .update({ status: "fulfilled", fulfilled_at: new Date().toISOString() })
-        .eq("id", id);
+        .eq("id", id)
+        .select("id");
       if (error) {
         alert(logAndMask("admin-fulfill-request", error, UPDATE_FAILED));
+        return;
+      }
+      // Zero rows, no error — an RLS refusal or a request already gone. The
+      // button used to refresh the page as if the request had been closed.
+      if (!writeLanded(fulfilled)) {
+        alert(ADMIN_WRITE_MISSED);
         return;
       }
       router.refresh();

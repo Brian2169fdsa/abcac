@@ -5,6 +5,7 @@ import { createSupabaseServerClient, createSupabaseAdminClient } from "@/lib/sup
 import { isAdminRole } from "@/lib/auth/roles";
 import { logAndMask } from "@/lib/member-safe-error";
 import { ADMIN_ACTION_FAILED } from "@/lib/admin-action-error";
+import { missedWrite, writeLanded } from "@/lib/scoped-write";
 
 // Member-detail "edit personal info" action. Closes parity gap B2: admins can
 // view a member's profile but could not edit the contact fields. Mirrors the
@@ -100,8 +101,18 @@ export async function updateMemberProfile(
   if (Object.keys(patch).length === 0) return { ok: false, error: "no_fields" };
 
   const admin = createSupabaseAdminClient();
-  const { error } = await admin.from("profiles").update(patch).eq("id", memberId);
+  const { data: changed, error } = await admin
+    .from("profiles")
+    .update(patch)
+    .eq("id", memberId)
+    .select("id");
   if (error) return { ok: false, error: logAndMask("admin/member:profile", error, ADMIN_ACTION_FAILED) };
+  // Scoped by primary key only, so the window is narrower than the member-scoped
+  // writes elsewhere — but a profile deleted since the page loaded would still
+  // have produced a `profile_updated` audit row for a profile that is gone.
+  if (!writeLanded(changed)) {
+    return { ok: false, error: missedWrite("admin/member:profile", `member=${memberId}`) };
+  }
 
   try {
     await admin.from("admin_audit_log").insert({
