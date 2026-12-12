@@ -7,7 +7,7 @@ import { buttonVariants } from "@/components/ui/button";
 import type { DigitalApplicationDetails, FormAnnotation } from "@/lib/digital-form-types";
 import { getFormDefinition } from "@/lib/form-library";
 import { ApplicationThread } from "@/components/application-thread";
-import { listThreadMessages, markThreadRead } from "@/lib/application-threads-server";
+import { listThreadMessages, markThreadRead, THREAD_LOAD_ERROR_STAFF } from "@/lib/application-threads-server";
 import { FEE_STATUS_META, feeStatusFor, feeStatusForRecords } from "@/lib/payment-linkage";
 import { createSupabaseAdminClient, createSupabaseServerClient } from "@/lib/supabase/server";
 import { postAdminApplicationMessage } from "./actions";
@@ -55,6 +55,13 @@ export default async function AdminApplicationDetail({ params }: { params: { id:
   // a load error so staff are told the conversation could not be fetched,
   // instead of a reassuring "no messages yet" on a record a member is in fact
   // waiting on.
+  //
+  // The sentence is THREAD_LOAD_ERROR_STAFF, not `thread.error`. The latter is
+  // written for the member and ends "nothing you sent has been lost", which
+  // says nothing to the administrator — who sent nothing, and is looking at
+  // what somebody else asked. The branch is on `thread.unreadable`, the list of
+  // tables whose read did not answer: it is always present, so this cannot be
+  // the call site that forgets to ask.
   const sb = createSupabaseServerClient();
   const thread = await listThreadMessages(sb, { kind: "application", id: application.id });
   const threadMessages = thread.ok ? thread.messages : [];
@@ -70,7 +77,7 @@ export default async function AdminApplicationDetail({ params }: { params: { id:
     <ApplicationThread
       messages={threadMessages}
       side="admin"
-      loadError={thread.ok ? null : thread.error}
+      loadError={thread.unreadable.length > 0 ? THREAD_LOAD_ERROR_STAFF : null}
       readStampError={stamp?.error ?? null}
       /* `.bind` and not a local closure: a plain async function declared in a
          server component is not a server action, and Next refuses to pass one

@@ -23,6 +23,18 @@
  *   by a client component and by server code alike.
  */
 
+/**
+ * The table migration 076 creates, by name.
+ *
+ * Every query below still writes `.from("application_messages")` as a LITERAL,
+ * for the reason the select list is spelled out: a table name no static check
+ * can resolve is a PostgREST 404 only a member discovers. This constant is NOT
+ * a replacement for those literals — it is the name a read failure REPORTS, so
+ * the `unreadable` list a caller inspects and the table it is about cannot
+ * drift apart. tests/thread-unreadable-truth.test.ts pins the two together.
+ */
+export const APPLICATION_MESSAGES_TABLE = "application_messages";
+
 /** The record a thread hangs off. Exactly one, which is 076's own CHECK. */
 export type ThreadSubject =
   | { kind: "application"; id: string }
