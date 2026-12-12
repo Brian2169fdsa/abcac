@@ -2,6 +2,7 @@ import Link from "next/link";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { AdminOverview, type OverviewStat } from "@/components/admin/admin-overview";
 import { AttentionQueue, type AttentionItem } from "@/components/admin/attention-queue";
+import { ContentEnginePanel } from "./content/overview-panel";
 import { formatDate as fmt, todayInDisplayZone } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
@@ -196,6 +197,10 @@ export default async function AdminDashboard() {
 
       <div className="mt-8">
         <AttentionQueue items={queue} />
+      </div>
+
+      <div className="mt-8">
+        <ContentEnginePanel />
       </div>
 
       <div className="mt-8 rounded-xl border border-line bg-surface shadow-sm">
