@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Loader2 } from "lucide-react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { logAndMask } from "@/lib/member-safe-error";
+import { writeChangedNothing, PROFILE_ROW_MISSING_ERROR } from "@/lib/write-outcome";
 import { Button } from "@/components/ui/button";
 
 const field = "h-11 w-full rounded-lg border border-line bg-bg px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";
@@ -63,22 +64,34 @@ export function ProfileForm({
       const nameFields = namesLocked
         ? {}
         : { first_name: get("first_name"), middle_name: get("middle_name"), last_name: get("last_name") };
-      const { error } = await supabase.from("profiles").update({
+      // Ask for the row back. An UPDATE that matches nothing is NOT an error in
+      // PostgREST, so `error === null` alone said "Personal information saved."
+      // for a write that changed not one column — the same zero-row case the
+      // onboarding form already handles, for a member whose profiles row was
+      // never created by the handle_new_user trigger.
+      const { data: updated, error } = await supabase.from("profiles").update({
         ...nameFields,
         phone: get("phone"), date_of_birth: get("date_of_birth"), ssn_last4: ssnRaw,
         address_line1: get("address_line1"), city: get("city"), state: get("state"), zip_code: get("zip_code"),
-      }).eq("id", user.id);
+      }).eq("id", user.id).select("id").maybeSingle();
       // The member gets one plain sentence; the real reason went nowhere before,
       // so a member reporting "it won't save" left staff nothing to look at.
-      flash(
-        error
-          ? logAndMask(
-              "account/profile:save",
-              error,
-              "Could not save your information. Your entries are still on this page — please try again.",
-            )
-          : "Personal information saved.",
-      );
+      // Unlike onboarding, this form does not create the missing row: it writes
+      // none of the columns a new profile needs (email, account_status), so it
+      // says so and sends the member to a human instead of inventing a record.
+      if (error) {
+        flash(
+          logAndMask(
+            "account/profile:save",
+            error,
+            "Could not save your information. Your entries are still on this page — please try again.",
+          ),
+        );
+      } else if (writeChangedNothing(updated)) {
+        flash(logAndMask("account/profile:save", "update matched no profiles row", PROFILE_ROW_MISSING_ERROR));
+      } else {
+        flash("Personal information saved.");
+      }
     } finally { setSavingInfo(false); }
   }
 
