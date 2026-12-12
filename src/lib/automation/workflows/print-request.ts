@@ -14,8 +14,14 @@
 // one-run-per-entity dedup in the sweep. A member with no certification row
 // has nothing to print — decisively escalate (likely a mistaken purchase or a
 // not-yet-issued credential; a human should refund or hold the order).
+//
+// PROVENANCE: `payments` still holds the seeded `cs_demo_…` rows, which look
+// paid. Both the rule and the create_print_task executor require
+// `isRealPayment` (src/lib/figures.ts) so fabricated money can never put a
+// certificate in an envelope.
 
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { isRealPayment } from "@/lib/figures";
 import type { DispatchInput, RuleResult } from "../types";
 
 export const PRINT_REQUEST_RULE_VERSION = "print-1";
@@ -50,6 +56,10 @@ interface PaymentRow {
   slug: string | null;
   product_name: string | null;
   status: string | null;
+  stripe_session_id: string | null;
+  stripe_payment_intent: string | null;
+  stripe_charge_id: string | null;
+  stripe_event_id: string | null;
 }
 
 export async function printRequestRule(
@@ -60,7 +70,9 @@ export async function printRequestRule(
 
   const { data } = await admin
     .from("payments")
-    .select("id,member_id,slug,product_name,status")
+    .select(
+      "id,member_id,slug,product_name,status,stripe_session_id,stripe_payment_intent,stripe_charge_id,stripe_event_id",
+    )
     .eq("id", input.entityId)
     .maybeSingle();
   const pay = data as PaymentRow | null;
@@ -70,6 +82,12 @@ export async function printRequestRule(
   if (!pay || !pay.member_id) return null;
   if (pay.status !== "paid") return null;
   if (!isPrintProduct(pay.slug, pay.product_name)) return null;
+  // PROVENANCE GUARD — a seeded demo row carries status 'paid' and could carry
+  // the print product too, and this workflow's whole purpose is to open a staff
+  // task to PRINT AND MAIL something. Fabricated money must not produce real
+  // postage, so the row has to be one Stripe can account for. Re-checked here
+  // as well as in the sweep because the rule never trusts its caller.
+  if (!isRealPayment(pay)) return null;
 
   // The member must actually HAVE a certificate to print. No certifications
   // row → decisive escalate: a human should refund or hold the order.

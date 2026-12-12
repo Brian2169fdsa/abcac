@@ -21,6 +21,21 @@ import { ISSUANCE_APP_TYPES } from "./workflows/certificate-issuance";
 import { CERT_SYNC_APP_TYPE, CERT_SYNC_PENDING_STATUSES } from "./workflows/cert-sync";
 import { INBOX_RECENT_DAYS, profileIdForEmail } from "./workflows/inbox-member";
 import { PRINT_RECENT_DAYS, isPrintProduct } from "./workflows/print-request";
+import { isRealPayment } from "@/lib/figures";
+
+/**
+ * The `stripe_*` id columns `isRealPayment` reads, as a cast fragment for the
+ * two `payments` scans below. Spelled out rather than borrowed from
+ * `PaymentFigureRow` (whose fields are all optional) so that a cast which
+ * forgets them is a type error, not a scan that silently classifies every row
+ * as unidentified and dispatches nothing.
+ */
+type ProvenanceColumns = {
+  stripe_session_id: string | null;
+  stripe_payment_intent: string | null;
+  stripe_charge_id: string | null;
+  stripe_event_id: string | null;
+};
 
 /** True when an automation_runs row already exists for (workflow, entityId). */
 export async function hasExistingRun(
@@ -175,14 +190,36 @@ export async function sweepDocRequest(admin: SupabaseClient, limit = 200): Promi
   });
 }
 
-/** Dispatch every completed payment that still has a same-amount unpaid invoice. */
+/**
+ * Dispatch every completed payment that still has a same-amount unpaid invoice.
+ *
+ * PROVENANCE GUARD. `payments` holds 63 seeded demo rows alongside the real
+ * Stripe charges and the owner has decided they stay in the table, so every
+ * consumer filters them out itself. Here that is not a reporting nicety: a
+ * fabricated `cs_demo_` row of the right amount would reconcile — and MARK
+ * PAID — a genuinely unpaid invoice. So the scan drops anything Stripe cannot
+ * account for before a single row reaches dispatch().
+ *
+ * The four `stripe_*` id columns are named in the select because that is what
+ * `paymentProvenance` reads; a row object missing them all classifies as
+ * "unidentified" and would be filtered out, silently emptying the sweep. All
+ * four exist on `public.payments` (migration 004 for session/event, 057 for
+ * payment_intent/charge) — adding one that does not exist would 400 the WHOLE
+ * select, so they are written literally and checked by
+ * tests/automation-payment-provenance.test.ts.
+ */
 export async function sweepPaymentReconciliation(admin: SupabaseClient, limit = 200): Promise<SweepResult> {
   const { data } = await admin
     .from("payments")
-    .select("id, member_id, status, amount_cents")
+    .select(
+      "id, member_id, status, amount_cents, stripe_session_id, stripe_payment_intent, stripe_charge_id, stripe_event_id",
+    )
     .in("status", PAID_PAYMENT_STATUSES)
     .limit(limit);
-  const rows = (data as { id: string; member_id: string | null; amount_cents: number | null }[] | null) ?? [];
+  const rows = (
+    (data as ({ id: string; member_id: string | null; amount_cents: number | null } & ProvenanceColumns)[] | null) ??
+    []
+  ).filter(isRealPayment);
   return runSweep(admin, {
     workflow: "payment_reconciliation",
     entityType: "payment",
@@ -368,17 +405,26 @@ export async function sweepInboxFaq(admin: SupabaseClient, limit = 100): Promise
  * product filter happens client-side on slug OR product_name so a row written
  * with only a description still matches; the recency window keeps the scan from
  * re-walking all history (rule + executor are marker-idempotent regardless).
+ * Fabricated demo payments are excluded by provenance before dispatch.
  */
 export async function sweepPrintRequest(admin: SupabaseClient, limit = 200): Promise<SweepResult> {
   const cutoff = new Date(Date.now() - PRINT_RECENT_DAYS * DAY_MS).toISOString();
   const { data } = await admin
     .from("payments")
-    .select("id, member_id, slug, product_name, status, created_at")
+    .select(
+      "id, member_id, slug, product_name, status, created_at, stripe_session_id, stripe_payment_intent, stripe_charge_id, stripe_event_id",
+    )
     .eq("status", "paid")
     .gte("created_at", cutoff)
     .limit(limit);
-  const rows =
-    (data as { id: string; member_id: string | null; slug: string | null; product_name: string | null }[] | null) ?? [];
+  // PROVENANCE GUARD — see sweepPaymentReconciliation. A fabricated demo row
+  // here would open a "Mail printed certificate" task for an order nobody paid.
+  const rows = (
+    (data as
+      | ({ id: string; member_id: string | null; slug: string | null; product_name: string | null } &
+          ProvenanceColumns)[]
+      | null) ?? []
+  ).filter(isRealPayment);
   return runSweep(admin, {
     workflow: "print_request",
     entityType: "payment",

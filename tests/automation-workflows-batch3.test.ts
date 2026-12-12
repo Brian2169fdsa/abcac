@@ -45,7 +45,9 @@ describe("paymentReconciliationRule", () => {
     member_id: "m1",
     status: "paid",
     amount_cents: 15000,
-    stripe_session_id: "cs_123",
+    // A REAL Checkout session id. It has to match the Stripe grammar now that
+    // the rule enforces provenance: "cs_123" is not an id Stripe ever issued.
+    stripe_session_id: "cs_test_123abc",
     product_name: "Biennial renewal",
   };
 
@@ -85,7 +87,7 @@ describe("paymentReconciliationRule", () => {
     expect(r?.decisive).toBe(true);
     expect(r?.tier).toBe("auto");
     expect(r?.action?.handler).toBe("mark_invoice_paid");
-    expect(r?.action?.args).toMatchObject({ invoiceId: "inv-1", memberId: "m1", stripeSessionId: "cs_123" });
+    expect(r?.action?.args).toMatchObject({ invoiceId: "inv-1", memberId: "m1", stripeSessionId: "cs_test_123abc" });
     expect(String(r?.summary)).toContain("INV-2026-0042");
   });
 
@@ -179,7 +181,7 @@ describe("certificateIssuanceRule", () => {
     const c = client((t) => {
       if (t === "applications") return { data: RENEWAL_APP };
       if (t === "invoices") return { data: [] };
-      if (t === "payments") return { data: { id: "pay-7" } };
+      if (t === "payments") return { data: [{ id: "pay-7", stripe_charge_id: "ch_7777abcd" }] };
       if (t === "certifications")
         return { data: { id: "c-1", member_id: "m1", status: "active", cert_type: "CAC", expiration_date: daysAhead(10) } };
       return { data: null };
@@ -207,7 +209,7 @@ describe("certificateIssuanceRule", () => {
       if (t === "applications")
         return { data: { ...RENEWAL_APP, app_type: "initial_certification", cert_type: "CADAC" } };
       if (t === "invoices") return { data: [] };
-      if (t === "payments") return { data: { id: "pay-1" } };
+      if (t === "payments") return { data: [{ id: "pay-1", stripe_session_id: "cs_live_1111abcd" }] };
       return { data: null };
     });
     const r = await certificateIssuanceRule(c.client, INPUT);
@@ -464,7 +466,7 @@ describe("batch-3 sweeps", () => {
 
   it("sweepPaymentReconciliation dispatches payments with a matching unpaid invoice", async () => {
     active = client((t) => {
-      if (t === "payments") return { data: [{ id: "p1", member_id: "m1", status: "paid", amount_cents: 15000 }] };
+      if (t === "payments") return { data: [{ id: "p1", member_id: "m1", status: "paid", amount_cents: 15000, stripe_session_id: "cs_test_p1aaaa" }] };
       if (t === "invoices") return { data: { id: "inv-1" } }; // pre-filter match
       if (t === "automation_runs") return { data: null };
       return { data: null };
@@ -478,7 +480,7 @@ describe("batch-3 sweeps", () => {
   it("sweepPaymentReconciliation skips memberless payments and ones with no invoice match", async () => {
     active = client((t) => {
       if (t === "payments")
-        return { data: [{ id: "p1", member_id: null, status: "paid", amount_cents: 15000 }, { id: "p2", member_id: "m2", status: "paid", amount_cents: 9900 }] };
+        return { data: [{ id: "p1", member_id: null, status: "paid", amount_cents: 15000, stripe_session_id: "cs_test_p1aaaa" }, { id: "p2", member_id: "m2", status: "paid", amount_cents: 9900, stripe_charge_id: "ch_p2bbbb" }] };
       if (t === "invoices") return { data: null }; // no matching unpaid invoice
       return { data: null };
     });
@@ -488,7 +490,7 @@ describe("batch-3 sweeps", () => {
 
   it("sweepPaymentReconciliation dedups payments that already have a run", async () => {
     active = client((t) => {
-      if (t === "payments") return { data: [{ id: "p1", member_id: "m1", status: "paid", amount_cents: 15000 }] };
+      if (t === "payments") return { data: [{ id: "p1", member_id: "m1", status: "paid", amount_cents: 15000, stripe_session_id: "cs_test_p1aaaa" }] };
       if (t === "invoices") return { data: { id: "inv-1" } };
       // Batched dedup query returns the entity_ids that already have a run.
       if (t === "automation_runs") return { data: [{ entity_id: "p1" }] }; // already processed

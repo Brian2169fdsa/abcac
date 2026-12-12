@@ -29,6 +29,10 @@ function client(map: (t: string, op: Op) => QueryResult): FakeClient {
   return makeClient({ id: "admin" }, map);
 }
 
+// A REAL order: carries a Stripe Checkout session id, so the provenance guard
+// in the rule, the executor and the sweep accepts it. Fixtures with no stripe_*
+// id at all are now "unidentified" and are deliberately refused — see
+// tests/automation-payment-provenance.test.ts.
 const PAYMENT = {
   id: "pay-1",
   member_id: "m1",
@@ -36,6 +40,7 @@ const PAYMENT = {
   product_name: "Printed Certificate Copy",
   status: "paid",
   amount_cents: 2500,
+  stripe_session_id: "cs_test_a1b2c3d4e5",
 };
 const CERTS = [
   { id: "c-1", cert_type: "CAC", cert_number: "AZ-1001", status: "active", expiration_date: "2027-01-31" },
@@ -210,11 +215,11 @@ describe("sweepPrintRequest", () => {
       if (t === "payments")
         return {
           data: [
-            { id: "pay-1", member_id: "m1", slug: PRINT_PRODUCT_SLUG, product_name: "Printed Certificate Copy", status: "paid" },
-            { id: "pay-2", member_id: "m2", slug: "certification-sync", product_name: "Certification Sync", status: "paid" },
-            { id: "pay-3", member_id: null, slug: PRINT_PRODUCT_SLUG, product_name: "Printed Certificate Copy", status: "paid" },
+            { id: "pay-1", member_id: "m1", slug: PRINT_PRODUCT_SLUG, product_name: "Printed Certificate Copy", status: "paid", stripe_session_id: "cs_test_a1b2c3d4e5" },
+            { id: "pay-2", member_id: "m2", slug: "certification-sync", product_name: "Certification Sync", status: "paid", stripe_session_id: "cs_test_bbbb2222" },
+            { id: "pay-3", member_id: null, slug: PRINT_PRODUCT_SLUG, product_name: "Printed Certificate Copy", status: "paid", stripe_session_id: "cs_test_cccc3333" },
             // empty slug but a matching description — the defensive name match
-            { id: "pay-4", member_id: "m4", slug: "", product_name: "Printed Certificate Copy", status: "paid" },
+            { id: "pay-4", member_id: "m4", slug: "", product_name: "Printed Certificate Copy", status: "paid", stripe_session_id: "in_dddd4444" },
           ],
         };
       if (t === "automation_runs") return { data: null };
@@ -237,7 +242,7 @@ describe("sweepPrintRequest", () => {
   it("dedups payments that already have a print_request run", async () => {
     active = client((t) => {
       if (t === "payments")
-        return { data: [{ id: "pay-1", member_id: "m1", slug: PRINT_PRODUCT_SLUG, product_name: "Printed Certificate Copy", status: "paid" }] };
+        return { data: [{ id: "pay-1", member_id: "m1", slug: PRINT_PRODUCT_SLUG, product_name: "Printed Certificate Copy", status: "paid", stripe_session_id: "cs_test_a1b2c3d4e5" }] };
       // Batched dedup query returns the entity_ids that already have a run.
       if (t === "automation_runs") return { data: [{ entity_id: "pay-1" }] }; // already processed
       return { data: null };

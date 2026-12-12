@@ -10,8 +10,15 @@
 //
 // The sweep pre-filters to approved initial/renewal applications; this rule
 // re-validates state, runs the paid-guard, and stages at most one extension.
+//
+// PROVENANCE: the paid-guard reads `payments`, which still holds the seeded
+// `cs_demo_…` rows the owner has kept. Those carry status 'paid', so without a
+// provenance check they would satisfy the guard and buy a two-year extension
+// with money that was never collected. `applicationPaid` therefore counts only
+// rows `isRealPayment` (src/lib/figures.ts) accepts.
 
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { isRealPayment } from "@/lib/figures";
 import type { DispatchInput, RuleResult } from "../types";
 import { isoDate } from "../time";
 import { PAID_PAYMENT_STATUSES } from "./payment-reconciliation";
@@ -29,6 +36,19 @@ export const ISSUANCE_APP_TYPES = ["initial", "initial_certification", "renewal"
 
 /** Paid invoices scanned for a renewal line item (description match in TS). */
 const PAID_INVOICE_SCAN_LIMIT = 50;
+
+/**
+ * Paid payments scanned for this application before provenance filtering.
+ *
+ * Deliberately NOT 1. The provenance filter runs in TypeScript, so the query
+ * has to return enough rows that a fabricated one cannot crowd out a real one:
+ * with `limit(1)` an application carrying both a seeded demo row and a genuine
+ * charge could hand back the demo row, fail the filter, and report the member
+ * as unpaid — the paid-guard failing in the opposite direction, escalating a
+ * renewal somebody actually paid for. A handful of rows per application is the
+ * realistic ceiling (a retry, a correction); the guard only needs one to pass.
+ */
+const PAID_PAYMENT_SCAN_LIMIT = 10;
 
 interface AppRow {
   id: string;
@@ -58,6 +78,22 @@ export function renewalTargetExpiration(currentExpiration: string | null, now = 
  * M3 paid-guard — true when the member has money behind the application:
  * a PAID invoice whose description mentions "renewal", or a completed payment
  * recorded against this application id.
+ *
+ * PROVENANCE GUARD. The payments half of this guard is what lets an approved
+ * application take a credential effect (extend_certification), so a fabricated
+ * `cs_demo_…` row here EXTENDS A REAL CERTIFICATION BY TWO YEARS for a renewal
+ * nobody paid for. Only rows Stripe can account for satisfy it — via
+ * `isRealPayment`, which still accepts the `in_…` renewals and the `ch_…`
+ * history import, so the 183 real charges keep working.
+ *
+ * KNOWN GAP, unchanged by this guard (flagged, not silently absorbed): the
+ * INVOICE half above has no equivalent check, and does not need the same one —
+ * an invoice an admin marks paid by hand for an office cheque is real money
+ * with no `payments` row behind it, which is exactly the case
+ * `invoiceSettledThroughStripe` documents in src/lib/figures.ts. An invoice
+ * fabricated by a seeder would still pass. No seeded invoice rows are known to
+ * exist (the pollution reported by the owner is in `payments`), so this is
+ * recorded rather than acted on.
  */
 export async function applicationPaid(
   admin: SupabaseClient,
@@ -73,14 +109,23 @@ export async function applicationPaid(
   const invoices = (invData as { description: string | null }[] | null) ?? [];
   if (invoices.some((i) => (i.description ?? "").toLowerCase().includes("renewal"))) return true;
 
-  const { data: pay } = await admin
+  const { data: payData } = await admin
     .from("payments")
-    .select("id")
+    .select("id,stripe_session_id,stripe_payment_intent,stripe_charge_id,stripe_event_id")
     .eq("application_id", applicationId)
     .in("status", PAID_PAYMENT_STATUSES)
-    .limit(1)
-    .maybeSingle();
-  return Boolean(pay);
+    .limit(PAID_PAYMENT_SCAN_LIMIT);
+  const payments =
+    (payData as
+      | {
+          id: string;
+          stripe_session_id: string | null;
+          stripe_payment_intent: string | null;
+          stripe_charge_id: string | null;
+          stripe_event_id: string | null;
+        }[]
+      | null) ?? [];
+  return payments.some(isRealPayment);
 }
 
 export async function certificateIssuanceRule(

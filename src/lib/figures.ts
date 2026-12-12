@@ -211,7 +211,27 @@ export type PaymentProvenance =
   /** Carries no id at all, so it cannot be attributed either way. */
   | "unidentified";
 
-const STRIPE_ID_FIELDS = [
+/**
+ * THE id columns `paymentProvenance` reads, in the order it reads them.
+ *
+ * Exported so a query that must classify provenance can be checked against the
+ * rule mechanically instead of by eye: any `select()` on `payments` whose rows
+ * are passed to `isRealPayment` has to name every one of these, because a
+ * column absent from the row object is indistinguishable from a column that is
+ * null — the row classifies "unidentified" and is dropped. The automation
+ * engine's selects are checked against this list in
+ * tests/automation-payment-provenance.test.ts, so adding a fifth id column to
+ * the rule fails that test until the queries are updated rather than quietly
+ * weakening them.
+ *
+ * All four exist on `public.payments`: `stripe_session_id` and
+ * `stripe_event_id` since migration 004, `stripe_payment_intent` and
+ * `stripe_charge_id` since migration 057 (both applied in production —
+ * APPLY-PENDING-MIGRATIONS.sql starts at 058). This matters because PostgREST
+ * answers a 400 for an unknown column and that failure takes down the WHOLE
+ * select, not just the bad field.
+ */
+export const STRIPE_ID_FIELDS = [
   "stripe_session_id",
   "stripe_payment_intent",
   "stripe_charge_id",

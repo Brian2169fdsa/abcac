@@ -13,6 +13,7 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { siteConfig } from "@/lib/site-config";
+import { isRealPayment } from "@/lib/figures";
 import { DAY_MS } from "./time";
 import { isPrintProduct, printTaskMarker, PRINT_PRODUCT_SLUG } from "./workflows/print-request";
 import { applyCertSyncPlan } from "./workflows/cert-sync-apply";
@@ -424,13 +425,18 @@ export const REGISTRY: Record<string, Executor> = {
   // `[print_request:<paymentId>]` — the executor FIRST looks the marker up and
   // no-ops ok when a task already exists, so a re-run can never open a second
   // task. M1 — a payment that is no longer 'paid' (refunded/voided by a human)
-  // refuses with state_moved instead of shipping a certificate anyway.
+  // refuses with state_moved instead of shipping a certificate anyway, and a
+  // payment Stripe cannot account for (a seeded `cs_demo_…` fabrication, which
+  // `payments` still holds) refuses with unverified_payment rather than mailing
+  // a certificate for money that was never collected.
   create_print_task: async (admin, args) => {
     const paymentId = str(args.paymentId ?? args.id);
     if (!paymentId) return { ok: false, error: "bad_args" };
     const { data: payData } = await admin
       .from("payments")
-      .select("id,member_id,slug,product_name,status,amount_cents")
+      .select(
+        "id,member_id,slug,product_name,status,amount_cents,stripe_session_id,stripe_payment_intent,stripe_charge_id,stripe_event_id",
+      )
       .eq("id", paymentId)
       .maybeSingle();
     if (!payData) return { ok: false, error: "not_found" };
@@ -441,12 +447,27 @@ export const REGISTRY: Record<string, Executor> = {
       product_name: string | null;
       status: string | null;
       amount_cents: number | null;
+      stripe_session_id: string | null;
+      stripe_payment_intent: string | null;
+      stripe_charge_id: string | null;
+      stripe_event_id: string | null;
     };
     if (!isPrintProduct(pay.slug, pay.product_name)) {
       return { ok: false, error: "bad_state", before: { payment: pay } };
     }
     if (pay.status !== "paid") return { ok: false, error: "state_moved", before: { payment: pay } };
     if (!pay.member_id) return { ok: false, error: "bad_state", before: { payment: pay } };
+    // PROVENANCE GUARD — the last gate before a real-world action. `payments`
+    // holds seeded demo rows that look paid, and this executor's output is a
+    // staff task to print and MAIL a certificate. The rule checks too, but the
+    // executor re-reads everything server-side on purpose (args are staged by
+    // a rule and, on the vision path, steerable by model output), so the
+    // provenance check belongs on this side of the boundary as well. Its own
+    // error code rather than `bad_state`: an admin reading the audit trail
+    // should see unattributable money, not a mislabelled product.
+    if (!isRealPayment(pay)) {
+      return { ok: false, error: "unverified_payment", before: { payment: pay } };
+    }
 
     // Idempotency — a task already carrying this payment's marker means the
     // order was handled (by this engine or a backfill); ok no-op.
