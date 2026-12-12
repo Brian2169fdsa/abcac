@@ -7,7 +7,7 @@ import { ArrowRight, CheckCircle2, Loader2, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { ACCOMMODATION_OPTIONS, CREDENTIAL_OPTIONS, EXAM_OPTIONS, type TestingMode } from "@/lib/testing-requests";
-import { attachTestingDocuments, createTestingRequest, type TestingRequestInput } from "./actions";
+import { attachAzbbheLetter, attachTestingDocuments, createTestingRequest, type TestingRequestInput } from "./actions";
 
 type ProfileDefaults = {
   firstName: string;
@@ -24,6 +24,7 @@ const textarea = `${field} h-24 py-3`;
 export function TestingRegistrationForm({ defaults, initialMode }: { defaults: ProfileDefaults; initialMode: TestingMode }) {
   const [mode, setMode] = useState<TestingMode>(initialMode);
   const [payingForOther, setPayingForOther] = useState(false);
+  const [azbbheApproved, setAzbbheApproved] = useState("");
   const [seeksCredential, setSeeksCredential] = useState(false);
   const [accommodations, setAccommodations] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -39,21 +40,40 @@ export function TestingRegistrationForm({ defaults, initialMode }: { defaults: P
       purchaserFirstName: value("purchaserFirstName"), purchaserLastName: value("purchaserLastName"), purchaserEmail: value("purchaserEmail"),
       purchaserPhone: value("purchaserPhone"), purchaserAddress: value("purchaserAddress"), purchaserDateOfBirth: value("purchaserDateOfBirth"),
       examCode: value("examCode"), testingMode: mode, testingLocation: value("testingLocation"), seeksAbcacCredential: seeksCredential,
-      credentialLevel: value("credentialLevel"), azbbheApproved: value("azbbheApproved") === "yes", payingForOther,
+      credentialLevel: value("credentialLevel"), azbbheApproved: azbbheApproved === "yes",
+      azbbheReference: value("azbbheReference"), payingForOther,
       testerFirstName: value("testerFirstName"), testerLastName: value("testerLastName"), testerEmail: value("testerEmail"),
       testerAddress: value("testerAddress"), testerDateOfBirth: value("testerDateOfBirth"), accommodationsRequested: accommodations,
       accommodationsDetail: data.getAll("accommodationsDetail").map(String),
     };
+    // AZBBHE licensure candidates must hand ABCAC the evidence up front: staff
+    // cannot pre-register them with SMT until the letter and number are on the
+    // request and confirmed.
+    const azbbheLetter = data.getAll("azbbheLetter").filter((item): item is File => item instanceof File && item.size > 0)[0];
+    if (azbbheApproved === "yes") {
+      if (!input.azbbheReference?.trim()) { setError("Enter your AZBBHE applicant or license number."); setLoading(false); return; }
+      if (!azbbheLetter) { setError("Upload your AZBBHE approval-to-test letter."); setLoading(false); return; }
+    }
+    if (azbbheLetter && azbbheLetter.size > 10 * 1024 * 1024) { setError("The AZBBHE approval letter must be under 10MB."); setLoading(false); return; }
+
     const result = await createTestingRequest(input);
     if (!result.ok) { setError(result.error); setLoading(false); return; }
     try {
       const supportingFiles = data.getAll("supportingDocuments").filter((item): item is File => item instanceof File && item.size > 0);
       if (supportingFiles.length > 10) throw new Error("Upload no more than 10 supporting files.");
       if (supportingFiles.some((file) => file.size > 10 * 1024 * 1024)) throw new Error("Each supporting file must be under 10MB.");
-      if (supportingFiles.length) {
+      if (azbbheLetter || supportingFiles.length) {
         const supabase = createSupabaseBrowserClient();
         const { data: auth } = await supabase.auth.getUser();
         if (!auth.user) throw new Error("Your session expired. Sign in and resume payment from Exam Registration.");
+        if (azbbheLetter) {
+          const safeName = azbbheLetter.name.replace(/[^a-zA-Z0-9._-]/g, "-");
+          const path = `${auth.user.id}/testing/${result.id}/azbbhe-${crypto.randomUUID()}-${safeName}`;
+          const { error: letterError } = await supabase.storage.from("member-documents").upload(path, azbbheLetter);
+          if (letterError) throw letterError;
+          const attachedLetter = await attachAzbbheLetter(result.id, { name: azbbheLetter.name, path });
+          if (!attachedLetter.ok) throw new Error(attachedLetter.error ?? "Could not attach your AZBBHE approval letter.");
+        }
         const uploaded: { name: string; path: string }[] = [];
         for (const file of supportingFiles) {
           const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "-");
@@ -62,8 +82,10 @@ export function TestingRegistrationForm({ defaults, initialMode }: { defaults: P
           if (uploadError) throw uploadError;
           uploaded.push({ name: file.name, path });
         }
-        const attached = await attachTestingDocuments(result.id, uploaded);
-        if (!attached.ok) throw new Error(attached.error ?? "Could not attach supporting documents.");
+        if (uploaded.length) {
+          const attached = await attachTestingDocuments(result.id, uploaded);
+          if (!attached.ok) throw new Error(attached.error ?? "Could not attach supporting documents.");
+        }
       }
       if (!paymentsEnabled) {
         // Payments paused for launch: the request is saved as awaiting_payment and
@@ -101,8 +123,13 @@ export function TestingRegistrationForm({ defaults, initialMode }: { defaults: P
         <h2 className="text-2xl">Exam selection</h2><p className="mt-1 text-sm text-muted">ABCAC uses this information to pre-register the tester with SMT.</p>
         <div className="mt-6 grid gap-5 sm:grid-cols-2">
           <label className="text-sm font-semibold">IC&amp;RC exam<select required name="examCode" className={`mt-2 ${field}`}><option value="">Select an exam</option>{EXAM_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
-          <label className="text-sm font-semibold">AZBBHE authorization<select required name="azbbheApproved" className={`mt-2 ${field}`}><option value="">Select one</option><option value="yes">Yes, AZBBHE approved me to test</option><option value="no">No / testing for ABCAC certification</option></select></label>
+          <label className="text-sm font-semibold">AZBBHE authorization<select required name="azbbheApproved" value={azbbheApproved} onChange={(event) => setAzbbheApproved(event.target.value)} className={`mt-2 ${field}`}><option value="">Select one</option><option value="yes">Yes, AZBBHE approved me to test</option><option value="no">No / testing for ABCAC certification</option></select></label>
         </div>
+        {azbbheApproved === "yes" && <div className="mt-5 grid gap-5 rounded-2xl border border-line bg-bg p-4 sm:grid-cols-2">
+          <p className="text-sm text-muted sm:col-span-2">ABCAC confirms your AZBBHE approval before pre-registering you with SMT, so both of these are required.</p>
+          <label className="text-sm font-semibold">AZBBHE applicant or license number<input required name="azbbheReference" className={`mt-2 ${field}`} /></label>
+          <label className="text-sm font-semibold">AZBBHE approval-to-test letter<input required type="file" name="azbbheLetter" accept=".pdf,.jpg,.jpeg,.png" className="mt-2 block w-full rounded-xl border border-dashed border-line bg-surface p-3 text-sm font-normal" /><span className="mt-2 block text-xs font-normal text-muted">PDF, JPG, or PNG under 10MB. Stored privately and visible only to you and ABCAC staff.</span></label>
+        </div>}
         <fieldset className="mt-6"><legend className="text-sm font-semibold">Testing mode</legend><div className="mt-2 grid gap-3 sm:grid-cols-2">{([['in_person','In-person exam · $225'],['remote','Remote-proctored exam · $275']] as const).map(([value,label]) => <label key={value} className={`cursor-pointer rounded-2xl border p-4 transition ${mode === value ? 'border-brand bg-brand/[0.05]' : 'border-line'}`}><input type="radio" className="mr-2 accent-brand" checked={mode === value} onChange={() => setMode(value)} /> <span className="font-semibold">{label}</span></label>)}</div></fieldset>
         {mode === "in_person" && <label className="mt-5 block text-sm font-semibold">Preferred testing city or area<input required name="testingLocation" placeholder="Phoenix, Flagstaff, or another preferred area" className={`mt-2 ${field}`} /></label>}
         <label className="mt-6 flex items-start gap-3 rounded-2xl border border-line bg-bg p-4"><input type="checkbox" className="mt-1 accent-brand" checked={seeksCredential} onChange={(event) => setSeeksCredential(event.target.checked)} /><span><strong>Also apply for an ABCAC professional credential</strong><span className="mt-1 block text-sm text-muted">Adds the $150 certification-only processing fee to checkout. Certification approval remains subject to all requirements.</span></span></label>

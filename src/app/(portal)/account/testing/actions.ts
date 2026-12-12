@@ -1,6 +1,7 @@
 "use server";
 
 import { requireUserId } from "@/lib/auth/current-user";
+import { logAndMask } from "@/lib/member-safe-error";
 import { isCredentialLevel, isExamCode, isTestingMode } from "@/lib/testing-requests";
 import { createSupabaseAdminClient } from "@/lib/supabase/server";
 
@@ -17,6 +18,8 @@ export type TestingRequestInput = {
   seeksAbcacCredential: boolean;
   credentialLevel: string;
   azbbheApproved: boolean;
+  /** AZBBHE applicant or license number — required when azbbheApproved. */
+  azbbheReference?: string;
   payingForOther: boolean;
   testerFirstName: string;
   testerLastName: string;
@@ -69,6 +72,14 @@ export async function createTestingRequest(input: TestingRequestInput): Promise<
   if (input.testingMode === "in_person" && !clean(input.testingLocation)) {
     return { ok: false, error: "Enter your preferred in-person testing area." };
   }
+  // AZBBHE approval can no longer be purely self-reported: ABCAC has to be able
+  // to confirm it before pre-registering a licensure candidate with SMT. The
+  // approval letter itself is uploaded by attachAzbbheLetter below, once this
+  // row exists and the upload has a request id to live under.
+  const azbbheReference = clean(input.azbbheReference ?? "");
+  if (input.azbbheApproved && !azbbheReference) {
+    return { ok: false, error: "Enter your AZBBHE applicant or license number." };
+  }
 
   const admin = createSupabaseAdminClient();
   const { data, error } = await admin.from("testing_requests").insert({
@@ -85,6 +96,7 @@ export async function createTestingRequest(input: TestingRequestInput): Promise<
     seeks_abcac_credential: input.seeksAbcacCredential,
     credential_level: input.seeksAbcacCredential ? input.credentialLevel : null,
     azbbhe_approved: input.azbbheApproved,
+    azbbhe_reference: input.azbbheApproved ? azbbheReference : null,
     paying_for_other: input.payingForOther,
     tester_first_name: tester.firstName,
     tester_last_name: tester.lastName,
@@ -97,7 +109,7 @@ export async function createTestingRequest(input: TestingRequestInput): Promise<
       : null,
   }).select("id").single();
 
-  if (error || !data) return { ok: false, error: error?.message ?? "Could not save your request." };
+  if (error || !data) return { ok: false, error: logAndMask("createTestingRequest", error ?? "insert returned no row") };
   return { ok: true, id: data.id };
 }
 
@@ -111,5 +123,28 @@ export async function attachTestingDocuments(id: string, documents: SupportingDo
 
   const admin = createSupabaseAdminClient();
   const { error } = await admin.from("testing_requests").update({ supporting_documents: cleanDocuments }).eq("id", id).eq("member_id", memberId);
-  return error ? { ok: false, error: error.message } : { ok: true };
+  return error ? { ok: false, error: logAndMask("attachTestingDocuments", error) } : { ok: true };
+}
+
+/**
+ * Record the member's uploaded AZBBHE approval-to-test letter on their own
+ * request. The file lives in the private `member-documents` bucket under the
+ * member's own folder, so staff view it by signed URL and nothing is ever
+ * served publicly. Scoped to the signed-in member and to a path inside their
+ * own folder, so one member can never attach a file to another's request.
+ */
+export async function attachAzbbheLetter(id: string, letter: SupportingDocument): Promise<{ ok: boolean; error?: string }> {
+  const memberId = await requireUserId();
+  const name = letter.name.trim().slice(0, 255);
+  if (!name || !letter.path.startsWith(`${memberId}/testing/${id}/`)) {
+    return { ok: false, error: "Invalid AZBBHE approval letter upload." };
+  }
+
+  const admin = createSupabaseAdminClient();
+  const { error } = await admin
+    .from("testing_requests")
+    .update({ azbbhe_letter_path: letter.path, azbbhe_letter_name: name })
+    .eq("id", id)
+    .eq("member_id", memberId);
+  return error ? { ok: false, error: logAndMask("attachAzbbheLetter", error) } : { ok: true };
 }
