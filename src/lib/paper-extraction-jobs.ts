@@ -106,6 +106,42 @@ export const PAPER_EXTRACTION_ERROR_COPY: Record<PaperExtractionJobErrorCode, st
     "Something went wrong while reading your packet. Your upload is safe — please try again, and contact ABCAC if it keeps happening.",
 };
 
+/**
+ * What a member reads when the JOB TABLE ITSELF could not be read.
+ *
+ * Not one of the maps above: those are statuses and failure codes read OFF a
+ * row, and this is the case where there is no row to read anything off. The
+ * shape is THREAD_LOAD_ERROR_STAFF's (src/lib/application-threads-server.ts),
+ * in the member's voice: say that nothing is being shown rather than
+ * everything, say IN SO MANY WORDS what must not be concluded from it, and
+ * give the one safe next step.
+ *
+ * It must never tell the member to upload their packet again. That sentence is
+ * what the three actions below used to print over a read that did not answer,
+ * and a member who follows it files a SECOND extraction job against the same
+ * scan — a second full model read of a 15-30 page packet, paid for, for a file
+ * that was sitting there the whole time.
+ */
+export const PAPER_EXTRACTION_READ_ERROR =
+  "We could not check on the reading of your uploaded packet just now, so this is showing nothing about it "
+  + "rather than where it got to. This is not a statement that your upload is missing — your file is still "
+  + "saved exactly as you left it. Please refresh in a moment rather than uploading your packet again, and "
+  + "contact ABCAC if it keeps happening.";
+
+/**
+ * Said when a REFRESH read did not answer, beside the status that was read
+ * earlier in the same request.
+ *
+ * The two refresh reads below re-read a row this request has already read once,
+ * to pick up a change made in between. Falling back to the row already in hand
+ * is honest — it came out of the database on this request — but it may predate
+ * that change, and a panel that is a moment stale must not be presented as
+ * fresh.
+ */
+export const PAPER_EXTRACTION_STALE_REFRESH =
+  "What you see here may be a moment out of date: we could not re-check your packet after that. "
+  + "Refresh this page to catch it up — your upload is saved either way.";
+
 /** Failures worth offering a retry for (the rest need ABCAC or a new file). */
 export const PAPER_EXTRACTION_RETRYABLE: PaperExtractionJobErrorCode[] = [
   "download_error",
@@ -205,6 +241,64 @@ export function toPaperExtractionJobView(row: PaperExtractionJobRow): PaperExtra
   };
 }
 
+/**
+ * A job read, with the one bit a bare `PaperExtractionJobRow | null` throws
+ * away: WHETHER THE READ ANSWERED.
+ *
+ * supabase-js RESOLVES a failed query. `const { data } = await
+ * admin.from(...).select(...)` throws nothing and discards `error` entirely —
+ * postgrest-js only throws under `throwOnError`, which this repo never sets —
+ * so an enclosing try/catch never sees it either. A failed select answers
+ * `data: null`, and `maybeSingle()` with zero rows answers `data: null, error:
+ * null`. Both readers below used to log their bound error and then `return
+ * null`, which is the SAME value they return when the member genuinely has no
+ * job: every caller was told "there is no reading for this packet" when the
+ * truth was "nobody could read the jobs table".
+ *
+ * `unreadable: string[]` is this repo's shape for that (src/lib/admin-read-truth.ts,
+ * `ThreadReadReport` in src/lib/application-threads-server.ts, `unreadable` in
+ * src/lib/assistant/member-tools.ts): ALWAYS present, `[]` when the read
+ * answered, never optional — because a field a caller can forget to look at
+ * defaults to "probably fine", which is the exact mistake this type exists to
+ * stop.
+ */
+export type PaperExtractionJobRead = {
+  /**
+   * The job row, or null. Null means "there is no such job" ONLY when
+   * `unreadable` is empty.
+   */
+  row: PaperExtractionJobRow | null;
+  /**
+   * The surfaces whose read did not answer: `[]` or `[PAPER_EXTRACTION_TABLE]`.
+   * The entry IS the exported table name, so the key a caller matches on and
+   * the table it names cannot drift — the same reason
+   * `listThreadMessages` reports `[APPLICATION_MESSAGES_TABLE]`.
+   */
+  unreadable: string[];
+};
+
+/**
+ * What a caller that never read the table must be handed.
+ *
+ * The default is the REFUSING state, not an empty-but-fine one, so a future
+ * caller that forgets to do the read cannot be handed "this member has no
+ * reading" as though it had been checked. Same reason as `CYCLE_NOT_READ` in
+ * src/components/admin/issue-cert-form.tsx.
+ *
+ * Both readers return this one object, so nothing may MUTATE its `unreadable`
+ * — a caller that merges surfaces pushes onto its own list, as
+ * /account/forms/page.tsx does.
+ */
+export const PAPER_EXTRACTION_JOB_NOT_READ: PaperExtractionJobRead = {
+  row: null,
+  unreadable: [PAPER_EXTRACTION_TABLE],
+};
+
+/** True when the jobs table could not be READ — not "there is no such job". */
+export function paperExtractionJobUnreadable(read: { unreadable: string[] }): boolean {
+  return read.unreadable.includes(PAPER_EXTRACTION_TABLE);
+}
+
 const JOB_COLUMNS =
   "id,member_id,application_id,workflow_key,form_keys,storage_bucket,storage_path,file_name,status,error_code,attempts,model_version,result,usage,started_at,finished_at,applied_at,applied_fields,created_at";
 
@@ -216,11 +310,17 @@ const JOB_COLUMNS =
  * wins, otherwise the newest unlinked one for the same workflow (which is the
  * reading the member just started on this page). A job linked to a different
  * packet is never shown here.
+ *
+ * `{ row: null, unreadable: [] }` is "this member has no reading for this
+ * packet" and `{ row: null, unreadable: [PAPER_EXTRACTION_TABLE] }` is "nobody
+ * could read the jobs table". The caller must tell those apart: the first is
+ * the ordinary state of every member who has not uploaded a scan, and the
+ * second must never be rendered as it.
  */
 export async function latestPaperExtractionJob(
   admin: SupabaseClient,
   { memberId, applicationId, workflowKey }: { memberId: string; applicationId?: string | null; workflowKey: string },
-): Promise<PaperExtractionJobRow | null> {
+): Promise<PaperExtractionJobRead> {
   const { data, error } = await admin
     .from(PAPER_EXTRACTION_TABLE)
     .select(JOB_COLUMNS)
@@ -230,30 +330,42 @@ export async function latestPaperExtractionJob(
     .limit(5);
   if (error) {
     console.error(`[paper-extraction:latest-job] ${describeError(error)}`);
-    return null;
+    return PAPER_EXTRACTION_JOB_NOT_READ;
   }
+  // `data ?? []` ONLY on the success branch. A failed select answers
+  // `data: null`, and coalescing that to an empty list is where a refused read
+  // becomes "you have uploaded nothing".
   const rows = (Array.isArray(data) ? data : []) as PaperExtractionJobRow[];
-  return (
-    (applicationId ? rows.find((row) => row.application_id === applicationId) : undefined) ??
-    rows.find((row) => !row.application_id) ??
-    null
-  );
+  return {
+    row:
+      (applicationId ? rows.find((row) => row.application_id === applicationId) : undefined) ??
+      rows.find((row) => !row.application_id) ??
+      null,
+    unreadable: [],
+  };
 }
 
-/** One job by id, scoped to its owner. */
+/**
+ * One job by id, scoped to its owner.
+ *
+ * `maybeSingle()` answers `data: null, error: null` for zero rows and
+ * `data: null, error` for a failure, so the bound error is the ONLY thing that
+ * separates "this member has no such job" from "the read did not answer". The
+ * caller gets both halves and cannot collapse them by accident.
+ */
 export async function loadPaperExtractionJob(
   admin: SupabaseClient,
   jobId: string,
   memberId?: string,
-): Promise<PaperExtractionJobRow | null> {
+): Promise<PaperExtractionJobRead> {
   let query = admin.from(PAPER_EXTRACTION_TABLE).select(JOB_COLUMNS).eq("id", jobId);
   if (memberId) query = query.eq("member_id", memberId);
   const { data, error } = await query.maybeSingle();
   if (error) {
     console.error(`[paper-extraction:load-job] ${describeError(error)}`);
-    return null;
+    return PAPER_EXTRACTION_JOB_NOT_READ;
   }
-  return (data as PaperExtractionJobRow | null) ?? null;
+  return { row: (data as PaperExtractionJobRow | null) ?? null, unreadable: [] };
 }
 
 /** `true` when this job has no worker on it and may be (re)started. */
@@ -299,7 +411,15 @@ export async function runPaperExtractionJob(
   admin: SupabaseClient,
   { jobId, token }: { jobId: string; token?: string },
 ): Promise<RunJobOutcome> {
-  const row = await loadPaperExtractionJob(admin, jobId);
+  // 'not_found' is a CLAIM about the row, and the worker route turns it into a
+  // 404. A read that did not answer is not that claim: the row is very likely
+  // there, still 'queued', with the member's scan beside it. So the two part
+  // here — `job_error` leaves the row exactly as it is, which is what lets the
+  // member's next status poll re-arm and re-kick it instead of the upload being
+  // declared non-existent.
+  const read = await loadPaperExtractionJob(admin, jobId);
+  if (paperExtractionJobUnreadable(read)) return { ok: false, jobId, code: "job_error" };
+  const row = read.row;
   if (!row) return { ok: false, jobId, code: "not_found" };
 
   // The worker is reached over HTTP, so it authenticates the job: either the
