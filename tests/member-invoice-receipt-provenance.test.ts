@@ -82,7 +82,7 @@ import {
 } from "@/lib/member-invoice-receipt";
 import { MEMBER_LOAD_ERROR } from "@/lib/member-safe-error";
 import { adminReceiptRefusal } from "@/lib/admin-payment-provenance";
-import { memberTotalPaidCents } from "@/lib/figures";
+import { memberTotalPaidCents, REAL_STRIPE_ID_PREFIXES } from "@/lib/figures";
 import { ReceiptDownload } from "@/components/receipt-download";
 import { PayInvoiceButton } from "@/components/pay-invoice-button";
 import InvoicesPage from "@/app/(portal)/account/invoices/page";
@@ -134,6 +134,16 @@ const REAL_CASES: { label: string; ids: Record<string, string> }[] = [
   { label: "ch_… historical charge", ids: { stripe_session_id: HISTORY_CHARGE } },
   { label: "in_… subscription renewal invoice", ids: { stripe_session_id: RENEWAL_INVOICE } },
   { label: "both columns stamped, as a portal payment ends up", ids: { stripe_session_id: "cs_test_a1b2c3d4", stripe_payment_intent: "pi_3Qa1b2C3d4E5f6" } },
+  // The three shapes this fixture was missing. All three are REAL money, and
+  // `stripe_history:` is the one that matters most: it is the synthetic id the
+  // 183-charge pre-portal import writes, i.e. the bulk of the money this board
+  // has ever collected. A rule narrowed to the five Checkout/charge prefixes
+  // above would refuse a receipt for every one of those charges, and nothing
+  // here would have failed. The test below pins this list to figures.ts so the
+  // next prefix added there cannot be left untested either.
+  { label: "py_… non-card / legacy charge", ids: { stripe_session_id: "py_1Ab2Cd3Ef4Gh5I" } },
+  { label: "evt_… webhook event id", ids: { stripe_session_id: "evt_1Ab2Cd3Ef4Gh5I" } },
+  { label: "stripe_history:… synthetic id from the 183-charge import", ids: { stripe_session_id: "stripe_history:2019-04-11:ch_1Ab2Cd" } },
 ];
 
 // ── Tree walking ────────────────────────────────────────────────────────────
@@ -251,6 +261,26 @@ describe("memberInvoiceReceiptRefusal", () => {
       expect(memberInvoiceReceiptRefused(invoice(ids)), label).toBe(false);
       expect(memberInvoiceReceiptRefusal(invoice(ids)), label).toBeNull();
     }
+  });
+
+  it("exercises EVERY real prefix figures.ts recognises — no real shape is untested", () => {
+    // Guards the direction that costs a member their proof of payment. The
+    // fixture above claimed to cover "every real shape" while missing three of
+    // the eight, so a rule narrowed to the other five would have refused real
+    // money with the whole suite still green. Reading the list from the source
+    // of truth makes that impossible to reintroduce.
+    const covered = REAL_CASES.flatMap(({ ids }) => Object.values(ids));
+    for (const prefix of REAL_STRIPE_ID_PREFIXES) {
+      const hit = covered.filter((id) => id.startsWith(prefix));
+      expect(hit.length, `no REAL_CASES entry exercises the real prefix ${prefix}`).toBeGreaterThan(0);
+      for (const id of hit) {
+        expect(memberInvoiceReceiptRefused(invoice({ stripe_session_id: id })), id).toBe(false);
+        expect(memberInvoiceReceiptRefused(invoice({ stripe_payment_intent: id })), id).toBe(false);
+      }
+    }
+    // Non-vacuous: the list is the real one and has every prefix in it.
+    expect(REAL_STRIPE_ID_PREFIXES.length).toBe(8);
+    expect([...REAL_STRIPE_ID_PREFIXES]).toContain("stripe_history:");
   });
 
   it("allows a hand-marked invoice carrying no reference at all", () => {
