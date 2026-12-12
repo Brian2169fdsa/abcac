@@ -1,11 +1,22 @@
 // ABCAC — presentation helpers for the content engine dashboard.
 //
-// The shared formatDateTime() in src/lib/format.ts renders in the SERVER's
-// timezone, which on Vercel is UTC. Every date in this feature is a wall-clock
-// time in content_settings.timezone (America/Phoenix by default), so a blog
-// article scheduled for Tuesday 8:00 AM would read "Tuesday 3:00 PM" through
-// that helper. These formatters take the zone explicitly instead.
+// TIME ZONE. @/lib/format is the project's date module and the only place the
+// display zone is named (workstream J); nothing here names a zone literal or
+// calls toLocale*, and the `timeZone` argument defaults to that module's
+// DISPLAY_TIME_ZONE. The content engine threads content_settings.timezone
+// through instead of hard-coding it, because the PLANNER has to compute slots
+// in that zone — the two agree, since the column defaults to DISPLAY_TIME_ZONE.
+//
+// These exist alongside @/lib/format rather than duplicating it, for three
+// things it does not cover:
+//   • weekday-prefixed labels ("Tue, Dec 15"), which a calendar grid needs and
+//     formatDateShort ("Dec 15") does not give;
+//   • the "YYYY-MM-DDTHH:mm" value a datetime-local input requires, which is a
+//     machine format rather than a rendered date;
+//   • the zone's short abbreviation, for labelling a time field.
+// If these would rather live in @/lib/format itself, moving them is small.
 
+import { DISPLAY_LOCALE, DISPLAY_TIME_ZONE } from "@/lib/format";
 import { PLATFORMS, STATUSES } from "./types";
 import type { ContentStatus, Platform } from "./types";
 
@@ -80,7 +91,7 @@ function formatter(timeZone: string, options: Intl.DateTimeFormatOptions, key: s
   const cacheKey = `${key}|${timeZone}`;
   let f = cache.get(cacheKey);
   if (!f) {
-    f = new Intl.DateTimeFormat("en-US", { timeZone, ...options });
+    f = new Intl.DateTimeFormat(DISPLAY_LOCALE, { timeZone, ...options });
     cache.set(cacheKey, f);
   }
   return f;
@@ -93,14 +104,14 @@ const asDate = (value: string | Date | null): Date | null => {
 };
 
 /** "8:00 AM" in the engine's zone. */
-export function zonedTime(value: string | Date | null, timeZone: string): string {
+export function zonedTime(value: string | Date | null, timeZone: string = DISPLAY_TIME_ZONE): string {
   const d = asDate(value);
   if (!d) return "—";
   return formatter(timeZone, { hour: "numeric", minute: "2-digit" }, "time").format(d);
 }
 
 /** "Tue, Dec 15" in the engine's zone. */
-export function zonedDate(value: string | Date | null, timeZone: string): string {
+export function zonedDate(value: string | Date | null, timeZone: string = DISPLAY_TIME_ZONE): string {
   const d = asDate(value);
   if (!d) return "—";
   return formatter(
@@ -111,7 +122,7 @@ export function zonedDate(value: string | Date | null, timeZone: string): string
 }
 
 /** "Tue, Dec 15, 8:00 AM" in the engine's zone. */
-export function zonedDateTime(value: string | Date | null, timeZone: string): string {
+export function zonedDateTime(value: string | Date | null, timeZone: string = DISPLAY_TIME_ZONE): string {
   const d = asDate(value);
   if (!d) return "—";
   return formatter(
@@ -122,7 +133,7 @@ export function zonedDateTime(value: string | Date | null, timeZone: string): st
 }
 
 /** "December 2026" — a calendar month heading. */
-export function zonedMonthLabel(value: string | Date | null, timeZone: string): string {
+export function zonedMonthLabel(value: string | Date | null, timeZone: string = DISPLAY_TIME_ZONE): string {
   const d = asDate(value);
   if (!d) return "—";
   return formatter(timeZone, { month: "long", year: "numeric" }, "month").format(d);
@@ -133,7 +144,7 @@ export function zonedMonthLabel(value: string | Date | null, timeZone: string): 
  * expressed in the engine's zone — so the reschedule form opens showing the
  * Phoenix time staff actually see on the calendar, not a UTC one.
  */
-export function toLocalInputValue(value: string | Date | null, timeZone: string): string {
+export function toLocalInputValue(value: string | Date | null, timeZone: string = DISPLAY_TIME_ZONE): string {
   const d = asDate(value);
   if (!d) return "";
   const parts = formatter(
@@ -156,7 +167,10 @@ export function toLocalInputValue(value: string | Date | null, timeZone: string)
 }
 
 /** Short abbreviation of the zone, e.g. "MST", for labelling a time input. */
-export function zoneAbbreviation(timeZone: string, at: Date = new Date()): string {
+export function zoneAbbreviation(
+  timeZone: string = DISPLAY_TIME_ZONE,
+  at: Date = new Date(),
+): string {
   const parts = formatter(timeZone, { timeZoneName: "short" }, "zone").formatToParts(at);
   return parts.find((p) => p.type === "timeZoneName")?.value ?? timeZone;
 }

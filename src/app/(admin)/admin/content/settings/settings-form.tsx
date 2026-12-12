@@ -6,12 +6,15 @@
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
+import { DISPLAY_TIME_ZONE } from "@/lib/format";
 import { updateContentSettings, type ContentSettingsInput } from "../actions";
 
 const MESSAGES: Record<string, string> = {
   unauthorized: "Your session has expired — sign in again.",
   forbidden: "Only ABCAC staff can change these settings.",
-  invalid_timezone: "That is not a time zone this server recognises (for example America/Phoenix).",
+  // The example comes from @/lib/format, which is the only place the zone is
+  // named (see the "names America/Phoenix in exactly one place" guard).
+  invalid_timezone: `That is not a time zone this server recognises (for example ${DISPLAY_TIME_ZONE}).`,
   invalid_gap: "The no-repeat window must be between 0 and 365 days.",
   invalid_horizon: "The planning horizon must be between 1 and 730 days.",
   invalid_email: "That does not look like an email address.",
