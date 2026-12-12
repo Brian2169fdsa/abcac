@@ -1,5 +1,6 @@
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { isAdminRole } from "@/lib/auth/roles";
+import { AUDIT_LOG_SELECT } from "@/lib/audit-log";
 import {
   parseFilters,
   applyScalarFilters,
@@ -44,7 +45,7 @@ export async function GET(req: Request) {
   const query = applyScalarFilters(
     sb
       .from("admin_audit_log")
-      .select("*, profiles(first_name,last_name,email)")
+      .select(AUDIT_LOG_SELECT)
       .or(AUTOMATION_SCOPE_OR)
       .order("created_at", { ascending: false })
       .limit(EXPORT_ROW_CAP),

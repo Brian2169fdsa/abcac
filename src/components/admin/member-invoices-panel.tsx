@@ -1,4 +1,5 @@
 import { InvoicesStatusChip } from "@/components/account/invoices-status-chip";
+import { formatDate as fmt } from "@/lib/format";
 
 /**
  * ADMIN MIRROR — the member's Invoices & Payments exactly as they see them on
@@ -26,9 +27,6 @@ export interface MemberPayment {
   created_at: string | null;
 }
 
-function fmt(d: string | null) {
-  return d ? new Date(d).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" }) : "—";
-}
 function money(c: number | null | undefined) {
   return "$" + ((c ?? 0) / 100).toFixed(2);
 }

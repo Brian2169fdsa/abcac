@@ -5,6 +5,7 @@ import { PayInvoiceButton } from "@/components/pay-invoice-button";
 import { ReceiptDownload } from "@/components/receipt-download";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { InvoicesStatusChip } from "@/components/account/invoices-status-chip";
+import { formatDate as fmt } from "@/lib/format";
 
 export const metadata = { title: "Invoices" };
 export const dynamic = "force-dynamic";
@@ -16,9 +17,6 @@ interface Invoice {
 interface Payment {
   id: string; product_name: string | null; amount_cents: number | null;
   status: string | null; created_at: string | null; stripe_session_id: string | null; mode: string | null;
-}
-function fmt(d: string | null) {
-  return d ? new Date(d).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" }) : "—";
 }
 function money(c: number | null) { return "$" + ((c ?? 0) / 100).toFixed(2); }
 function isPaid(status: string | null) { return status === "paid"; }

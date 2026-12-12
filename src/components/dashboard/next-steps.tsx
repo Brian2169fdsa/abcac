@@ -1,5 +1,6 @@
 import Link from "next/link";
 import type { PlanStep, PlanStatus } from "@/lib/member-plan";
+import { formatDate as fmtDate } from "@/lib/format";
 
 /**
  * "Your Next Steps" — a guided checklist/timeline of cards on the home
@@ -8,14 +9,6 @@ import type { PlanStep, PlanStatus } from "@/lib/member-plan";
  * overdue highlight), and a CTA link. When every step is done, a friendly
  * "all caught up" state is shown.
  */
-
-function fmtDate(d: string) {
-  return new Date(d).toLocaleDateString("en-US", {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-  });
-}
 
 function daysUntil(d: string) {
   return Math.ceil((new Date(d).getTime() - Date.now()) / 86_400_000);

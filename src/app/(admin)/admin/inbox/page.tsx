@@ -1,4 +1,5 @@
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { formatDateTimeWithYear as fmt } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
@@ -10,18 +11,6 @@ interface ContactMessageRow {
   phone: string | null;
   message: string | null;
   created_at: string | null;
-}
-
-function fmt(d: string | null) {
-  return d
-    ? new Date(d).toLocaleString("en-US", {
-        year: "numeric",
-        month: "short",
-        day: "numeric",
-        hour: "numeric",
-        minute: "2-digit",
-      })
-    : "—";
 }
 
 export default async function AdminInbox() {

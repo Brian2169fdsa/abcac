@@ -3,9 +3,9 @@ import { ApplyCertSyncButton } from "@/components/admin/apply-cert-sync-button";
 import Link from "next/link";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { parseStoredCertSyncPlan } from "@/lib/automation/workflows/cert-sync-apply";
+import { formatDate as fmt } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
-function fmt(d: string | null) { return d ? new Date(d).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" }) : "—"; }
 function title(s: string | null) { return (s ?? "").replace(/_/g, " ").replace(/\b\w/g, (l) => l.toUpperCase()); }
 
 function syncDetails(notes: string | null) {

@@ -371,6 +371,23 @@ export async function POST(req: Request) {
       ...(product.mode === "subscription" ? { subscription_data: { metadata: checkoutMetadata } } : {}),
     });
     await admin.from("payment_submissions").update({ status: "checkout_created", stripe_session_id: session.id }).eq("id", paymentSubmission.id);
+    // Stamp the Checkout session on the exam request itself, not only on the
+    // intake row, so Admin → Exam Pre-Registration shows a session id the
+    // moment checkout opens (it used to read "Stripe session: —" until the
+    // webhook landed, leaving staff unable to match a payment to a request).
+    // Best effort: a failed stamp must never stop the member paying, and the
+    // webhook re-writes the same value when it marks the request paid.
+    if (testingRequest) {
+      try {
+        await admin.from("testing_requests")
+          .update({ stripe_session_id: session.id })
+          .eq("id", testingRequest.id)
+          .eq("member_id", memberId)
+          .eq("status", "awaiting_payment");
+      } catch (stampError) {
+        console.error("testing request session stamp skipped", stampError);
+      }
+    }
     return NextResponse.json({ url: session.url });
   } catch (error) {
     console.error("checkout error", error);

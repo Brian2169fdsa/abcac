@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState, useCallback } from "react";
 import { Loader2 } from "lucide-react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
+import { formatDateTime } from "@/lib/format";
 
 export interface AdminMessage {
   id: string;
@@ -33,9 +34,7 @@ const field =
   "h-11 w-full rounded-lg border border-line bg-bg px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";
 
 function fmt(d: string | null) {
-  return d
-    ? new Date(d).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
-    : "";
+  return formatDateTime(d, "");
 }
 
 export function AdminMessaging({

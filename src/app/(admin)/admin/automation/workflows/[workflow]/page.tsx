@@ -3,7 +3,7 @@ import { notFound } from "next/navigation";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { isKnownWorkflow, workflowMeta } from "@/lib/automation/catalog";
 import { getWorkflowAnalytics } from "@/lib/automation/analytics";
-import { formatDuration, formatPercent, formatCompact } from "@/lib/format";
+import { formatDuration, formatPercent, formatCompact, formatDateShort as shortDate } from "@/lib/format";
 import { StatCard, StatCardRow, BarChart, type BarDatum } from "@/components/agent/charts";
 import { AutomationTabs } from "../../automation-tabs";
 import {
@@ -27,12 +27,6 @@ export const dynamic = "force-dynamic";
 // analytics compute layer (getWorkflowAnalytics) and the shared run badges.
 
 const RECENT_RUN_LIMIT = 20;
-
-/** Short "Jun 10" axis label for a YYYY-MM-DD daily bucket. */
-function shortDate(isoDay: string): string {
-  const d = new Date(`${isoDay}T00:00:00Z`);
-  return d.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
-}
 
 export default async function WorkflowDrilldownPage({
   params,

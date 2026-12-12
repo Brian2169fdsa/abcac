@@ -2,6 +2,7 @@
 
 import { Button } from "@/components/ui/button";
 import { siteConfig } from "@/lib/site-config";
+import { formatDateLong as fmtDate } from "@/lib/format";
 
 export interface ReceiptData {
   /** Invoice number or payment reference shown on the receipt. */
@@ -25,13 +26,6 @@ function esc(value: string | null | undefined): string {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
-}
-
-function fmtDate(d: string | null | undefined): string {
-  if (!d) return "—";
-  const date = new Date(d);
-  if (Number.isNaN(date.getTime())) return "—";
-  return date.toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" });
 }
 
 function money(c: number | null | undefined): string {

@@ -12,6 +12,7 @@ import {
 } from "@/components/agent/charts";
 import type { ComplianceResult } from "@/lib/ceu-compliance";
 import type { MemberTask } from "@/components/dashboard/member-tasks-card";
+import { formatDate as fmtDue } from "@/lib/format";
 
 // ── Priority display helpers ───────────────────────────────────────────────
 
@@ -38,14 +39,6 @@ const PRIORITY_ICON: Record<Priority, React.ReactNode> = {
 /** member_tasks stores low / normal / high — anything unknown reads as medium. */
 function priorityOf(value: string | null): Priority {
   return value === "high" ? "high" : value === "low" ? "low" : "medium";
-}
-
-function fmtDue(d: string): string {
-  return new Date(d).toLocaleDateString("en-US", {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-  });
 }
 
 function hoursLabel(n: number): string {
