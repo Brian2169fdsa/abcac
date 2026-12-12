@@ -1484,6 +1484,8 @@ export const PAGE_MAP: readonly PageMapEntry[] = [
       "src/app/sign/application/[token]/page.tsx",
       "src/lib/digital-form-types.ts",
       "src/lib/form-library.ts",
+      "src/lib/member-safe-error.ts",
+      "src/lib/signer-invitation.ts",
       "src/lib/site-config.ts",
       "src/lib/supabase/server.ts"
     ]

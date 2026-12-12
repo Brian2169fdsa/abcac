@@ -33,6 +33,35 @@ export const SIGNER_REQUEST_UNREADABLE =
 /** The read succeeded and found nothing on this account. */
 export const SIGNER_REQUEST_NOT_FOUND = "That signer invitation is not on your application.";
 
+/* ── THE SIGNER'S OWN PAGE ──────────────────────────────────────────────────
+ * The two sentences above are written to the MEMBER, who owns the invitation
+ * and can try again from their portal. The signer is a supervisor or employer
+ * who has only an emailed link, cannot retry anything, and has no account —
+ * so they need their own words. Telling them "your invitation is not on your
+ * application" would be meaningless, and a 404 (what this page did) tells them
+ * the invitation does not exist, which is the one thing that is NOT known when
+ * the read failed.
+ */
+
+/** /sign/application/<token> could not read the request. NOT "no such token". */
+export const SIGNER_PAGE_UNREADABLE_TITLE = "We could not open this request just now";
+export const SIGNER_PAGE_UNREADABLE_BODY =
+  "There is nothing wrong with your link. Something on our side could not be reached, so please "
+  + "refresh this page in a moment. If it keeps happening, contact ABCAC and we will sort it out.";
+
+/**
+ * The token resolved to a request whose form this build does not have.
+ *
+ * A separate state from both of the above: the row was read, so the link is
+ * genuine, but `getFormDefinition` returned nothing for its `form_key`. That is
+ * a fault on our side, not an expired or fake link, and the signer must not be
+ * sent away believing their invitation was withdrawn.
+ */
+export const SIGNER_PAGE_FORM_MISSING_TITLE = "This form is not available right now";
+export const SIGNER_PAGE_FORM_MISSING_BODY =
+  "Your link is valid, but we could not load the form it points to. Please contact ABCAC so we can "
+  + "send you a working link — you do not need to do anything else.";
+
 /** Signed sections are final: neither withdrawing nor re-inviting may touch them. */
 export const SIGNER_ALREADY_SIGNED = "This signer has already submitted their section.";
 
