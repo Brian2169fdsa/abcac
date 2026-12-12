@@ -10,6 +10,12 @@ import {
   type RenewalStage,
 } from "@/lib/renewals";
 import {
+  FEE_STATUS_META,
+  feeStatusFor,
+  feeStatusForRecords,
+  type FeeStatus,
+} from "@/lib/payment-linkage";
+import {
   parseStageFilter,
   rowsForStage,
   stageTabs,
@@ -69,6 +75,53 @@ export default async function AdminRenewalsPage({
   ]);
 
   const certs = (certsData.data ?? []) as CertInput[];
+
+  // ── Fee status staff can see on the row ────────────────────────────────────
+  //
+  // The pipeline's "Renewal invoice" column only knows about a manually issued
+  // invoice, so a member who renewed by paying the fee through the portal
+  // showed a dash where staff needed to read a fee decision. This resolves the
+  // member's most recent renewal APPLICATION and the intake rows linked to it,
+  // which is where a portal renewal fee is actually recorded.
+  //
+  // Display only: it adds a column and changes none of the pipeline figures
+  // above (outstanding / collected renewal revenue are computed by
+  // buildRenewalPipeline from invoices exactly as before).
+  const { data: renewalApplicationsData } = await sb
+    .from("applications")
+    .select("id,member_id,submitted_at,stripe_session_id")
+    .eq("app_type", "renewal")
+    .neq("status", "draft")
+    .order("submitted_at", { ascending: false });
+  const renewalApplications = (renewalApplicationsData ?? []) as Array<{
+    id: string; member_id: string | null; submitted_at: string | null; stripe_session_id: string | null;
+  }>;
+
+  // Newest renewal application per member (the list is already newest-first).
+  const renewalApplicationByMember = new Map<string, { id: string; stripe_session_id: string | null }>();
+  for (const application of renewalApplications) {
+    const memberId = application.member_id;
+    if (!memberId || renewalApplicationByMember.has(memberId)) continue;
+    renewalApplicationByMember.set(memberId, { id: application.id, stripe_session_id: application.stripe_session_id });
+  }
+
+  let renewalFeeByApplication = new Map<string, FeeStatus>();
+  if (renewalApplications.length) {
+    const { data: feeRows } = await sb
+      .from("payment_submissions")
+      .select("linked_record_id,status")
+      .eq("linked_record_type", "applications")
+      .in("linked_record_id", renewalApplications.map((application) => application.id));
+    renewalFeeByApplication = feeStatusForRecords(feeRows ?? []);
+  }
+
+  /** Fee status for a member's current renewal, or null when none is filed. */
+  function renewalFeeStatus(memberId: string): FeeStatus | null {
+    const application = renewalApplicationByMember.get(memberId);
+    if (!application) return null;
+    return feeStatusFor(renewalFeeByApplication, application.id);
+  }
+
   const selfServeRenewals: InvoiceInput[] = (renewalPaymentsData.data ?? []).map((payment: any) => ({
     member_id: payment.member_id,
     invoice_number: "Stripe checkout",
@@ -151,13 +204,14 @@ export default async function AdminRenewalsPage({
                 <th className="px-5 py-3">Expiration</th>
                 <th className="px-5 py-3">Stage</th>
                 <th className="px-5 py-3">Renewal invoice</th>
+                <th className="px-5 py-3">Fee</th>
                 <th className="px-5 py-3">Actions</th>
               </tr>
             </thead>
             <tbody>
               {rows.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="px-5 py-8 text-center text-muted">
+                  <td colSpan={7} className="px-5 py-8 text-center text-muted">
                     {filter === "all"
                       ? "No credentials in the actionable renewal pipeline."
                       : `No credentials in the “${STAGE_META[filter].label}” stage.`}
@@ -206,6 +260,24 @@ export default async function AdminRenewalsPage({
                       ) : (
                         <span className="text-muted">—</span>
                       )}
+                    </td>
+                    <td className="px-5 py-3">
+                      {(() => {
+                        const fee = renewalFeeStatus(r.memberId);
+                        if (!fee) {
+                          return (
+                            <span className="text-xs text-muted">No renewal filed</span>
+                          );
+                        }
+                        const meta = FEE_STATUS_META[fee];
+                        return (
+                          <span
+                            className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-semibold ${meta.tone}`}
+                          >
+                            {meta.label}
+                          </span>
+                        );
+                      })()}
                     </td>
                     <td className="px-5 py-3 whitespace-nowrap">
                       <Link

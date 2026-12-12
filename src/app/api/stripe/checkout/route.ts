@@ -10,7 +10,9 @@ import {
   applicationTypeForProduct,
   productRequiresApplication,
   productRequiresDedicatedWorkflow,
+  productRequiresHeldCertification,
 } from "@/lib/portal-routing";
+import { sessionStampTarget } from "@/lib/payment-linkage";
 
 export const runtime = "nodejs";
 
@@ -79,6 +81,49 @@ async function hasPaidSubmissionForRecord(
     return Boolean(data);
   } catch {
     return false;
+  }
+}
+
+/**
+ * Catalog items that only make sense for a member who already holds an ABCAC
+ * credential, and so must be refused at the API when they do not.
+ *
+ * The portal page gates the printed-certificate fee server-side already, but
+ * the page is not the only way in: a hand-crafted POST to this route could pay
+ * the $25 printing fee with no certificate on file to print, leaving staff a
+ * paid order they cannot fulfil and a refund to issue by hand.
+ *
+ * The rule itself is `productRequiresHeldCertification` in
+ * src/lib/portal-routing.ts, which the portal Payments page reads to decide
+ * whether to render the item at all. Both read that one function, so hiding a
+ * product on the page and refusing it at Checkout can never disagree, and the
+ * slug is named in exactly one place (PRINT_PRODUCT_SLUG).
+ */
+
+/**
+ * Does this member have an ABCAC certification on file?
+ *
+ * Deliberately ANY certification row, not only an `active` one: reprinting the
+ * certificate for a credential that has lapsed is a legitimate request, while a
+ * member who has never been certified has nothing to print. Fails OPEN on a
+ * query error for the same reason the duplicate guard does — a Supabase hiccup
+ * must not block a member who is entitled to buy.
+ */
+async function holdsAnyCertification(
+  admin: ReturnType<typeof createSupabaseAdminClient>,
+  memberId: string,
+): Promise<boolean> {
+  try {
+    const { data, error } = await admin
+      .from("certifications")
+      .select("id")
+      .eq("member_id", memberId)
+      .limit(1);
+    if (error) return true;
+    if (Array.isArray(data)) return data.length > 0;
+    return Boolean(data);
+  } catch {
+    return true;
   }
 }
 
@@ -248,6 +293,12 @@ export async function POST(req: Request) {
     );
   }
 
+  // A credential-dependent item (the printed certificate copy) needs a
+  // certificate to print. The portal page hides it; this refuses it.
+  if (productRequiresHeldCertification(product.slug) && !(await holdsAnyCertification(admin, memberId))) {
+    return NextResponse.json({ error: "certification_required" }, { status: 409 });
+  }
+
   if (productRequiresApplication(product.slug)) {
     if (formType !== "application_fee" || linkedRecordType !== "applications" || !linkedRecordId) {
       return NextResponse.json({ error: "application_required" }, { status: 409 });
@@ -371,21 +422,30 @@ export async function POST(req: Request) {
       ...(product.mode === "subscription" ? { subscription_data: { metadata: checkoutMetadata } } : {}),
     });
     await admin.from("payment_submissions").update({ status: "checkout_created", stripe_session_id: session.id }).eq("id", paymentSubmission.id);
-    // Stamp the Checkout session on the exam request itself, not only on the
-    // intake row, so Admin → Exam Pre-Registration shows a session id the
-    // moment checkout opens (it used to read "Stripe session: —" until the
-    // webhook landed, leaving staff unable to match a payment to a request).
-    // Best effort: a failed stamp must never stop the member paying, and the
-    // webhook re-writes the same value when it marks the request paid.
-    if (testingRequest) {
+    // Stamp the Checkout session on the WORKFLOW record itself, not only on the
+    // intake row, so the admin detail page for that record shows a session id
+    // the moment checkout opens. Admin → Exam Pre-Registration used to read
+    // "Stripe session: —" until the webhook landed; applications and invoices
+    // had nowhere to show one at all, which is the manual payment-to-paperwork
+    // matching the owner's operations review calls the biggest office task.
+    //
+    // Chunk 12 did this for the exam request; sessionStampTarget generalises
+    // the same rule to every payment type and keeps the exam request's status
+    // guard (`awaiting_payment`) exactly as it was.
+    //
+    // Best effort on purpose: a failed stamp must never stop the member paying,
+    // and the webhook re-writes the same value when it marks the record paid.
+    const stamp = sessionStampTarget(formType, linkedRecordType, linkedRecordId);
+    if (stamp) {
       try {
-        await admin.from("testing_requests")
+        let update = admin.from(stamp.table)
           .update({ stripe_session_id: session.id })
-          .eq("id", testingRequest.id)
-          .eq("member_id", memberId)
-          .eq("status", "awaiting_payment");
+          .eq("id", stamp.id);
+        if (stamp.scopeToMember) update = update.eq("member_id", memberId);
+        if (stamp.requireStatus) update = update.eq("status", stamp.requireStatus);
+        await update;
       } catch (stampError) {
-        console.error("testing request session stamp skipped", stampError);
+        console.error(`${stamp.table} session stamp skipped`, stampError);
       }
     }
     return NextResponse.json({ url: session.url });

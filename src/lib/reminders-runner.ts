@@ -31,7 +31,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { sendEmail } from "@/lib/email";
 import { computeReminders, type ReminderContext, type ReminderCertInput } from "@/lib/reminders";
 import { computeCompliance, requirementsFromSchedule, type CeuLike } from "@/lib/ceu-compliance";
-import { findScheduleFor, type CertSchedule } from "@/lib/schedules";
+import { CERT_SCHEDULE_SELECT, findScheduleFor, type CertSchedule } from "@/lib/schedules";
 import { recordReminderRun } from "@/lib/automation/reminders-bridge";
 import {
   planDelivery,
@@ -127,12 +127,13 @@ async function loadContext(
 
   // "Behind on hours" and "ABCAC has never published a number for this
   // credential" are different things, and only the first is worth an email.
-  // The chunk-14 work (migration 066) adds `status` to ComplianceResult, where
-  // "unknown" means the second; until that lands the field is absent, which
-  // reads as known and keeps today's behaviour. When 066 is merged, also widen
-  // the cert_schedules select below to schedules.ts's CERT_SCHEDULE_SELECT so
-  // the unpublished-requirement columns are actually fetched.
-  const ceuRequirementKnown = (compliance as { status?: string }).status !== "unknown";
+  // `status === "unknown"` is the second: migration 066 lets a cert_schedules
+  // requirement be NULL rather than silently reading as 40, and the schedule
+  // select above is CERT_SCHEDULE_SELECT so those columns are actually
+  // fetched. A credential with no published requirement therefore gets its
+  // renewal notice — the expiry date is not in doubt — but no CEU shortfall
+  // nudge, because there is no figure to be short of.
+  const ceuRequirementKnown = compliance.status !== "unknown";
 
   const certInputs: ReminderCertInput[] = certRows.map((c) => ({
     id: c.id,
@@ -180,7 +181,7 @@ export async function runRemindersForMembers(
   const today = new Date();
   const { data: scheds } = await admin
     .from("cert_schedules")
-    .select("credential_type, renewal_cycle_months, ceu_total_required, ceu_ethics_required, ceu_cultural_required, grace_period_days, notes");
+    .select(CERT_SCHEDULE_SELECT);
   const schedules = (scheds as CertSchedule[] | null) ?? [];
 
   let remindersSent = 0;

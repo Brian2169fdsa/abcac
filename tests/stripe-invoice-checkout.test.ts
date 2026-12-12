@@ -34,15 +34,16 @@ function fakeServer(user: { id: string; email?: string } | null) {
 
 // Admin client whose .from("invoices").select().eq().single() resolves to `invoice`.
 function fakeAdmin(invoice: Record<string, unknown> | null) {
-  const calls: { table: string; op: string; payload: unknown }[] = [];
+  const calls: { table: string; op: string; payload: unknown; filters: Array<{ col: string; val: unknown }> }[] = [];
   return {
     calls,
     from(table: string) {
       const b: Record<string, unknown> = {};
-      b.insert = (payload: unknown) => { calls.push({ table, op: "insert", payload }); return b; };
-      b.update = (payload: unknown) => { calls.push({ table, op: "update", payload }); return b; };
+      const filters: Array<{ col: string; val: unknown }> = [];
+      b.insert = (payload: unknown) => { calls.push({ table, op: "insert", payload, filters }); return b; };
+      b.update = (payload: unknown) => { calls.push({ table, op: "update", payload, filters }); return b; };
       b.select = () => b;
-      b.eq = () => b;
+      b.eq = (col: string, val: unknown) => { filters.push({ col, val }); return b; };
       b.single = async () => ({ data: table === "payment_submissions" ? { id: "ps-invoice" } : invoice, error: null });
       return b;
     },
@@ -164,6 +165,33 @@ describe("POST /api/stripe/invoice-checkout", () => {
     });
     expect(arg.success_url).toContain("/account/invoices?paid=1");
     expect(arg.cancel_url).toContain("/account/invoices");
+  });
+
+  it("stamps the Checkout session id on the invoice and its intake row", async () => {
+    // Staff need the Stripe reference from the moment the member clicks Pay,
+    // not only once the money lands — that is the difference between an
+    // invoice they can see is in flight and one that reads simply unpaid.
+    await POST(req({ invoice_id: "inv-1" }));
+    const admin = adminClient as ReturnType<typeof fakeAdmin>;
+
+    const submission = admin.calls.find((c) => c.table === "payment_submissions" && c.op === "update");
+    expect(submission!.payload).toMatchObject({ status: "checkout_created", stripe_session_id: "cs_invoice" });
+
+    const invoice = admin.calls.find((c) => c.table === "invoices" && c.op === "update");
+    expect(invoice, "the invoice must carry the Checkout session id").toBeTruthy();
+    expect(invoice!.payload).toEqual({ stripe_session_id: "cs_invoice" });
+    // Scoped to the paying member and to the status it was read in, so it can
+    // never touch an invoice staff voided while the member was in Checkout.
+    expect(invoice!.filters).toContainEqual({ col: "id", val: "inv-1" });
+    expect(invoice!.filters).toContainEqual({ col: "member_id", val: "user-1" });
+    expect(invoice!.filters).toContainEqual({ col: "status", val: "open" });
+  });
+
+  it("stamps no invoice when Stripe refuses the session", async () => {
+    sessionsCreate.mockRejectedValue(new Error("stripe down"));
+    await POST(req({ invoice_id: "inv-1" }));
+    const admin = adminClient as ReturnType<typeof fakeAdmin>;
+    expect(admin.calls.find((c) => c.table === "invoices" && c.op === "update")).toBeUndefined();
   });
 
   it("defaults currency to usd when the invoice has none", async () => {
