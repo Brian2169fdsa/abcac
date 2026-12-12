@@ -1,0 +1,241 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import { createSupabaseServerClient, createSupabaseAdminClient } from "@/lib/supabase/server";
+import { isAdminRole } from "@/lib/auth/roles";
+import { stripe, isStripeConfigured } from "@/lib/stripe";
+import {
+  recordRefundVoidIntent,
+  resolveRefundVoidRun,
+  REFUND_VOID_RULE_VERSION,
+  REFUND_VOID_WORKFLOW,
+} from "@/lib/automation/workflows/refund-void";
+
+// Admin-facing refund action for Admin → Finance → payment detail.
+//
+// This is the ONLY path that moves money out of ABCAC's Stripe account, and it
+// deliberately reuses the refund_void human gate rather than inventing a second
+// one: refund_void has no registry executor and its rule always escalates, so a
+// refund can only ever be issued by a human. That human decision is recorded as
+// an escalated automation run BEFORE the Stripe call and closed "approved"
+// (resolved_by = the admin) after it, so the console shows the same run history
+// an engine decision would have.
+//
+// Security follows the (admin) server-action pattern exactly:
+// requireCaller() re-reads portal_role from the cookie-bound session →
+// isAdminRole gate → createSupabaseAdminClient() (service role) write →
+// admin_audit_log → revalidatePath. The client never carries authorization.
+
+export type RefundResult =
+  | { ok: true; refundId: string; amountCents: number; full: boolean }
+  | { ok: false; error: string };
+
+const PAYMENT_PAGE = (id: string) => `/admin/finance/payments/${id}`;
+const FINANCE_PAGE = "/admin/finance";
+
+/** Stripe's accepted refund reasons. Anything else is rejected. */
+const REFUND_REASONS = ["requested_by_customer", "duplicate", "fraudulent"] as const;
+type RefundReason = (typeof REFUND_REASONS)[number];
+
+interface PaymentRow {
+  id: string;
+  member_id: string | null;
+  product_name: string | null;
+  amount_cents: number | null;
+  amount_refunded_cents: number | null;
+  currency: string | null;
+  status: string | null;
+  stripe_payment_intent: string | null;
+  stripe_charge_id: string | null;
+}
+
+/** Re-read the caller from the cookie session. Returns the user id + role. */
+async function requireCaller(): Promise<
+  | { ok: true; userId: string; role: string | null }
+  | { ok: false; error: string }
+> {
+  const sb = createSupabaseServerClient();
+  const {
+    data: { user },
+  } = await sb.auth.getUser();
+  if (!user) return { ok: false, error: "unauthorized" };
+  const { data: profile } = await sb
+    .from("profiles")
+    .select("portal_role")
+    .eq("id", user.id)
+    .maybeSingle();
+  return { ok: true, userId: user.id, role: profile?.portal_role ?? null };
+}
+
+/**
+ * Issue a Stripe refund against a recorded payment. ADMIN-GATED.
+ *
+ * `amount` is dollars; omit it (or pass null) to refund the full remaining
+ * amount. A partial refund is never recorded as a full one: the row keeps
+ * status "paid" with refund_status "partial", and only a refund that takes the
+ * refunded total to the charge amount moves it to status "refunded" — the same
+ * rule the `charge.refunded` webhook applies when Stripe confirms.
+ */
+export async function issueRefund(
+  paymentId: string,
+  input: { amount?: number | string | null; reason?: string | null; note?: string | null } = {},
+): Promise<RefundResult> {
+  if (!paymentId) return { ok: false, error: "bad_request" };
+
+  const reason: RefundReason = REFUND_REASONS.includes((input.reason ?? "") as RefundReason)
+    ? (input.reason as RefundReason)
+    : "requested_by_customer";
+  const note = (input.note ?? "").trim() || null;
+
+  // Requested amount in cents; null means "all that is left".
+  let requestedCents: number | null = null;
+  if (input.amount !== undefined && input.amount !== null && String(input.amount).trim() !== "") {
+    const amount = Number(input.amount);
+    if (!Number.isFinite(amount) || amount <= 0) return { ok: false, error: "bad_request" };
+    requestedCents = Math.round(amount * 100);
+  }
+
+  const caller = await requireCaller();
+  if (!caller.ok) return caller;
+  if (!isAdminRole(caller.role)) return { ok: false, error: "forbidden" };
+
+  if (!isStripeConfigured) return { ok: false, error: "payments_not_configured" };
+
+  const admin = createSupabaseAdminClient();
+  const { data } = await admin
+    .from("payments")
+    .select(
+      "id,member_id,product_name,amount_cents,amount_refunded_cents,currency,status,stripe_payment_intent,stripe_charge_id",
+    )
+    .eq("id", paymentId)
+    .maybeSingle();
+  const payment = data as PaymentRow | null;
+  if (!payment) return { ok: false, error: "payment_not_found" };
+
+  const chargeAmount = payment.amount_cents ?? 0;
+  const alreadyRefunded = payment.amount_refunded_cents ?? 0;
+  const remaining = chargeAmount - alreadyRefunded;
+  if (chargeAmount <= 0) return { ok: false, error: "nothing_to_refund" };
+  if (remaining <= 0 || payment.status === "refunded") return { ok: false, error: "already_refunded" };
+
+  const amountCents = requestedCents ?? remaining;
+  if (amountCents > remaining) return { ok: false, error: "amount_exceeds_remaining" };
+
+  // Without a Stripe reference there is nothing to refund against — older rows
+  // predate the reference columns (migration 056) and must be refunded in the
+  // Stripe dashboard instead.
+  if (!payment.stripe_payment_intent && !payment.stripe_charge_id) {
+    return { ok: false, error: "no_stripe_reference" };
+  }
+
+  const full = amountCents >= remaining;
+  const currency = payment.currency ?? "usd";
+
+  // Human gate: record the escalated refund_void run BEFORE the money moves.
+  const runId = await recordRefundVoidIntent(admin, {
+    entityType: "payment",
+    entityId: payment.id,
+    memberId: payment.member_id,
+    summary:
+      `Admin refund of ${(amountCents / 100).toFixed(2)} ${currency.toUpperCase()} on payment ` +
+      `${payment.product_name ?? payment.id} (${full ? "full" : "partial"}, reason ${reason})` +
+      `${note ? ` — ${note}` : ""}. Refunds are never automated; issued by staff.`,
+    anomalies: full ? [] : ["partial_refund"],
+  });
+
+  let refundId: string;
+  try {
+    const refund = await stripe.refunds.create(
+      {
+        ...(payment.stripe_payment_intent
+          ? { payment_intent: payment.stripe_payment_intent }
+          : { charge: payment.stripe_charge_id as string }),
+        amount: amountCents,
+        reason,
+        metadata: {
+          abcac_payment_id: payment.id,
+          abcac_admin_id: caller.userId,
+          abcac_automation_run_id: runId ?? "",
+          ...(note ? { abcac_note: note.slice(0, 450) } : {}),
+        },
+      },
+      {
+        // A double-submit with the same amount returns the SAME refund instead
+        // of refunding twice. `alreadyRefunded` keeps the key distinct from a
+        // legitimate later refund of the same size.
+        idempotencyKey: `abcac-refund:${payment.id}:${alreadyRefunded}:${amountCents}`,
+      },
+    );
+    refundId = refund.id;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "refund_failed";
+    await resolveRefundVoidRun(admin, runId, caller.userId, "failed", `Stripe refund failed: ${message}`);
+    try {
+      await admin.from("admin_audit_log").insert({
+        admin_id: caller.userId,
+        action: "payment_refund_failed",
+        target_table: "payments",
+        target_id: payment.id,
+        details: { amount_cents: amountCents, reason, note, error: message },
+        decision_tier: "escalate",
+        rule_version: REFUND_VOID_RULE_VERSION,
+        automation_run_id: runId,
+      });
+    } catch {
+      /* best-effort */
+    }
+    return { ok: false, error: message };
+  }
+
+  // Optimistic state write so Finance reflects the refund immediately; the
+  // `charge.refunded` webhook writes the same shape when Stripe confirms, so
+  // whichever lands second is a no-op repeat of the same values.
+  const refundedTotal = alreadyRefunded + amountCents;
+  const { error: updateError } = await admin
+    .from("payments")
+    .update({
+      amount_refunded_cents: refundedTotal,
+      refund_status: full ? "full" : "partial",
+      refunded_at: new Date().toISOString(),
+      refund_reason: reason,
+      ...(full ? { status: "refunded" } : {}),
+    })
+    .eq("id", payment.id);
+  if (updateError) {
+    // The refund DID go through — never report failure, but make it loud.
+    console.error("refund recorded at Stripe but payments update failed:", updateError.message);
+  }
+
+  await resolveRefundVoidRun(admin, runId, caller.userId, "approved");
+
+  try {
+    await admin.from("admin_audit_log").insert({
+      admin_id: caller.userId,
+      approved_by: caller.userId,
+      action: "payment_refunded",
+      target_table: "payments",
+      target_id: payment.id,
+      details: {
+        workflow: REFUND_VOID_WORKFLOW,
+        member_id: payment.member_id,
+        amount_cents: amountCents,
+        full,
+        reason,
+        note,
+        stripe_refund_id: refundId,
+      },
+      decision_tier: "escalate",
+      rule_version: REFUND_VOID_RULE_VERSION,
+      automation_run_id: runId,
+      payload_before: { status: payment.status, amount_refunded_cents: alreadyRefunded },
+      payload_after: { status: full ? "refunded" : payment.status, amount_refunded_cents: refundedTotal },
+    });
+  } catch {
+    /* best-effort */
+  }
+
+  revalidatePath(PAYMENT_PAGE(payment.id));
+  revalidatePath(FINANCE_PAGE);
+  if (payment.member_id) revalidatePath(`/admin/members/${payment.member_id}`);
+  return { ok: true, refundId, amountCents, full };
+}

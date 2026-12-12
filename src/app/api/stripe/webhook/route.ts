@@ -38,6 +38,18 @@ export async function POST(req: Request) {
   } catch {
     // payments table not present — should not happen after migration 004.
   }
+  // Money-out / failed events don't insert a payments row (they UPDATE one), so
+  // their idempotency point is the payment_events ledger (migration 056).
+  try {
+    const { data: seenEvent } = await admin
+      .from("payment_events")
+      .select("id")
+      .eq("stripe_event_id", event.id)
+      .maybeSingle();
+    if (seenEvent) return NextResponse.json({ received: true, duplicate: true });
+  } catch {
+    // payment_events table not present — should not happen after migration 056.
+  }
 
   try {
     if (event.type === "checkout.session.completed" || event.type === "checkout.session.async_payment_succeeded") {
@@ -47,12 +59,25 @@ export async function POST(req: Request) {
       await handleCheckoutClosed(admin, event);
     } else if (event.type === "invoice.paid") {
       await handleInvoicePaid(admin, event);
+    } else if (event.type === "charge.refunded") {
+      const outcome = await handleChargeRefunded(admin, event);
+      if (outcome === "duplicate") return NextResponse.json({ received: true, duplicate: true });
+    } else if (event.type === "charge.refund.updated") {
+      const outcome = await handleRefundUpdated(admin, event);
+      if (outcome === "duplicate") return NextResponse.json({ received: true, duplicate: true });
+    } else if (event.type === "charge.dispute.created" || event.type === "charge.dispute.closed") {
+      const outcome = await handleDispute(admin, event);
+      if (outcome === "duplicate") return NextResponse.json({ received: true, duplicate: true });
+    } else if (event.type === "invoice.payment_failed" || event.type === "payment_intent.payment_failed") {
+      const outcome = await handlePaymentFailed(admin, event);
+      if (outcome === "duplicate") return NextResponse.json({ received: true, duplicate: true });
     }
   } catch (err) {
     if (err instanceof PaymentRecordError) {
-      // The payment row IS the record. If we could not write it, tell Stripe so
-      // it retries the delivery instead of silently losing the payment.
-      console.error("payments insert failed — asking Stripe to retry:", err.message);
+      // The payments row (money in) / payment_events row (refund, dispute,
+      // failure) IS the record. If we could not write it, tell Stripe so it
+      // retries the delivery instead of silently losing the money event.
+      console.error("money record write failed — asking Stripe to retry:", err.message);
       return NextResponse.json({ error: "payment_record_failed" }, { status: 500 });
     }
     console.error("webhook side-effect error", err);
@@ -102,6 +127,12 @@ async function handleCheckoutCompleted(admin: Admin, event: Stripe.Event): Promi
     status: "paid",
   });
   if (recorded === "duplicate") return "duplicate";
+
+  // Stamp the Stripe references the refund/dispute handlers use to resolve a
+  // charge-shaped event back to this row. Kept OUT of the insert above so a
+  // deploy whose migration 056 has not run yet still records the payment — the
+  // payments insert is the money record and must never fail on a new column.
+  await stampPaymentReferences(admin, event.id, { paymentIntent: stripeId(session.payment_intent) });
 
   const paymentSubmission = await markPaymentSubmissionPaid(admin, meta.payment_submission_id, {
     stripeSessionId: session.id,
@@ -262,19 +293,7 @@ async function handleInvoicePaid(admin: Admin, event: Stripe.Event) {
   // Attribute the renewal to a member by resolving the Stripe customer id back to
   // a profile (persisted on checkout.session.completed). If it can't be resolved,
   // fall back to null rather than crashing.
-  let memberId: string | null = null;
-  if (invoice.customer) {
-    try {
-      const { data: profile } = await admin
-        .from("profiles")
-        .select("id")
-        .eq("stripe_customer_id", String(invoice.customer))
-        .maybeSingle();
-      memberId = profile?.id ?? null;
-    } catch (err) {
-      console.error("invoice member resolve skipped:", err);
-    }
-  }
+  const memberId = await resolveMemberByCustomer(admin, invoice.customer);
 
   const invoiceWithMetadata = invoice as Stripe.Invoice & {
     subscription_details?: { metadata?: Record<string, string> | null } | null;
@@ -303,6 +322,9 @@ async function handleInvoicePaid(admin: Admin, event: Stripe.Event) {
     application_id: meta.application_id || meta.sync_application_id || null,
     status: "paid",
   });
+  await stampPaymentReferences(admin, event.id, {
+    paymentIntent: stripeId((invoice as Stripe.Invoice & { payment_intent?: unknown }).payment_intent),
+  });
   await sendPaymentEmails(admin, {
     memberId,
     paymentSubmission,
@@ -311,6 +333,516 @@ async function handleInvoicePaid(admin: Admin, event: Stripe.Event) {
     currency: invoice.currency ?? "usd",
     stripeReference: String(invoice.id),
   });
+}
+
+// ── Money-out / money-never-arrived events ─────────────────────────────────────
+//
+// Same shape as the paid handlers: write the LEDGER row first — its
+// UNIQUE(stripe_event_id) is the idempotency point, exactly as
+// payments.stripe_event_id is for the paid path — then apply the state change
+// and alert staff. A redelivered event stops at the ledger insert, so a refund
+// is never recorded twice and staff are never alerted twice.
+//
+// A permanently bad event (no Stripe object id, no matching payment row) is
+// LOGGED and acknowledged with 200: only an infrastructure failure writing the
+// ledger throws PaymentRecordError and asks Stripe to retry.
+
+type MoneyEventOutcome = "recorded" | "duplicate" | "skipped";
+
+/** `string | { id } | null` (expanded or not) → the Stripe object id, or null. */
+function stripeId(value: unknown): string | null {
+  if (typeof value === "string") return value || null;
+  if (value && typeof value === "object" && typeof (value as { id?: unknown }).id === "string") {
+    return (value as { id: string }).id || null;
+  }
+  return null;
+}
+
+/** Resolve a Stripe customer back to a profile id (best-effort, never throws). */
+async function resolveMemberByCustomer(admin: Admin, customer: unknown): Promise<string | null> {
+  const customerId = stripeId(customer);
+  if (!customerId) return null;
+  try {
+    const { data: profile } = await admin
+      .from("profiles")
+      .select("id")
+      .eq("stripe_customer_id", customerId)
+      .maybeSingle();
+    return (profile as { id?: string } | null)?.id ?? null;
+  } catch (err) {
+    console.error("invoice member resolve skipped:", err);
+    return null;
+  }
+}
+
+interface MoneyEventRow {
+  payment_id: string | null;
+  member_id: string | null;
+  stripe_event_id: string;
+  event_type: string;
+  stripe_object_id: string | null;
+  amount_cents: number;
+  currency: string;
+  detail: Record<string, unknown>;
+}
+
+/**
+ * Insert the money-event ledger row. Returns "duplicate" for a redelivered
+ * event, "unavailable" when the table isn't there yet (migration 056 not
+ * applied — logged once, never retried forever), and throws PaymentRecordError
+ * on any other failure so the route answers 5xx and Stripe retries.
+ */
+async function writeMoneyEvent(admin: Admin, row: MoneyEventRow): Promise<"ok" | "duplicate" | "unavailable"> {
+  const { error } = await admin.from("payment_events").insert(row);
+  if (!error) return "ok";
+  const code = (error as { code?: string }).code;
+  const message = error.message ?? "";
+  if (code === "23505" || /duplicate key|unique/i.test(message)) return "duplicate";
+  if (code === "42P01" || code === "PGRST205" || /does not exist|schema cache/i.test(message)) {
+    console.error("payment_events unavailable — money event not recorded:", message);
+    return "unavailable";
+  }
+  throw new PaymentRecordError(message || "payment_events insert failed");
+}
+
+interface PaymentLookup {
+  id: string;
+  member_id: string | null;
+  payment_submission_id: string | null;
+  product_name: string | null;
+  amount_cents: number | null;
+  currency: string | null;
+  status: string | null;
+}
+
+const PAYMENT_LOOKUP_COLUMNS =
+  "id,member_id,payment_submission_id,product_name,amount_cents,currency,status";
+
+/**
+ * Resolve a charge-shaped event back to its `payments` row. Tries the charge id
+ * and payment intent stamped by stampPaymentReferences, then the session column
+ * (invoice.paid stores the invoice id there). Returns null — never throws — when
+ * nothing matches; the ledger row still records the event for staff.
+ */
+async function findPayment(
+  admin: Admin,
+  refs: { charge?: string | null; paymentIntent?: string | null; invoice?: string | null },
+): Promise<PaymentLookup | null> {
+  const attempts: Array<[string, string]> = [];
+  if (refs.charge) attempts.push(["stripe_charge_id", refs.charge]);
+  if (refs.paymentIntent) attempts.push(["stripe_payment_intent", refs.paymentIntent]);
+  if (refs.invoice) attempts.push(["stripe_session_id", refs.invoice]);
+  for (const [column, value] of attempts) {
+    try {
+      const { data } = await admin
+        .from("payments")
+        .select(PAYMENT_LOOKUP_COLUMNS)
+        .eq(column, value)
+        .maybeSingle();
+      if (data) return data as PaymentLookup;
+    } catch (err) {
+      console.error("payment lookup skipped:", err);
+    }
+  }
+  return null;
+}
+
+/**
+ * Best-effort: record the Stripe object references on the payment row just
+ * written (matched on its own event id). A missing column never fails the
+ * webhook — the payment itself is already recorded.
+ */
+async function stampPaymentReferences(
+  admin: Admin,
+  eventId: string,
+  refs: { paymentIntent?: string | null; charge?: string | null },
+): Promise<void> {
+  const patch: Record<string, string> = {};
+  if (refs.paymentIntent) patch.stripe_payment_intent = refs.paymentIntent;
+  if (refs.charge) patch.stripe_charge_id = refs.charge;
+  if (Object.keys(patch).length === 0) return;
+  try {
+    await admin.from("payments").update(patch).eq("stripe_event_id", eventId);
+  } catch (err) {
+    console.error("payment reference stamp skipped:", err);
+  }
+}
+
+/** Best-effort state patch on a payment row — a failure is logged, never thrown. */
+async function patchPayment(admin: Admin, id: string, patch: Record<string, unknown>): Promise<void> {
+  try {
+    await admin.from("payments").update(patch).eq("id", id);
+  } catch (err) {
+    console.error("payment state update skipped:", err);
+  }
+}
+
+/** Email ABCAC staff about a money event that needs a human. Never throws. */
+async function sendStaffAlert(
+  subject: string,
+  heading: string,
+  rows: Array<[string, string]>,
+  linkPath: string,
+): Promise<void> {
+  const body = rows
+    .map(
+      ([label, value]) =>
+        `<tr><td style="padding:7px 0;border-bottom:1px solid #e5e7eb;color:#6b7280">${escapeHtml(label)}</td><td style="padding:7px 0;border-bottom:1px solid #e5e7eb;text-align:right">${escapeHtml(value)}</td></tr>`,
+    )
+    .join("");
+  const base = (process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000").replace(/\/$/, "");
+  const html = `
+<div style="font-family:sans-serif;max-width:620px;margin:0 auto;color:#111">
+  <h2 style="color:#861f24">${escapeHtml(heading)}</h2>
+  <table style="border-collapse:collapse;width:100%;margin:16px 0">${body}</table>
+  <p><a href="${escapeHtml(base + linkPath)}">Open the Finance dashboard</a></p>
+</div>`.trim();
+  try {
+    await sendEmail({ to: siteConfig.contact.email, subject, html });
+  } catch (err) {
+    console.error("staff alert email skipped:", err);
+  }
+}
+
+function money(cents: number, currency: string): string {
+  return new Intl.NumberFormat("en-US", { style: "currency", currency: currency.toUpperCase() }).format(cents / 100);
+}
+
+/**
+ * `charge.refunded` — a refund (full OR partial) settled on a charge.
+ *
+ * Stripe reports the running total in `amount_refunded`, so the full/partial
+ * decision is `amount_refunded >= amount`: a partial refund is recorded with
+ * refund_status "partial" and the refunded amount, and KEEPS status "paid" so
+ * revenue reporting (which sums status = 'paid') never silently loses it. Only
+ * a full refund moves the row to status "refunded".
+ */
+async function handleChargeRefunded(admin: Admin, event: Stripe.Event): Promise<MoneyEventOutcome> {
+  const charge = event.data.object as Stripe.Charge;
+  if (!charge?.id) {
+    console.error("charge.refunded with no charge id — ignoring", event.id);
+    return "skipped";
+  }
+
+  const paymentIntent = stripeId(charge.payment_intent);
+  const invoiceId = stripeId((charge as Stripe.Charge & { invoice?: unknown }).invoice);
+  const amount = charge.amount ?? 0;
+  const refunded = charge.amount_refunded ?? 0;
+  const full = amount > 0 && refunded >= amount;
+  const currency = charge.currency ?? "usd";
+  const reason = charge.refunds?.data?.[0]?.reason ?? null;
+
+  const payment = await findPayment(admin, { charge: charge.id, paymentIntent, invoice: invoiceId });
+
+  const recorded = await writeMoneyEvent(admin, {
+    payment_id: payment?.id ?? null,
+    member_id: payment?.member_id ?? null,
+    stripe_event_id: event.id,
+    event_type: event.type,
+    stripe_object_id: charge.id,
+    amount_cents: refunded,
+    currency,
+    detail: {
+      charge_amount_cents: amount,
+      amount_refunded_cents: refunded,
+      full,
+      reason,
+      payment_intent: paymentIntent,
+      invoice: invoiceId,
+    },
+  });
+  if (recorded === "duplicate") return "duplicate";
+
+  const now = new Date().toISOString();
+  if (payment) {
+    await patchPayment(admin, payment.id, {
+      amount_refunded_cents: refunded,
+      refund_status: full ? "full" : "partial",
+      refunded_at: now,
+      refund_reason: reason,
+      stripe_charge_id: charge.id,
+      ...(paymentIntent ? { stripe_payment_intent: paymentIntent } : {}),
+      // ONLY a full refund takes the row out of "paid".
+      ...(full ? { status: "refunded" } : {}),
+    });
+
+    if (full && payment.payment_submission_id) {
+      try {
+        await admin
+          .from("payment_submissions")
+          .update({ status: "refunded" })
+          .eq("id", payment.payment_submission_id);
+      } catch (err) {
+        console.error("payment submission refund mark skipped:", err);
+      }
+    }
+  } else {
+    console.warn("charge.refunded could not be matched to a payment row:", charge.id);
+  }
+
+  // An admin-issued invoice settled by this charge is refunded too (full only).
+  // Guarded on status 'paid' so it can never flip an unpaid or voided invoice.
+  if (full && paymentIntent) {
+    try {
+      await admin
+        .from("invoices")
+        .update({ status: "refunded" })
+        .eq("stripe_payment_intent", paymentIntent)
+        .eq("status", "paid");
+    } catch (err) {
+      console.error("invoice refund mark skipped:", err);
+    }
+  }
+
+  await sendStaffAlert(
+    `${full ? "Refund" : "Partial refund"} issued: ${money(refunded, currency)}`,
+    `ABCAC payment ${full ? "refunded" : "partially refunded"}`,
+    [
+      ["Product", payment?.product_name || "Unknown"],
+      ["Charge amount", money(amount, currency)],
+      ["Refunded", money(refunded, currency)],
+      ["Refund type", full ? "Full" : "Partial"],
+      ["Reason", reason || "—"],
+      ["Stripe charge", charge.id],
+    ],
+    payment ? `/admin/finance/payments/${payment.id}` : "/admin/finance",
+  );
+  return "recorded";
+}
+
+/**
+ * `charge.refund.updated` — a refund object changed state. The amounts live on
+ * the charge, so this handler deliberately does NOT touch
+ * amount_refunded_cents (charge.refunded owns that). It exists for the case the
+ * money-out path otherwise loses silently: a refund that FAILED or was CANCELED
+ * after it was issued.
+ */
+async function handleRefundUpdated(admin: Admin, event: Stripe.Event): Promise<MoneyEventOutcome> {
+  const refund = event.data.object as Stripe.Refund;
+  if (!refund?.id) {
+    console.error("charge.refund.updated with no refund id — ignoring", event.id);
+    return "skipped";
+  }
+
+  const chargeId = stripeId(refund.charge);
+  const paymentIntent = stripeId(refund.payment_intent);
+  const status = refund.status ?? "unknown";
+  const failed = status === "failed" || status === "canceled";
+  const currency = refund.currency ?? "usd";
+  const amount = refund.amount ?? 0;
+  const reason = refund.failure_reason ?? refund.reason ?? null;
+
+  const payment = await findPayment(admin, { charge: chargeId, paymentIntent });
+
+  const recorded = await writeMoneyEvent(admin, {
+    payment_id: payment?.id ?? null,
+    member_id: payment?.member_id ?? null,
+    stripe_event_id: event.id,
+    event_type: event.type,
+    stripe_object_id: refund.id,
+    amount_cents: amount,
+    currency,
+    detail: { status, reason, charge: chargeId, payment_intent: paymentIntent },
+  });
+  if (recorded === "duplicate") return "duplicate";
+
+  if (!failed) return "recorded"; // a succeeded/pending refund is already covered by charge.refunded
+
+  if (payment) {
+    await patchPayment(admin, payment.id, { refund_status: status, refund_reason: reason });
+  }
+  await sendStaffAlert(
+    `Refund ${status}: ${money(amount, currency)}`,
+    `A refund did not complete (${status})`,
+    [
+      ["Product", payment?.product_name || "Unknown"],
+      ["Refund amount", money(amount, currency)],
+      ["Refund status", status],
+      ["Reason", reason || "—"],
+      ["Stripe refund", refund.id],
+    ],
+    payment ? `/admin/finance/payments/${payment.id}` : "/admin/finance",
+  );
+  return "recorded";
+}
+
+/**
+ * `charge.dispute.created` / `charge.dispute.closed` — a chargeback and its
+ * outcome. A created dispute does NOT change `status` (the money has not moved
+ * yet); a dispute CLOSED as "lost" does, because Stripe has already withdrawn
+ * the funds. Won / warning_closed therefore need no restore step.
+ */
+async function handleDispute(admin: Admin, event: Stripe.Event): Promise<MoneyEventOutcome> {
+  const dispute = event.data.object as Stripe.Dispute;
+  if (!dispute?.id) {
+    console.error("charge.dispute event with no dispute id — ignoring", event.id);
+    return "skipped";
+  }
+
+  const closed = event.type === "charge.dispute.closed";
+  const chargeId = stripeId(dispute.charge);
+  const paymentIntent = stripeId(dispute.payment_intent);
+  const status = dispute.status ?? "unknown";
+  const lost = closed && status === "lost";
+  const currency = dispute.currency ?? "usd";
+  const amount = dispute.amount ?? 0;
+
+  const payment = await findPayment(admin, { charge: chargeId, paymentIntent });
+
+  const recorded = await writeMoneyEvent(admin, {
+    payment_id: payment?.id ?? null,
+    member_id: payment?.member_id ?? null,
+    stripe_event_id: event.id,
+    event_type: event.type,
+    stripe_object_id: dispute.id,
+    amount_cents: amount,
+    currency,
+    detail: { status, closed, reason: dispute.reason ?? null, charge: chargeId, payment_intent: paymentIntent },
+  });
+  if (recorded === "duplicate") return "duplicate";
+
+  const now = new Date().toISOString();
+  if (payment) {
+    await patchPayment(admin, payment.id, {
+      stripe_dispute_id: dispute.id,
+      dispute_status: status,
+      dispute_amount_cents: amount,
+      ...(closed ? { dispute_closed_at: now } : { disputed_at: now }),
+      // A LOST dispute means the funds are already gone.
+      ...(lost ? { status: "disputed" } : {}),
+    });
+  } else {
+    console.warn("dispute could not be matched to a payment row:", dispute.id);
+  }
+
+  await sendStaffAlert(
+    closed ? `Dispute closed (${status}): ${money(amount, currency)}` : `Payment disputed: ${money(amount, currency)}`,
+    closed ? `A chargeback was closed — ${status}` : "A chargeback was opened",
+    [
+      ["Product", payment?.product_name || "Unknown"],
+      ["Disputed amount", money(amount, currency)],
+      ["Dispute status", status],
+      ["Reason", dispute.reason || "—"],
+      ["Stripe dispute", dispute.id],
+    ],
+    payment ? `/admin/finance/payments/${payment.id}` : "/admin/finance",
+  );
+  return "recorded";
+}
+
+/**
+ * `invoice.payment_failed` / `payment_intent.payment_failed` — the money never
+ * arrived. Before this handler the delivery was acknowledged and dropped, so a
+ * failed renewal or failed bank debit looked exactly like a payment that simply
+ * never happened. Now it lands in the payment_events ledger, stamps the failure
+ * on a matching payment row, opens a staff task on the member, and emails staff.
+ */
+async function handlePaymentFailed(admin: Admin, event: Stripe.Event): Promise<MoneyEventOutcome> {
+  const isInvoice = event.type === "invoice.payment_failed";
+
+  let objectId: string | null = null;
+  let paymentIntent: string | null = null;
+  let invoiceId: string | null = null;
+  let amount = 0;
+  let currency = "usd";
+  let failureCode: string | null = null;
+  let failureMessage: string | null = null;
+  let memberId: string | null = null;
+  let productName = "ABCAC payment";
+  let submissionId: string | null = null;
+
+  if (isInvoice) {
+    const invoice = event.data.object as Stripe.Invoice;
+    const withIntent = invoice as Stripe.Invoice & { payment_intent?: unknown; attempt_count?: number | null };
+    objectId = invoice.id ?? null;
+    invoiceId = invoice.id ?? null;
+    paymentIntent = stripeId(withIntent.payment_intent);
+    amount = invoice.amount_due ?? 0;
+    currency = invoice.currency ?? "usd";
+    failureCode = "invoice_payment_failed";
+    failureMessage = `Invoice payment attempt ${withIntent.attempt_count ?? 1} failed`;
+    memberId = await resolveMemberByCustomer(admin, invoice.customer);
+    productName = invoice.lines?.data?.[0]?.description || "Subscription renewal";
+  } else {
+    const intent = event.data.object as Stripe.PaymentIntent;
+    const meta = intent.metadata ?? {};
+    objectId = intent.id ?? null;
+    paymentIntent = intent.id ?? null;
+    amount = intent.amount ?? 0;
+    currency = intent.currency ?? "usd";
+    failureCode = intent.last_payment_error?.code ?? "payment_intent_payment_failed";
+    failureMessage = intent.last_payment_error?.message ?? "Payment intent failed";
+    memberId = meta.member_id || (await resolveMemberByCustomer(admin, intent.customer));
+    productName = meta.product_name || "ABCAC payment";
+    submissionId = meta.payment_submission_id || null;
+  }
+
+  if (!objectId) {
+    console.error("payment failure event with no object id — ignoring", event.id);
+    return "skipped";
+  }
+
+  const payment = await findPayment(admin, { paymentIntent, invoice: invoiceId });
+
+  const recorded = await writeMoneyEvent(admin, {
+    payment_id: payment?.id ?? null,
+    member_id: payment?.member_id ?? memberId,
+    stripe_event_id: event.id,
+    event_type: event.type,
+    stripe_object_id: objectId,
+    amount_cents: amount,
+    currency,
+    detail: {
+      failure_code: failureCode,
+      failure_message: failureMessage,
+      product_name: productName,
+      payment_intent: paymentIntent,
+      invoice: invoiceId,
+      payment_submission_id: submissionId,
+    },
+  });
+  if (recorded === "duplicate") return "duplicate";
+
+  const now = new Date().toISOString();
+  // A matching row means money DID arrive earlier (a later attempt failed), so
+  // the failure is stamped for staff without flipping a settled payment.
+  if (payment) {
+    await patchPayment(admin, payment.id, {
+      failure_code: failureCode,
+      failure_message: failureMessage,
+      failed_at: now,
+    });
+  }
+
+  const resolvedMemberId = payment?.member_id ?? memberId;
+  if (resolvedMemberId) {
+    try {
+      await admin.from("member_tasks").insert({
+        member_id: resolvedMemberId,
+        title: "Failed payment needs follow-up",
+        detail: `${productName} — ${money(amount, currency)} failed (${failureMessage ?? failureCode ?? "unknown reason"}). Stripe reference ${objectId}.`,
+        status: "open",
+        priority: "high",
+        visible_to_member: false,
+      });
+    } catch (err) {
+      console.error("failed payment task skipped:", err);
+    }
+  }
+
+  await sendStaffAlert(
+    `Payment failed: ${productName} — ${money(amount, currency)}`,
+    "A Stripe payment failed",
+    [
+      ["Product", productName],
+      ["Amount", money(amount, currency)],
+      ["Reason", failureMessage || failureCode || "—"],
+      ["Stripe reference", objectId],
+      ["Member", resolvedMemberId || "Unresolved"],
+    ],
+    payment ? `/admin/finance/payments/${payment.id}` : "/admin/finance",
+  );
+  return "recorded";
 }
 
 interface PaymentRow {

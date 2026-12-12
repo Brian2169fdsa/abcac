@@ -1,8 +1,20 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { formatDateTimeWithYear } from "@/lib/format";
+import { RefundPanel } from "./refund-panel";
 
 export const dynamic = "force-dynamic";
+
+interface PaymentEventRow {
+  id: string;
+  event_type: string;
+  stripe_object_id: string | null;
+  amount_cents: number | null;
+  currency: string | null;
+  detail: Record<string, unknown> | null;
+  created_at: string | null;
+}
 
 function money(cents: number | null, currency = "usd") {
   return new Intl.NumberFormat("en-US", { style: "currency", currency: currency.toUpperCase() }).format((cents ?? 0) / 100);
@@ -22,6 +34,45 @@ export default async function AdminPaymentDetailPage({ params }: { params: { id:
   const { data: submission } = payment.payment_submission_id
     ? await supabase.from("payment_submissions").select("*").eq("id", payment.payment_submission_id).maybeSingle()
     : { data: null };
+
+  // Money events (refunds, disputes, failures) the Stripe webhook recorded
+  // against this payment. Null when migration 056 has not been applied yet.
+  const { data: eventsData } = await supabase
+    .from("payment_events")
+    .select("id,event_type,stripe_object_id,amount_cents,currency,detail,created_at")
+    .eq("payment_id", payment.id)
+    .order("created_at", { ascending: false });
+  const moneyEvents = (eventsData ?? []) as PaymentEventRow[];
+
+  const currency: string = payment.currency ?? "usd";
+  const refundedCents: number = payment.amount_refunded_cents ?? 0;
+  const remainingCents: number = Math.max((payment.amount_cents ?? 0) - refundedCents, 0);
+  const hasStripeReference = Boolean(payment.stripe_payment_intent || payment.stripe_charge_id);
+
+  const moneyState: Array<[string, string]> = [];
+  if (refundedCents > 0 || payment.refund_status) {
+    moneyState.push(["Refunded", money(refundedCents, currency)]);
+    moneyState.push(["Refund state", String(payment.refund_status ?? "—")]);
+    if (payment.refund_reason) moneyState.push(["Refund reason", String(payment.refund_reason)]);
+    if (payment.refunded_at) moneyState.push(["Refunded at", formatDateTimeWithYear(payment.refunded_at)]);
+  }
+  if (payment.dispute_status) {
+    moneyState.push(["Dispute status", String(payment.dispute_status)]);
+    moneyState.push(["Disputed amount", money(payment.dispute_amount_cents ?? 0, currency)]);
+    if (payment.disputed_at) moneyState.push(["Dispute opened", formatDateTimeWithYear(payment.disputed_at)]);
+    if (payment.dispute_closed_at) moneyState.push(["Dispute closed", formatDateTimeWithYear(payment.dispute_closed_at)]);
+  }
+  if (payment.failed_at || payment.failure_code) {
+    moneyState.push(["Failure", String(payment.failure_message || payment.failure_code || "Payment failed")]);
+    if (payment.failed_at) moneyState.push(["Failed at", formatDateTimeWithYear(payment.failed_at)]);
+  }
+
+  const refundBlockedReason =
+    payment.status === "refunded" || remainingCents <= 0
+      ? "This payment is already fully refunded."
+      : !hasStripeReference
+        ? "This older record has no Stripe charge reference — refund it from the Stripe dashboard."
+        : null;
 
   const fields = submission ? [
     ["Form type", submission.form_type],
@@ -49,6 +100,56 @@ export default async function AdminPaymentDetailPage({ params }: { params: { id:
         <div className="rounded-xl border border-line bg-surface p-5"><div className="text-xs uppercase text-muted">Status</div><div className="mt-1 font-bold capitalize">{payment.status}</div></div>
       </section>
 
+      {moneyState.length > 0 && (
+        <section className="rounded-xl border border-accent/30 bg-surface p-5 sm:p-6">
+          <h2 className="text-lg font-bold">Refund / dispute / failure</h2>
+          <dl className="mt-4 grid gap-x-8 gap-y-4 sm:grid-cols-2">
+            {moneyState.map(([label, value]) => (
+              <div key={label}>
+                <dt className="text-xs font-semibold uppercase tracking-wide text-muted">{label}</dt>
+                <dd className="mt-1 text-sm capitalize">{value}</dd>
+              </div>
+            ))}
+          </dl>
+        </section>
+      )}
+
+      <RefundPanel
+        paymentId={payment.id}
+        remainingCents={remainingCents}
+        currency={currency}
+        blockedReason={refundBlockedReason}
+      />
+
+      {moneyEvents.length > 0 && (
+        <section className="rounded-xl border border-line bg-surface p-5 sm:p-6">
+          <h2 className="text-lg font-bold">Stripe money events</h2>
+          <p className="mt-1 text-sm text-muted">Refunds, disputes and failures recorded by the Stripe webhook.</p>
+          <div className="mt-4 overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-muted">
+                  <th className="py-2 pr-4">When</th>
+                  <th className="py-2 pr-4">Event</th>
+                  <th className="py-2 pr-4">Amount</th>
+                  <th className="py-2">Stripe object</th>
+                </tr>
+              </thead>
+              <tbody>
+                {moneyEvents.map((e) => (
+                  <tr key={e.id} className="border-b border-line last:border-0">
+                    <td className="py-2 pr-4 whitespace-nowrap">{formatDateTimeWithYear(e.created_at)}</td>
+                    <td className="py-2 pr-4">{e.event_type}</td>
+                    <td className="py-2 pr-4 tabular-nums">{money(e.amount_cents, e.currency ?? currency)}</td>
+                    <td className="py-2 text-xs text-muted">{e.stripe_object_id || "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
       <section className="rounded-xl border border-line bg-surface p-5 sm:p-6">
         <h2 className="text-lg font-bold">Attached form</h2>
         {!submission ? <p className="mt-3 text-sm text-red-700">No payment form is linked to this older Stripe transaction.</p> : (
@@ -68,6 +169,8 @@ export default async function AdminPaymentDetailPage({ params }: { params: { id:
       <section className="rounded-xl border border-line bg-surface p-5 text-sm">
         <div><span className="font-semibold">Stripe session:</span> {payment.stripe_session_id || "—"}</div>
         <div className="mt-2"><span className="font-semibold">Stripe event:</span> {payment.stripe_event_id || "—"}</div>
+        <div className="mt-2"><span className="font-semibold">Stripe payment intent:</span> {payment.stripe_payment_intent || "—"}</div>
+        <div className="mt-2"><span className="font-semibold">Stripe charge:</span> {payment.stripe_charge_id || "—"}</div>
       </section>
     </div>
   );
