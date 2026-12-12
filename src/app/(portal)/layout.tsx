@@ -3,6 +3,7 @@ import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { isAdminRole } from "@/lib/auth/roles";
 import { optionalUserId } from "@/lib/auth/current-user";
 import { readNotifications, readUnreadCount, type Notification } from "@/lib/notifications";
+import { countUnreadForMember } from "@/lib/application-threads-server";
 import { logAndMask, MEMBER_LOAD_ERROR } from "@/lib/member-safe-error";
 import {
   accountApprovalState,
@@ -41,6 +42,12 @@ export default async function PortalLayout({ children }: { children: React.React
   let notificationsUnavailable = false;
   let restricted = false;
   let approval: AccountApprovalNotice | null = null;
+  // `undefined` while nobody has offered a count (a signed-out shell, or a
+  // thrown fault below), `null` when the count was attempted and FAILED, a
+  // number otherwise. The sidebar draws those three states differently; see
+  // NavBadge in portal-sidebar.tsx. It is NOT initialised to 0, because 0 is a
+  // claim — "no replies are waiting" — and this layout has not checked yet.
+  let applicationThreadUnread: number | null | undefined = undefined;
 
   try {
     // The middleware already validated the session; read the id from its header
@@ -67,6 +74,20 @@ export default async function PortalLayout({ children }: { children: React.React
           readUnreadCount(supabase),
           readNotifications(supabase, { limit: 8 }),
         ]);
+
+      // Replies on this member's application and exam threads that they have
+      // not read yet (migration 076). Its own read, after the batch above, so
+      // a failure here cannot take the rest of the chrome down with it.
+      //
+      // UNLIKE THE MESSAGES BADGE, A FAILURE HERE IS SHOWN. The /account/messages
+      // badge above deliberately vanishes on a failed count, because that page
+      // reports its own read failure and a member can act on it there. An
+      // application thread is different: nothing else in the chrome mentions it,
+      // and the member has no list of threads to open — each one lives on its
+      // own application. A silently absent badge would be the portal saying the
+      // administrator has not replied. A dash says we could not tell.
+      const threadUnread = await countUnreadForMember(supabase, userId);
+      applicationThreadUnread = threadUnread.ok ? threadUnread.count : null;
 
       // The real reason for every failure reaches the server log here, once per
       // request; logAndMask hands back only the plain sentence, so no provider
@@ -137,6 +158,7 @@ export default async function PortalLayout({ children }: { children: React.React
       notificationCount={notificationCount}
       notifications={notifications}
       notificationsUnavailable={notificationsUnavailable}
+      applicationThreadUnread={applicationThreadUnread}
     >
       {children}
     </PortalShell>

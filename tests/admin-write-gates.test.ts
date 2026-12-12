@@ -498,7 +498,10 @@ function serverSuppliedCapabilities(): string[] {
  * below: an entry that stops being live has to be deleted.
  */
 const ALLOWED_SERVER_SUPPLIED: Record<string, string> = {
-  "src/app/(admin)/admin/layout.tsx:68":
+  // Re-keyed from :68 — the honest-count work added imports and two helpers
+  // above it. The entry is keyed by line, so it goes stale whenever this file
+  // grows; the "no stale entries" test below is what catches that.
+  "src/app/(admin)/admin/layout.tsx:109":
     "the provider itself — this is the one definition of 'may write' entering the client tree, read from isAdminRole() on the server. Everything else reads it back out with useCanWrite().",
   "src/app/(admin)/admin/automation/config/page.tsx:56":
     "canPause is isSuperadmin(role), a NARROWER capability than 'may write' that the context does not carry; the panel is additionally wrapped in ReadOnlyFieldset, so a non-writer is stopped by the gate and a non-superadmin writer is told 'Superadmin only'.",
