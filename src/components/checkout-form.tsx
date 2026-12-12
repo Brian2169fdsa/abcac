@@ -1,8 +1,11 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { checkoutErrorMessage } from "@/lib/checkout-error-copy";
+import { logAndMask } from "@/lib/member-safe-error";
 
 const CREDENTIAL_LEVELS = ["CAC", "CADAC", "AADC", "CCS", "CCJP", "CPRS", "CPS"];
 
@@ -40,9 +43,16 @@ export function CheckoutForm({ slug, category, examMode, unitPrice = 0, initialQ
   const [quantity, setQuantity] = useState(Math.min(120, Math.max(1, Math.trunc(initialQuantity))));
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /**
+   * Portal path the route named alongside `workflow_required`. Rendered as a
+   * link beside the message, because that error is only actionable if the
+   * member is told where to go.
+   */
+  const [workflowHref, setWorkflowHref] = useState<string | null>(null);
 
   async function handleCheckout() {
     setError(null);
+    setWorkflowHref(null);
     if (!firstName.trim() || !lastName.trim() || !email.trim() || phone.replace(/\D/g, "").length < 10) {
       setError("Please complete your name, email, and a valid phone number before continuing.");
       return;
@@ -72,33 +82,47 @@ export function CheckoutForm({ slug, category, examMode, unitPrice = 0, initialQ
           },
         }),
       });
-      const data = await res.json();
+      // `.catch` so a non-JSON answer (a proxy error page, a truncated
+      // response) still reaches the mapping below as an unrecognised code
+      // rather than being reported as a network failure.
+      const data = (await res.json().catch(() => ({}))) as {
+        url?: string;
+        error?: unknown;
+        workflow?: unknown;
+      };
       if (!res.ok || !data.url) {
+        // One shared mapping for every pay surface — see
+        // src/lib/checkout-error-copy.ts. Before this, five of the codes this
+        // route returns fell through to "try again", which for
+        // `workflow_required`, `application_required`,
+        // `application_type_mismatch` and `application_not_payable` is advice
+        // that can never work.
         setError(
-          data.error === "authentication_required"
-            ? "Please sign in to your member account to complete this payment."
-            : data.error === "payments_not_configured"
-            ? "Online payment isn't enabled yet. Please contact ABCAC to complete this payment."
-            : data.error === "price_not_found"
-              ? "This item isn't available for checkout yet. Please contact ABCAC."
-              : data.error === "payment_form_required"
-                ? "Please complete the payment details form before continuing."
-                : data.error === "payment_form_save_failed"
-                  ? "We could not securely save your payment form. Please try again or contact ABCAC."
-                  : data.error === "certification_required"
-                    // The printed certificate copy is a copy of a credential
-                    // the member must already hold.
-                    ? "This item is only available once you hold an ABCAC certification. Please contact ABCAC if you believe this is a mistake."
-                    : data.error === "already_paid"
-                      ? "This fee has already been paid. Please contact ABCAC if you think that is wrong."
-              : "Could not start checkout. Please try again.",
+          checkoutErrorMessage(data.error, {
+            // This page is public: a visitor here has no portal status page to
+            // refresh, so the shared default would send them nowhere.
+            alreadyPaid:
+              "This fee has already been paid. Please contact ABCAC if you think that is wrong.",
+          }),
         );
+        if (
+          data.error === "workflow_required" &&
+          typeof data.workflow === "string" &&
+          data.workflow.startsWith("/")
+        ) {
+          setWorkflowHref(data.workflow);
+        }
         setLoading(false);
         return;
       }
       window.location.href = data.url;
-    } catch {
-      setError("Could not start checkout. Please try again.");
+    } catch (checkoutError) {
+      // A thrown fetch is the client-side twin of the route's own
+      // `checkout_failed`, so it gets that sentence rather than a fifth
+      // hand-typed one.
+      setError(
+        logAndMask("checkout-form:start", checkoutError, checkoutErrorMessage("checkout_failed")),
+      );
       setLoading(false);
     }
   }
@@ -197,7 +221,18 @@ export function CheckoutForm({ slug, category, examMode, unitPrice = 0, initialQ
         </div>
       </div>
 
-      {error && <p className="mb-4 text-sm text-red-600">{error}</p>}
+      {error && (
+        <div className="mb-4 text-sm text-red-600">
+          <p>{error}</p>
+          {workflowHref && (
+            <p className="mt-1">
+              <Link href={workflowHref} className="font-semibold underline">
+                Continue in your member portal
+              </Link>
+            </p>
+          )}
+        </div>
+      )}
 
       <Button onClick={handleCheckout} disabled={loading} className="w-full" size="lg">
         {loading ? <Loader2 className="h-5 w-5 animate-spin" aria-hidden /> : "Proceed to Payment"}

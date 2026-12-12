@@ -10,6 +10,7 @@ import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { buildCertSyncPlan, type SyncEligibleCertification } from "@/lib/cert-sync";
 import { saveCertificationSync, type CertificationSyncInput } from "./save-certification-sync";
 import { formatDate as fmtDate } from "@/lib/format";
+import { checkoutErrorMessage } from "@/lib/checkout-error-copy";
 
 const field = "h-11 w-full rounded-lg border border-line bg-bg px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";
 
@@ -166,13 +167,23 @@ export function CertificationSyncForm({
           syncApplicationId: id,
         }),
       });
-      const data = await response.json();
+      // `.catch` because the thrown SyntaxError from a non-JSON answer would
+      // reach the member verbatim through `reason.message` below.
+      const data = (await response.json().catch(() => ({}))) as { url?: string; error?: unknown };
       if (!response.ok || !data.url) {
-        if (["payments_not_configured", "price_not_found", "payments_paused"].includes(data.error)) {
+        if (["payments_not_configured", "price_not_found", "payments_paused"].includes(String(data.error))) {
           setMessage("Your request is saved and visible to ABCAC. Online payment is coming soon; staff can follow up without you re-entering the form.");
           return;
         }
-        throw new Error("Secure checkout could not be started. Your request is still saved.");
+        // Shared mapping (src/lib/checkout-error-copy.ts). Without it a member
+        // whose sync is already paid was told checkout had failed.
+        throw new Error(
+          checkoutErrorMessage(data.error, {
+            alreadyPaid:
+              "This certification sync has already been paid. Refresh this page to see its status.",
+            fallback: "Secure checkout could not be started. Your request is still saved.",
+          }),
+        );
       }
       window.location.href = data.url;
     } catch (reason) {
