@@ -16,7 +16,7 @@ export const dynamic = "force-dynamic";
 
 /**
  * True when a credential has been pulled. Both halves are checked: `status` is
- * plain text on this table and the revocation stamp (migration 059) is the
+ * plain text on this table and the revocation stamp (migration 062) is the
  * durable record, so either one on its own is enough to treat the credential
  * as revoked here.
  */

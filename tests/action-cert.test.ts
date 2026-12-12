@@ -140,13 +140,13 @@ describe("setCertStatus", () => {
 
   // Reinstating is the reverse of revoke: it must clear the revocation stamp,
   // otherwise the public directory view (status='active' AND revoked_at IS
-  // NULL, migration 059) would keep the credential hidden for ever.
+  // NULL, migration 062) would keep the credential hidden for ever.
   it("admin: reinstating to active clears the revocation stamp", async () => {
     setup({ user: { id: "admin1" }, callerRole: "admin" });
     expect(await setCertStatus("m1", "c1", "active")).toEqual({ ok: true });
     const updates = adminRef.current!.callsFor("certifications", "update");
     // Two writes: the status flip, then the stamp clear. They are separate so
-    // the flip still works on a database where migration 059 is not applied.
+    // the flip still works on a database where migration 062 is not applied.
     expect(updates[0].payload).toEqual({ status: "active" });
     expect(updates[1].payload).toEqual({
       revoked_at: null,

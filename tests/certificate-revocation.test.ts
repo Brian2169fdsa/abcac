@@ -39,7 +39,7 @@ function sqlOf(relative: string): string {
     .join("\n");
 }
 
-const MIGRATION_059 = "supabase/migrations/059_certification_revocation.sql";
+const MIGRATION_REVOCATION = "supabase/migrations/062_certification_revocation.sql";
 
 const ACTIVE: PublicCredential = {
   cert_number: "AZ-CADAC-50403",
@@ -54,8 +54,8 @@ const ACTIVE: PublicCredential = {
 const REVOKED: PublicCredential = { ...ACTIVE, status: "revoked" };
 
 // ── 1. The revocation record ────────────────────────────────────────────────
-describe("059 — revocation is a record, not a deletion", () => {
-  const sql = sqlOf(MIGRATION_059);
+describe("062 — revocation is a record, not a deletion", () => {
+  const sql = sqlOf(MIGRATION_REVOCATION);
 
   it("adds the revocation stamp additively (nothing is dropped or deleted)", () => {
     for (const column of ["revoked_at", "revoked_reason", "revoked_by"]) {
@@ -73,8 +73,8 @@ describe("059 — revocation is a record, not a deletion", () => {
 });
 
 // ── 2. The public directory/verification view ───────────────────────────────
-describe("059 — the public verification view rejects a revoked credential", () => {
-  const sql = sqlOf(MIGRATION_059);
+describe("062 — the public verification view rejects a revoked credential", () => {
+  const sql = sqlOf(MIGRATION_REVOCATION);
   const view = /CREATE OR REPLACE VIEW public\.directory_credentials AS([\s\S]*?);/.exec(sql)?.[1];
 
   it("re-asserts directory_credentials with BOTH the status and the revocation lock", () => {

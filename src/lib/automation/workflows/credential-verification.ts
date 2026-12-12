@@ -29,7 +29,7 @@ interface CertRow {
   cert_type: string | null;
   cert_number: string | null;
   status: string | null;
-  /** Revocation stamp (migration 059). Non-null = the credential was pulled. */
+  /** Revocation stamp (migration 062). Non-null = the credential was pulled. */
   revoked_at?: string | null;
 }
 
@@ -71,7 +71,7 @@ export async function credentialVerificationRule(
     };
   }
 
-  // `revoked_at` comes from migration 059. Until that migration is applied,
+  // `revoked_at` comes from migration 062. Until that migration is applied,
   // PostgREST rejects this select and `certData` is null, which makes every
   // request escalate to a human — the safe direction for this rule, which
   // never auto-denies and only ever auto-confirms a clean positive.

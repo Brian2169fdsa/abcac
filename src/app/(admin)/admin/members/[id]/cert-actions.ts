@@ -124,7 +124,7 @@ export async function updateCertification(
  * Setting a credential back to 'active' is the REINSTATE half of revoke: it
  * clears the revocation stamp (revoked_at / revoked_reason / revoked_by) so
  * the row is current again and the public directory view — which requires both
- * status='active' AND revoked_at IS NULL (migration 059) — lets it through.
+ * status='active' AND revoked_at IS NULL (migration 062) — lets it through.
  * The credential's own history (number, dates, generated documents) is never
  * touched, so nothing is lost either way.
  *
@@ -154,7 +154,7 @@ export async function setCertStatus(
   if (error) return { ok: false, error: error.message };
 
   // Clearing the revocation stamp is a SECOND write on purpose. The three
-  // columns arrive with migration 059, and PostgREST rejects a whole statement
+  // columns arrive with migration 062, and PostgREST rejects a whole statement
   // that names a column the deployed database does not have yet — so folding
   // them into the status update above would break this long-standing control
   // on a database where 059 has not been applied. Separated and ignored on
@@ -192,7 +192,7 @@ export async function setCertStatus(
  *
  * Nothing is deleted. The row keeps its credential type, number, dates and
  * generated documents and gains a revocation stamp — status='revoked' plus
- * revoked_at, the staff reason, and the admin who did it (migration 059) — so
+ * revoked_at, the staff reason, and the admin who did it (migration 062) — so
  * the history survives and setCertStatus(memberId, id, "active") reverses it.
  *
  * Effects of the stamp, all of which follow from the status/revoked_at pair:
