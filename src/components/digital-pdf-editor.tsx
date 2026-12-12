@@ -5,6 +5,9 @@ import { CalendarDays, Check, PenLine, Type, X } from "lucide-react";
 import type { FormAnnotation, AnnotationType, SmartFormField } from "@/lib/digital-form-types";
 import type { FormDefinition } from "@/lib/form-library";
 import { detectSmartFormFields } from "@/lib/pdf-smart-fields";
+// The save limit on one answer, enforced in the input rather than applied by a
+// `slice` on the way to the database — see @/lib/form-answer-limits.
+import { ANSWER_MAX_CHARS } from "@/lib/form-answer-limits";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { formatDateNumeric } from "@/lib/format";
@@ -216,6 +219,7 @@ export function DigitalPdfEditor({
               return <input
                 key={field.id}
                 data-annotation
+                maxLength={ANSWER_MAX_CHARS}
                 value={annotation?.value ?? ""}
                 disabled={readOnly}
                 onChange={(event) => {
@@ -235,6 +239,7 @@ export function DigitalPdfEditor({
                 ) : (
                   <input
                     autoFocus={!annotation.value}
+                    maxLength={ANSWER_MAX_CHARS}
                     value={annotation.value}
                     disabled={readOnly}
                     onChange={(event) => updateAnnotation(annotation.id, event.target.value)}

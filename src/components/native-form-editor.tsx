@@ -3,11 +3,19 @@
 import type { FormAnnotation } from "@/lib/digital-form-types";
 import type { NativeField, NativeFormSchema, NativeSection } from "@/lib/native-form-schemas";
 import { makeNativeAnnotation, tableFieldId } from "@/lib/native-form-schemas";
+import { ANSWER_MAX_CHARS, answerLimitHint } from "@/lib/form-answer-limits";
 import { cn } from "@/lib/utils";
 
 // Renders an ABCAC form as a real HTML form from its native schema. Values are
 // read from / written to the same FormAnnotation[] the PDF editor uses, keyed
 // by fieldId, so drafts, signer requests, and admin review stay unchanged.
+//
+// EVERY FREE-TEXT INPUT CARRIES THE SAVE LIMIT. The two server actions that
+// store these annotations used to cut a value at 2000 characters with `slice`,
+// so a long narrative came back silently shorter and nothing said why. The
+// bound now lives in @/lib/form-answer-limits, the browser enforces it here
+// (`maxLength`), `answerLimitHint` shows a counter before it bites, and the
+// server refuses an over-long answer instead of trimming it.
 
 const inputCls = "h-11 w-full rounded-lg border border-line bg-bg px-3 text-base text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand disabled:opacity-70 sm:text-sm";
 const labelCls = "mb-1.5 block text-sm font-semibold text-ink";
@@ -96,6 +104,9 @@ export function NativeFormEditor({
               <span className="mb-1 block text-xs font-semibold text-muted">{field.detailLabel}</span>
               <input
                 className={inputCls}
+                /* The stored value is `No — <detail>`, so the detail itself
+                   has the four-character prefix taken out of its budget. */
+                maxLength={ANSWER_MAX_CHARS - 4}
                 disabled={disabled}
                 value={value.startsWith("No — ") ? value.slice(5) : ""}
                 onChange={(event) => setValue(field, section.pdfPage, event.target.value ? `No — ${event.target.value}` : "No")}
@@ -113,12 +124,21 @@ export function NativeFormEditor({
           {field.hint && <span className="mb-1.5 block text-xs leading-relaxed text-muted">{field.hint}</span>}
           <textarea
             rows={4}
+            maxLength={ANSWER_MAX_CHARS}
             className="w-full rounded-lg border border-line bg-bg px-3 py-2 text-base text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand disabled:opacity-70 sm:text-sm"
             value={value}
             disabled={disabled}
             placeholder={field.placeholder}
             onChange={(event) => setValue(field, section.pdfPage, event.target.value)}
           />
+          {/* Null until the answer is near the bound: a counter that is always
+              on screen across ninety-odd short fields is noise, and noise is
+              how the one warning that matters gets ignored. */}
+          {answerLimitHint(value.length) && (
+            <span role="status" className={cn("mt-1 block text-xs", value.length >= ANSWER_MAX_CHARS ? "font-semibold text-amber-700" : "text-muted")}>
+              {answerLimitHint(value.length)}
+            </span>
+          )}
         </label>
       );
     }
@@ -130,6 +150,7 @@ export function NativeFormEditor({
           {field.hint && <span className="mb-1.5 block text-xs leading-relaxed text-muted">{field.hint}</span>}
           <input
             className={cn(inputCls, "border-b-2 border-b-brand/60 font-serif text-lg italic")}
+            maxLength={ANSWER_MAX_CHARS}
             value={value}
             disabled={disabled}
             placeholder="Type your full legal name to sign"
@@ -146,6 +167,7 @@ export function NativeFormEditor({
         <input
           type={field.type === "date" ? "date" : "text"}
           className={inputCls}
+          maxLength={ANSWER_MAX_CHARS}
           value={value}
           disabled={disabled}
           placeholder={field.placeholder}
@@ -181,6 +203,7 @@ export function NativeFormEditor({
                       ) : (
                         <input
                           className="h-10 w-full rounded-lg border border-line bg-bg px-3 text-sm text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand disabled:opacity-70"
+                          maxLength={ANSWER_MAX_CHARS}
                           aria-label={`${column.label}, row ${row + 1}`}
                           value={valueOf(id)}
                           disabled={readOnly}

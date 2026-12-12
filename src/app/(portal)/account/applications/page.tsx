@@ -50,7 +50,17 @@ function workspaceHref(a: Application): { href: string; label: string } | null {
   return a.status === "draft" ? { href, label: "Continue application" } : { href, label: "View packet" };
 }
 
-function Timeline({ status }: { status: string | null }) {
+/**
+ * `hasReviewerNote` exists because this banner used to send the member to read
+ * something that is often not there.
+ *
+ * The reviewer note IS `applications.admin_notes`, rendered further down this
+ * card under "Note from ABCAC" — and that column is null unless a staff member
+ * has typed into the review panel. "see reviewer notes below" on a card with no
+ * note below it is a dead end on the worst screen in the portal, so the
+ * sentence now depends on whether there is a note to read.
+ */
+function Timeline({ status, hasReviewerNote = false }: { status: string | null; hasReviewerNote?: boolean }) {
   if (status === "draft") {
     return (
       <div className="rounded-lg border border-dashed border-line bg-bg px-4 py-3 text-sm text-muted">
@@ -63,7 +73,9 @@ function Timeline({ status }: { status: string | null }) {
   if (rejected) {
     return (
       <div className="flex items-center gap-2 rounded-lg bg-red-50 px-4 py-3 text-sm font-semibold text-red-600">
-        <X className="h-4 w-4" aria-hidden /> Not approved — see reviewer notes below.
+        <X className="h-4 w-4" aria-hidden /> {hasReviewerNote
+          ? "Not approved — read the note from ABCAC below."
+          : "Not approved — no reason has been added here. Use Messages to ask ABCAC why."}
       </div>
     );
   }
@@ -173,7 +185,7 @@ export default async function ApplicationsPage() {
                   </div>
                 </div>
 
-                <Timeline status={a.status} />
+                <Timeline status={a.status} hasReviewerNote={Boolean((a.admin_notes ?? "").trim())} />
 
                 <div className="mt-6 grid gap-3 sm:grid-cols-3">
                   <div className="rounded-lg border border-line bg-bg p-3 text-sm">
@@ -202,7 +214,10 @@ export default async function ApplicationsPage() {
                   </div>
                 </div>
 
-                {a.admin_notes && (
+                {/* Trimmed, so a note of whitespace cannot print an empty
+                    "Note from ABCAC" box that the banner above sends the member
+                    to read. The same test decides the banner's wording. */}
+                {(a.admin_notes ?? "").trim() && (
                   <div className="mt-4 rounded-lg border border-line bg-bg p-4 text-sm">
                     <div className="font-semibold text-ink">Note from ABCAC</div>
                     <p className="mt-1 text-muted">{a.admin_notes}</p>

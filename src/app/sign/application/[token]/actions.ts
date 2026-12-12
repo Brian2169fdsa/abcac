@@ -3,6 +3,10 @@
 import { createHash } from "crypto";
 import { revalidatePath } from "next/cache";
 import type { FormAnnotation } from "@/lib/digital-form-types";
+// The same stated bound the member's own packet uses. This action is the
+// other writer of the very same annotations, and it cut a signer's answer at
+// 2000 characters with the identical `slice` — see @/lib/form-answer-limits.
+import { answersTooLongMessage, overLongAnswers } from "@/lib/form-answer-limits";
 import { createSupabaseAdminClient } from "@/lib/supabase/server";
 
 type SignerResult = { ok: true; message: string } | { ok: false; error: string };
@@ -21,7 +25,9 @@ function sanitizeAnnotations(value: FormAnnotation[]) {
     width: annotation.width === undefined ? undefined : Math.max(0.01, Math.min(1, Number(annotation.width) || 0.01)),
     height: annotation.height === undefined ? undefined : Math.max(0.01, Math.min(1, Number(annotation.height) || 0.01)),
     label: annotation.label ? clean(annotation.label, 240) : undefined,
-    value: clean(annotation.value, 2000),
+    // NOT cut to length: an over-long answer is refused below, so a signer
+    // never finds their attestation silently shortened.
+    value: String(annotation.value ?? "").trim(),
     type: ["text", "check", "date", "signature"].includes(annotation.type) ? annotation.type : "text",
     author: "signer" as const,
   })) as FormAnnotation[];
@@ -44,6 +50,8 @@ export async function saveSignerForm(input: {
   if (request.status === "signed") return { ok: false, error: "This request has already been signed and submitted." };
 
   const annotations = sanitizeAnnotations(input.annotations);
+  const overLong = overLongAnswers([{ formKey: "signer", annotations }]);
+  if (overLong.length > 0) return { ok: false, error: answersTooLongMessage(overLong) };
   const signatureName = clean(input.signatureName, 160);
   if (input.final) {
     if (!input.consent) return { ok: false, error: "Confirm the electronic signature statement before submitting." };
