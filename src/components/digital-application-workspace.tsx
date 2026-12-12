@@ -7,7 +7,7 @@ import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { MEMBER_LOAD_ERROR, logAndMask } from "@/lib/member-safe-error";
 import type { DigitalFormDocument, FormAnnotation, SmartFormField } from "@/lib/digital-form-types";
 import type { FormDefinition } from "@/lib/form-library";
-import { hasCompletedEntry, isDigitalFormComplete, isDigitalPacketComplete } from "@/lib/digital-form-progress";
+import { hasCompletedEntry, isDigitalFormComplete, isDigitalPacketComplete, isPacketReadyToSubmit } from "@/lib/digital-form-progress";
 import { getWorkflowFees } from "@/lib/form-library";
 import { paymentsEnabled } from "@/lib/feature-flags";
 import { PaymentsPausedNotice } from "@/components/payments-paused-notice";
@@ -16,13 +16,11 @@ import { DigitalPdfEditor } from "@/components/digital-pdf-editor";
 import { NativeFormEditor } from "@/components/native-form-editor";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { inviteApplicationSigner, resendApplicationSigner, revokeApplicationSigner, saveDigitalApplication } from "@/app/(portal)/account/forms/actions";
+import { formatDate, formatTime } from "@/lib/format";
 
-/** "9:41 PM" in the member's own clock, for the draft-saved confirmation. */
+/** "9:41 PM" on ABCAC's own clock (see DISPLAY_TIME_ZONE), for the draft-saved confirmation. */
 function formatSavedTime(iso: string | null | undefined) {
-  if (!iso) return null;
-  const when = new Date(iso);
-  if (Number.isNaN(when.getTime())) return null;
-  return when.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+  return formatTime(iso, "");
 }
 
 type SignerRequest = { id: string; form_key: string; signer_role: string; signer_name: string; signer_email: string; status: string; signed_at: string | null; annotations?: FormAnnotation[] | null };
@@ -101,10 +99,6 @@ export function DigitalApplicationWorkspace({
   const [testingRequestId, setTestingRequestId] = useState(initialTestingRequestId ?? "");
   const [signerActionBusyId, setSignerActionBusyId] = useState<string | null>(null);
   const [lastSavedAt, setLastSavedAt] = useState<string | null>(savedAt);
-  // A local time string differs between the server render and the browser, so
-  // the saved-at line is rendered only after mount (no hydration mismatch).
-  const [mounted, setMounted] = useState(false);
-  useEffect(() => setMounted(true), []);
   // Anything past "draft" is read-only for the member. "submitted" still awaits
   // the fee; under_review / approved / rejected are ABCAC's stages.
   const locked = status !== null && status !== "draft";
@@ -118,12 +112,15 @@ export function DigitalApplicationWorkspace({
     rejected: { title: "Not approved", body: "ABCAC did not approve this application. See the reviewer note below and contact the office with questions." },
   };
   const stage = status ? stageCopy[status] : undefined;
-  const fmtDate = (value: string | null) => (value ? new Date(value).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" }) : null);
+  const fmtDate = (value: string | null) => formatDate(value, "");
   const activeForm = packet.find((form) => form.key === activeFormKey) ?? packet[0];
   const activeDocument = documents.find((document) => document.formKey === activeFormKey) ?? { formKey: activeFormKey, annotations: [], completed: false };
   const activeFormIndex = packet.findIndex((form) => form.key === activeFormKey);
   const completedForms = documents.filter(isDigitalFormComplete).length;
   const digitalPacketComplete = isDigitalPacketComplete(documents, packet.map((form) => form.key));
+  // Paper packets are ready only once the completed form is attached — see
+  // isPacketReadyToSubmit(); saveDigitalApplication() enforces the same rule.
+  const readyToSubmit = isPacketReadyToSubmit({ mode, documents, requiredFormKeys: packet.map((form) => form.key), hasPaperUpload: Boolean(paperPath) });
   const usedSignatureFieldIds = new Set(signerRequestsState.filter((request) => request.status !== "revoked").flatMap((request) => request.annotations ?? []).map((annotation) => annotation.fieldId).filter(Boolean));
   const activeNativeSchema = activeForm ? getNativeFormSchema(activeForm.key) : undefined;
   const availableSignatureFields = (detectedFields[signerFormKey] ?? []).filter((field) => field.type === "signature" && !usedSignatureFieldIds.has(field.id));
@@ -386,7 +383,7 @@ export function DigitalApplicationWorkspace({
           </div>
         </div>
       )}
-      {locked ? <div className={`sticky bottom-4 z-20 rounded-2xl border p-4 text-center text-sm font-semibold shadow-lg backdrop-blur ${status === "rejected" ? "border-red-200 bg-red-600/95 text-white" : "border-success/20 bg-success/95 text-white"}`}>{status === "submitted" ? (feePaid ? "Submitted and fee received — ABCAC will begin review shortly." : "This packet has been submitted and is locked for ABCAC review. Outside signers may still complete invited sections.") : status === "under_review" ? "ABCAC is reviewing this packet. It is read-only." : status === "approved" ? "This application was approved." : "This application was not approved. See the note above."}</div> : <div className="sticky bottom-4 z-20 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line bg-surface/95 p-4 shadow-lg backdrop-blur"><div className="text-sm"><p className="font-semibold">{mode === "paper" || digitalPacketComplete ? "Your packet is ready to submit." : `${completedForms} of ${packet.length} required forms confirmed`}</p>{mode === "digital" && !digitalPacketComplete && <p className="mt-1 text-xs text-muted">Complete and confirm every form before submitting.</p>}{mounted && lastSavedAt && <p className="mt-1 text-xs text-muted">Draft saved at {formatSavedTime(lastSavedAt)}</p>}</div><div className="flex flex-wrap gap-3"><Button type="button" variant="outline" size="lg" onClick={() => save("draft")} disabled={busy !== null}>{busy === "save" ? <Loader2 className="h-5 w-5 animate-spin" /> : "Save draft"}</Button><Button type="button" size="lg" onClick={() => save("submitted")} disabled={busy !== null || (mode === "digital" && !digitalPacketComplete)}>{busy === "submit" ? <Loader2 className="h-5 w-5 animate-spin" /> : "Submit complete packet"}</Button></div></div>}
+      {locked ? <div className={`sticky bottom-4 z-20 rounded-2xl border p-4 text-center text-sm font-semibold shadow-lg backdrop-blur ${status === "rejected" ? "border-red-200 bg-red-600/95 text-white" : "border-success/20 bg-success/95 text-white"}`}>{status === "submitted" ? (feePaid ? "Submitted and fee received — ABCAC will begin review shortly." : "This packet has been submitted and is locked for ABCAC review. Outside signers may still complete invited sections.") : status === "under_review" ? "ABCAC is reviewing this packet. It is read-only." : status === "approved" ? "This application was approved." : "This application was not approved. See the note above."}</div> : <div className="sticky bottom-4 z-20 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line bg-surface/95 p-4 shadow-lg backdrop-blur"><div className="text-sm"><p className="font-semibold">{readyToSubmit ? "Your packet is ready to submit." : mode === "paper" ? "Upload your completed paper packet to submit." : `${completedForms} of ${packet.length} required forms confirmed`}</p>{mode === "digital" && !digitalPacketComplete && <p className="mt-1 text-xs text-muted">Complete and confirm every form before submitting.</p>}{mode === "paper" && !readyToSubmit && <p className="mt-1 text-xs text-muted">Complete the packet above and upload the finished documents before submitting. You can save a draft meanwhile.</p>}{lastSavedAt && <p className="mt-1 text-xs text-muted">Draft saved at {formatSavedTime(lastSavedAt)}</p>}</div><div className="flex flex-wrap gap-3"><Button type="button" variant="outline" size="lg" onClick={() => save("draft")} disabled={busy !== null}>{busy === "save" ? <Loader2 className="h-5 w-5 animate-spin" /> : "Save draft"}</Button><Button type="button" size="lg" onClick={() => save("submitted")} disabled={busy !== null || !readyToSubmit}>{busy === "submit" ? <Loader2 className="h-5 w-5 animate-spin" /> : "Submit complete packet"}</Button></div></div>}
     </div>
   );
 }

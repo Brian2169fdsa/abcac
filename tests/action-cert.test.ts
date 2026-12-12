@@ -1,3 +1,4 @@
+import { REVOKE_REASON_MAX } from "@/lib/cert-revocation";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { makeClient, type ResultFor, type QueryResult } from "./helpers/supabase-fake";
 
@@ -15,6 +16,7 @@ import {
   updateCertification,
   setCertStatus,
   toggleCertSync,
+  revokeCertification,
 } from "@/app/(admin)/admin/members/[id]/cert-actions";
 
 beforeEach(() => {
@@ -105,29 +107,150 @@ describe("setCertStatus", () => {
     expect(await setCertStatus("m1", "c1", "wizard")).toEqual({ ok: false, error: "bad_request" });
   });
 
+  // Revocation is destructive and must record a reason, so it cannot be done
+  // through the plain lifecycle control — there is exactly one revoke path.
+  it("refuses to revoke; that is revokeCertification's job", async () => {
+    setup({ user: { id: "admin1" }, callerRole: "admin" });
+    expect(await setCertStatus("m1", "c1", "revoked")).toEqual({ ok: false, error: "use_revoke_action" });
+    expect(adminRef.current!.callsFor("certifications", "update")).toHaveLength(0);
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+
   it("forbids a plain member caller", async () => {
     setup({ user: { id: "u1" }, callerRole: "member" });
-    expect(await setCertStatus("m1", "c1", "revoked")).toEqual({ ok: false, error: "forbidden" });
+    expect(await setCertStatus("m1", "c1", "expired")).toEqual({ ok: false, error: "forbidden" });
     expect(adminRef.current!.callsFor("certifications", "update")).toHaveLength(0);
   });
 
-  it.each(["active", "expired", "revoked"] as const)("admin: sets status %s scoped + audited", async (status) => {
+  it("admin: expires scoped + audited, leaving other columns alone", async () => {
     setup({ user: { id: "admin1" }, callerRole: "admin" });
-    expect(await setCertStatus("m1", "c1", status)).toEqual({ ok: true });
+    expect(await setCertStatus("m1", "c1", "expired")).toEqual({ ok: true });
     const upd = adminRef.current!.callsFor("certifications", "update")[0];
-    expect(upd.payload).toEqual({ status });
+    expect(upd.payload).toEqual({ status: "expired" });
     expect(upd.filters).toContainEqual({ col: "id", val: "c1" });
     expect(upd.filters).toContainEqual({ col: "member_id", val: "m1" });
     const audit = adminRef.current!.callsFor("admin_audit_log", "insert")[0];
-    expect(audit.payload).toMatchObject({ action: "certification_status_changed", target_id: "c1", details: { status } });
+    expect(audit.payload).toMatchObject({
+      action: "certification_status_changed",
+      target_id: "c1",
+      details: { status: "expired", reinstated: false },
+    });
     expect(revalidatePath).toHaveBeenCalledWith("/admin/members/m1");
+  });
+
+  // Reinstating is the reverse of revoke: it must clear the revocation stamp,
+  // otherwise the public directory view (status='active' AND revoked_at IS
+  // NULL, migration 062) would keep the credential hidden for ever.
+  it("admin: reinstating to active clears the revocation stamp", async () => {
+    setup({ user: { id: "admin1" }, callerRole: "admin" });
+    expect(await setCertStatus("m1", "c1", "active")).toEqual({ ok: true });
+    const updates = adminRef.current!.callsFor("certifications", "update");
+    // Two writes: the status flip, then the stamp clear. They are separate so
+    // the flip still works on a database where migration 062 is not applied.
+    expect(updates[0].payload).toEqual({ status: "active" });
+    expect(updates[1].payload).toEqual({
+      revoked_at: null,
+      revoked_reason: null,
+      revoked_by: null,
+    });
+    for (const upd of updates) {
+      expect(upd.filters).toContainEqual({ col: "id", val: "c1" });
+      expect(upd.filters).toContainEqual({ col: "member_id", val: "m1" });
+    }
+    const audit = adminRef.current!.callsFor("admin_audit_log", "insert")[0];
+    expect(audit.payload).toMatchObject({
+      action: "certification_status_changed",
+      details: { status: "active", reinstated: true },
+    });
   });
 
   it("surfaces an update error", async () => {
     const adminResult: ResultFor = (table, op): QueryResult =>
       table === "certifications" && op === "update" ? { error: { message: "denied" } } : { data: null };
     setup({ user: { id: "admin1" }, callerRole: "admin", adminResult });
-    expect(await setCertStatus("m1", "c1", "revoked")).toEqual({ ok: false, error: "denied" });
+    expect(await setCertStatus("m1", "c1", "expired")).toEqual({ ok: false, error: "denied" });
+  });
+});
+
+describe("revokeCertification", () => {
+  it("rejects missing ids", async () => {
+    setup({ user: { id: "a1" }, callerRole: "admin" });
+    expect(await revokeCertification("", "c1", "Ethics finding")).toEqual({ ok: false, error: "bad_request" });
+    expect(await revokeCertification("m1", "", "Ethics finding")).toEqual({ ok: false, error: "bad_request" });
+  });
+
+  // A revocation with no recorded reason is not auditable, so it is refused
+  // before the caller is even looked up.
+  it("requires a non-blank reason", async () => {
+    setup({ user: { id: "admin1" }, callerRole: "admin" });
+    expect(await revokeCertification("m1", "c1", "   ")).toEqual({ ok: false, error: "reason_required" });
+    expect(adminRef.current!.callsFor("certifications", "update")).toHaveLength(0);
+  });
+
+  it("rejects an over-long reason", async () => {
+    setup({ user: { id: "admin1" }, callerRole: "admin" });
+    const res = await revokeCertification("m1", "c1", "x".repeat(REVOKE_REASON_MAX + 1));
+    expect(res).toEqual({ ok: false, error: "reason_too_long" });
+    expect(adminRef.current!.callsFor("certifications", "update")).toHaveLength(0);
+  });
+
+  it("returns unauthorized with no session", async () => {
+    setup({ user: null, callerRole: null });
+    expect(await revokeCertification("m1", "c1", "Ethics finding")).toEqual({ ok: false, error: "unauthorized" });
+  });
+
+  it("forbids a plain member caller", async () => {
+    setup({ user: { id: "u1" }, callerRole: "member" });
+    expect(await revokeCertification("m1", "c1", "Ethics finding")).toEqual({ ok: false, error: "forbidden" });
+    expect(adminRef.current!.callsFor("certifications", "update")).toHaveLength(0);
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it("admin: stamps the row instead of deleting it, scoped by id AND member_id", async () => {
+    setup({ user: { id: "admin1" }, callerRole: "admin" });
+    const before = Date.now();
+    expect(await revokeCertification("m1", "c1", "  Ethics finding 2026-11  ")).toEqual({ ok: true });
+
+    // Nothing is ever deleted — revoke is an UPDATE.
+    expect(adminRef.current!.callsFor("certifications", "delete")).toHaveLength(0);
+
+    const upd = adminRef.current!.callsFor("certifications", "update")[0];
+    const patch = upd.payload as Record<string, unknown>;
+    expect(patch.status).toBe("revoked");
+    expect(patch.revoked_reason).toBe("Ethics finding 2026-11");
+    expect(patch.revoked_by).toBe("admin1");
+    expect(Date.parse(String(patch.revoked_at))).toBeGreaterThanOrEqual(before);
+    // The credential's own history is untouched by a revocation.
+    expect(patch).not.toHaveProperty("cert_number");
+    expect(patch).not.toHaveProperty("issued_date");
+    expect(patch).not.toHaveProperty("expiration_date");
+    expect(upd.filters).toContainEqual({ col: "id", val: "c1" });
+    expect(upd.filters).toContainEqual({ col: "member_id", val: "m1" });
+
+    expect(revalidatePath).toHaveBeenCalledWith("/admin/members/m1");
+  });
+
+  it("admin: writes an audit entry naming the credential and the reason", async () => {
+    setup({ user: { id: "admin1" }, callerRole: "admin" });
+    expect(await revokeCertification("m1", "c1", "Ethics finding")).toEqual({ ok: true });
+    const audit = adminRef.current!.callsFor("admin_audit_log", "insert")[0];
+    expect(audit.payload).toMatchObject({
+      admin_id: "admin1",
+      action: "certification_revoked",
+      target_table: "certifications",
+      target_id: "c1",
+      details: { member_id: "m1", reason: "Ethics finding" },
+    });
+    expect((audit.payload as { details: { revoked_at?: string } }).details.revoked_at).toBeTruthy();
+  });
+
+  it("surfaces an update error and does not audit", async () => {
+    const adminResult: ResultFor = (table, op): QueryResult =>
+      table === "certifications" && op === "update" ? { error: { message: "denied" } } : { data: null };
+    setup({ user: { id: "admin1" }, callerRole: "admin", adminResult });
+    expect(await revokeCertification("m1", "c1", "Ethics finding")).toEqual({ ok: false, error: "denied" });
+    expect(adminRef.current!.callsFor("admin_audit_log", "insert")).toHaveLength(0);
+    expect(revalidatePath).not.toHaveBeenCalled();
   });
 });
 

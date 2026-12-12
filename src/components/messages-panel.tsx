@@ -4,13 +4,14 @@ import { useEffect, useState, useCallback } from "react";
 import { Loader2 } from "lucide-react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
+import { formatDate } from "@/lib/format";
 
 interface Message {
   id: string; from_name: string | null; subject: string | null; body: string | null;
   is_read: boolean | null; created_at: string | null; sender_role: string | null;
 }
 function fmt(d: string | null) {
-  return d ? new Date(d).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" }) : "";
+  return formatDate(d, "");
 }
 
 const field = "h-11 w-full rounded-lg border border-line bg-bg px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";

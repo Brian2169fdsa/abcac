@@ -2,17 +2,10 @@ import Image from "next/image";
 import Link from "next/link";
 import { ArrowUpRight, Clock3 } from "lucide-react";
 import type { BlogPostSummary } from "@/lib/blog";
+import { formatDate } from "@/lib/format";
 
 interface BlogCardProps {
   post: BlogPostSummary;
-}
-
-function formatDate(date: string) {
-  return new Date(`${date}T12:00:00`).toLocaleDateString("en-US", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  });
 }
 
 export function BlogCard({ post }: BlogCardProps) {

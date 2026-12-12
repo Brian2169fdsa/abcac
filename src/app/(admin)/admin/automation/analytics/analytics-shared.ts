@@ -9,6 +9,7 @@
 
 import type { BarDatum } from "@/components/agent/charts";
 import type { DailyPoint } from "@/lib/automation/analytics";
+import { formatDateShort } from "@/lib/format";
 
 export type { DailyPoint };
 
@@ -43,13 +44,12 @@ export function coerceLens(value: string | null | undefined): Lens {
 }
 
 /**
- * Format an ISO date ("2026-06-04") as a short axis label ("Jun 4"). Parsed as
- * UTC so the label never drifts by a day across timezones.
+ * Format a daily bucket ("2026-06-04") as a short axis label ("Jun 4"). The
+ * bucket is a calendar date, so formatDateShort renders it as written and the
+ * label never drifts by a day across time zones.
  */
 export function shortDateLabel(iso: string): string {
-  const d = new Date(`${iso}T00:00:00Z`);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+  return formatDateShort(iso, iso);
 }
 
 /** Project the daily series onto a single lens, as BarChart data. */

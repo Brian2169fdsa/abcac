@@ -5,6 +5,7 @@ import { ArrowRight, BookOpen, Clock3, Sparkles } from "lucide-react";
 import { BlogLibrary } from "@/components/blog/blog-library";
 import { CtaButton } from "@/components/cta-button";
 import { getCategories, getPostSummaries } from "@/lib/blog";
+import { formatDateLong as formatDate } from "@/lib/format";
 
 const base = process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000";
 
@@ -14,14 +15,6 @@ export const metadata: Metadata = {
     "Practical guidance for Arizona addiction counselors on certification, licensure, testing, compliance, treatment, and career growth.",
   alternates: { canonical: `${base}/blog` },
 };
-
-function formatDate(date: string) {
-  return new Date(`${date}T12:00:00`).toLocaleDateString("en-US", {
-    month: "long",
-    day: "numeric",
-    year: "numeric",
-  });
-}
 
 export default function BlogPage() {
   const posts = getPostSummaries();

@@ -3,9 +3,9 @@ import { ViewFileButton } from "@/components/view-file-button";
 import { RequestDocumentForm } from "@/components/admin/request-document";
 import { FulfillRequestButton } from "@/components/admin/fulfill-request-button";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { formatDate as fmt } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
-function fmt(d: string | null) { return d ? new Date(d).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" }) : "—"; }
 
 interface ProfileEmbed {
   first_name: string | null;
@@ -19,6 +19,7 @@ interface ProfileRow extends ProfileEmbed {
 
 interface DocumentRow {
   id: string;
+  member_id: string | null;
   document_type: string | null;
   file_name: string | null;
   file_path: string | null;
@@ -122,7 +123,7 @@ export default async function AdminDocuments() {
                 <td className="px-5 py-3">{d.file_path ? <ViewFileButton bucket="member-documents" path={d.file_path} label={d.file_name || "View"} /> : "—"}</td>
                 <td className="px-5 py-3 text-muted">{fmt(d.uploaded_at)}</td>
                 <td className="px-5 py-3 capitalize text-muted">{d.status ?? "pending"}</td>
-                <td className="px-5 py-3"><ReviewActions table="documents" id={d.id} status={d.status} /></td>
+                <td className="px-5 py-3"><ReviewActions table="documents" id={d.id} status={d.status} memberId={d.member_id} documentType={d.document_type} fileName={d.file_name} /></td>
               </tr>
             ))}
           </tbody>
