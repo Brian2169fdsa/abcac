@@ -105,7 +105,7 @@ const ALLOWED_WITHOUT_ROW_COUNT: Record<string, string> = {
     "idempotency stamp keyed by stripe_event_id. Do-not-change file.",
   "src/app/api/stripe/webhook/route.ts:863":
     "marks an admin-issued invoice refunded, scoped stripe_payment_intent + status=paid. Zero rows is the COMMON case (no invoice settled that charge) — it is a 'does this apply' filter, not a lost race, and the staff alert states the refund facts without claiming anything about an invoice. Do-not-change file.",
-  "src/lib/checkout-settle.ts:358":
+  "src/lib/checkout-settle.ts:389":
     "best-effort detail line on a staff task, after a transition the statement above it already row-count checked. Do-not-change file.",
 
   // ── follow-on writes ──
@@ -113,7 +113,7 @@ const ALLOWED_WITHOUT_ROW_COUNT: Record<string, string> = {
     "clears the revocation stamp after setCertStatus's own status write, which IS row-count checked, so the row is known to exist and belong to the member. Kept separate and failure-tolerant on purpose: the three revoked_* columns arrive with migration 062 and PostgREST rejects a whole statement naming a column the deployed database lacks.",
 
   // ── not seen by this parser (chain built across statements) ──
-  "src/lib/checkout-settle.ts:275":
+  "src/lib/checkout-settle.ts:311":
     "PR #207's compare-and-set. The `.is`/`.eq` on status and the `.select(\"id\")` are on the following statements, which this parser does not follow, and the result IS read via rowCount(). Already correct. Do-not-change file.",
 
   // ── other agents' files, to be picked up with that work ──
