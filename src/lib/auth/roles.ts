@@ -13,7 +13,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
  * `isAdminRole()` is deliberately FALSE for staff. That is what makes the tier
  * limited: a new role that only hid buttons would be decoration, so the tier is
  * defined by what the server refuses, not by what the UI draws. Reads are
- * enforced in the database too — migration 059 adds `public.is_staff()` and
+ * enforced in the database too — migration 064 adds `public.is_staff()` and
  * SELECT-only RLS policies, so a staff session cannot write even if it talks to
  * PostgREST directly with its own token.
  *
