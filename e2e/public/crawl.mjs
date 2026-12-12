@@ -384,6 +384,8 @@ async function probes(browser) {
     ["/newpage", [308]],
     ["/product/printed-certificate-copy", [308]],
     ["/home", [308]],
+    ["/choose-your-cert-path", [308]],
+    ["/initial-or-renewal-of-cert", [308]],
     ["/board-application", [200]],
   ]) {
     const r = await resolveLink(from);

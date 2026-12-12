@@ -215,3 +215,32 @@ describe("emailLinkDestination", () => {
     expect(emailLinkDestination(null, undefined)).toBe("/account");
   });
 });
+
+describe("confirm-signup link carries the sign-up destination in redirect_to", () => {
+  const inner = "/account/forms?workflow=initial%3Acadac";
+  const redirectTo = `${ORIGIN}/auth/callback?next=${encodeURIComponent(inner)}`;
+
+  it("uses the next inside redirect_to when the template encodes it", async () => {
+    const { res } = await run(confirm, `/auth/confirm?token_hash=abc123&type=signup&redirect_to=${encodeURIComponent(redirectTo)}`);
+    expect(formFields(await res.text())).toEqual({ token_hash: "abc123", type: "signup", next: inner });
+  });
+
+  it("uses it when the template leaves redirect_to unencoded", async () => {
+    const { res } = await run(confirm, `/auth/confirm?token_hash=abc123&type=signup&redirect_to=${redirectTo}`);
+    expect(formFields(await res.text()).next).toBe("/account/forms?workflow=initial:cadac");
+  });
+
+  it("an explicit next wins, and an off-site or missing inner next is ignored", async () => {
+    const both = await run(confirm, `/auth/confirm?token_hash=abc123&type=signup&next=/account/profile&redirect_to=${encodeURIComponent(redirectTo)}`);
+    expect(formFields(await both.res.text()).next).toBe("/account/profile");
+    for (const bad of ["https://evil.example/x?next=//evil.example", "https://evil.example/", "not a url %%", `${ORIGIN}/auth/callback?next=https%3A%2F%2Fevil.example`]) {
+      const { res } = await run(confirm, `/auth/confirm?token_hash=abc123&type=signup&redirect_to=${encodeURIComponent(bad)}`);
+      expect(formFields(await res.text())).toEqual({ token_hash: "abc123", type: "signup" });
+    }
+  });
+
+  it("recovery links still go to the set-password page whatever redirect_to says", async () => {
+    const res = await post({ token_hash: "abc123", type: "recovery", next: "/account/profile" });
+    expect(res.location).toBe(`${ORIGIN}/reset-password`);
+  });
+});

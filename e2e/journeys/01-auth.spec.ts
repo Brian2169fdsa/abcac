@@ -92,6 +92,63 @@ test.describe("sign-up", () => {
     await expect(page.getByRole("heading", { name: "Your account is under review" })).toBeVisible();
   });
 
+  test("sign-up from a specific page: the confirmation email carries the destination through Continue", async ({ page }) => {
+    test.skip(!MAILPIT_URL, "Needs the local mail catcher to read the confirmation email.");
+    // A visitor pressed "Apply" for CADAC on the public site and chose "Create an account".
+    const destination = "/account/forms?workflow=initial%3Acadac";
+    const visitor = { email: `e2e-signup-dest${RUN_ID}@test.local`, lastName: `E2Edest${RUN_ID}` };
+    await page.goto(`/signup?next=${encodeURIComponent(destination)}`);
+    const submit = page.getByRole("button", { name: "Create Account" });
+    await hydrated(submit);
+    await page.getByLabel(/^First name/).fill("Dana");
+    await page.getByLabel(/^Last name/).fill(visitor.lastName);
+    await page.getByLabel(/^Email/).fill(visitor.email);
+    await page.getByLabel(/^Password/).fill(signupAccount.password);
+    await page.getByLabel(/^Confirm/).fill(signupAccount.password);
+    await page.getByRole("checkbox", { name: /I agree to the ABCAC/ }).check();
+    await submit.click();
+    await expect(page.getByRole("heading", { name: "Check your email" })).toBeVisible();
+    // The sign-in link on this page keeps the destination too.
+    await expect(page.getByRole("link", { name: /Go to sign in/ })).toHaveAttribute("href", `/login?next=${encodeURIComponent(destination)}`);
+
+    const link = await latestMailLink(page.request, visitor.email, /\/auth\/confirm\?/);
+    expect(link, "the confirmation email must arrive in the mail catcher and link to /auth/confirm").not.toBeNull();
+    if (!link) return;
+    test.info().annotations.push({ type: "note", description: `Confirmation link in the email: ${link}` });
+    const emailed = new URL(link);
+    expect(emailed.searchParams.get("type")).toBe("signup");
+    // The template passes the app's emailRedirectTo as redirect_to; the destination is the `next` inside it.
+    const redirectTo = emailed.searchParams.get("redirect_to");
+    expect(redirectTo, "the link carries redirect_to").toBeTruthy();
+    const inner = new URL(redirectTo!);
+    expect(inner.pathname).toBe("/auth/callback");
+    expect(inner.searchParams.get("next")).toBe(destination);
+
+    // Open it on the app under test whatever host the email names.
+    await page.goto(emailed.pathname + emailed.search);
+    await expect(page.getByRole("heading", { name: "Continue to the member portal", level: 1 })).toBeVisible();
+    // The Continue form posts the destination itself, not the wrapper URL.
+    await expect(page.locator('input[name="next"]')).toHaveValue(destination);
+    const verified = page.waitForResponse((response) => response.request().method() === "POST" && new URL(response.url()).pathname === "/auth/confirm");
+    await page.getByRole("button", { name: "Continue" }).click();
+    const answer = await verified;
+    expect(answer.status()).toBe(303);
+    const sentTo = new URL(answer.headers()["location"] ?? "", page.url());
+    // Continue verifies the link and sends the new member to the page they were heading for.
+    expect(sentTo.pathname + sentTo.search).toBe(destination);
+
+    // Application packets are open to an account that staff have not approved yet (the middleware
+    // exempts /account/forms from the approval hold), so the new member lands on the CADAC
+    // application itself, not on the registration page.
+    await page.waitForURL((url) => url.pathname.startsWith("/account"), { timeout: 60_000 });
+    expect(new URL(page.url()).pathname + new URL(page.url()).search).toBe(destination);
+    await expect(page.getByRole("heading", { name: "CADAC Initial Certification", level: 1 })).toBeVisible();
+    // Still an unapproved account: the rest of the portal is held at registration.
+    await expect(portalMenu(page).getByText("Your account is awaiting ABCAC approval.")).toBeVisible();
+    await page.goto("/account/applications");
+    await expect(page).toHaveURL(/\/account\/onboarding$/);
+  });
+
   test("sign-up validates the password before calling the server", async ({ page }) => {
     await page.goto("/signup");
     const submit = page.getByRole("button", { name: "Create Account" });

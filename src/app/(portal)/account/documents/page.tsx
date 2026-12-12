@@ -76,6 +76,10 @@ export default async function DocumentsPage() {
     <>
       <PageHero eyebrow="Member Portal" title="Documents" intro="Upload supporting documents and track ABCAC's review. Files are stored privately and only visible to you and ABCAC staff." />
 
+      {/* Upload first: it is what a member comes here to do, and a request from
+          ABCAC (shown with it) should not sit below the checklist and the list. */}
+      <OpenRequestsUpload openRequests={openRequests} />
+
       {/* Tracking checklist */}
       <Section compact title="Document checklist">
         <SectionCard
@@ -105,7 +109,7 @@ export default async function DocumentsPage() {
       <Section compact title="Your documents">
         <SectionCard title="Uploaded documents">
           {docs.length === 0 ? (
-            <EmptyState>No documents uploaded yet. Use the upload form below to add your first file.</EmptyState>
+            <EmptyState>No documents uploaded yet. Use the upload form above to add your first file.</EmptyState>
           ) : (
             <ul className="space-y-3">
               {docs.map((d) => (
@@ -115,8 +119,6 @@ export default async function DocumentsPage() {
           )}
         </SectionCard>
       </Section>
-
-      <OpenRequestsUpload openRequests={openRequests} />
     </>
   );
 }

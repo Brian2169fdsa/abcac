@@ -145,7 +145,7 @@ export default function CertificationRenewalPage() {
             <p className="mb-3 text-sm font-semibold uppercase tracking-[0.14em] text-accent-strong">Certification Renewal</p>
             <h1 className="max-w-[15ch] text-[clamp(2.5rem,4vw,4.25rem)] tracking-[-0.035em]">Stay Current. Stay Certified.</h1>
             <p className="mt-5 max-w-xl text-base leading-relaxed text-muted sm:text-lg">
-              Maintain your ABCAC credential with a clear renewal path for continuing education, documentation, secure payment, and final review.
+              Maintain your ABCAC credential with a clear renewal path for continuing education, documentation, payment in the Member Portal, and final review.
             </p>
             <div className="mt-7 flex flex-col gap-3 sm:flex-row sm:flex-wrap">
               <CtaButton href="#renewal-tracks" size="lg" className="w-full justify-center shadow-lg shadow-brand/20 sm:w-auto">
@@ -322,7 +322,7 @@ export default function CertificationRenewalPage() {
               <li><strong className="text-white">3. Certification number:</strong> Enter your current certification number so the team can identify your record.</li>
             </ol>
             <p className="mt-5 leading-relaxed text-white/70">Once every field is complete, submit the form in the portal to send your documents to ABCAC. Questions? Email <a href={siteConfig.contact.emailHref} className="font-semibold text-white underline underline-offset-4">{siteConfig.contact.email}</a>.</p>
-            <CtaButton href="/account/forms" size="lg" className="mt-7 w-full bg-white text-info hover:bg-white/90 sm:w-auto">Sign In to Submit Documents</CtaButton>
+            <CtaButton href="/account/certification?path=renewal" size="lg" className="mt-7 w-full bg-white text-info hover:bg-white/90 sm:w-auto">Sign In to Submit Documents</CtaButton>
           </div>
 
           <div className="rounded-3xl border border-line bg-surface p-6 sm:p-8">
@@ -333,7 +333,7 @@ export default function CertificationRenewalPage() {
               </div>
               <span className="inline-flex items-center gap-2 rounded-full bg-success/10 px-3 py-1.5 text-xs font-semibold text-success"><ShieldCheck className="h-4 w-4" aria-hidden /> Paid in the Member Portal</span>
             </div>
-            <p className="mt-4 text-muted">Complete payment in the Member Portal after submitting your renewal materials. This website does not take payments. Payment confirms your intent to renew and allows ABCAC to begin final processing.</p>
+            <p className="mt-4 text-muted">Complete payment in the Member Portal after submitting your renewal materials. The button below opens your applications there, where the renewal fee is paid from the packet you submitted. This website does not take payments. Payment confirms your intent to renew and allows ABCAC to begin final processing.</p>
             {renewal && (
               <div className="mt-7 rounded-2xl border border-brand/20 bg-bg p-6">
                 <div className="flex flex-col justify-between gap-5 sm:flex-row sm:items-center">
@@ -342,7 +342,7 @@ export default function CertificationRenewalPage() {
                     <PriceTag product={renewal} className="mt-2 text-3xl font-semibold text-brand" />
                     <p className="mt-2 max-w-xl text-sm text-muted">Includes renewal application processing, CE-document review, and issuance of a new two-year credential when approved.</p>
                   </div>
-                  <CtaButton href="/account/certification" size="lg" className="w-full shrink-0 sm:w-auto">Sign In to Pay Renewal Fee</CtaButton>
+                  <CtaButton href="/account/applications" size="lg" className="w-full shrink-0 sm:w-auto">Sign In to Pay Renewal Fee</CtaButton>
                 </div>
               </div>
             )}
@@ -404,7 +404,7 @@ export default function CertificationRenewalPage() {
             <p className="mt-2 text-white/70">Prepare your renewal packet, upload your CE certificates, and complete payment in the Member Portal.</p>
           </div>
           <div className="flex w-full flex-col gap-3 sm:w-auto sm:flex-row">
-            <CtaButton href="/account/certification" size="lg" className="w-full sm:w-auto">Start Your Renewal</CtaButton>
+            <CtaButton href="/account/certification?path=renewal" size="lg" className="w-full sm:w-auto">Start Your Renewal</CtaButton>
             <CtaButton href="/contact" variant="outline" size="lg" className="w-full border-white text-white hover:bg-white hover:text-info sm:w-auto"><Mail className="h-4 w-4" aria-hidden /> Contact ABCAC</CtaButton>
           </div>
         </div>

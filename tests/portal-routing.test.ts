@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  RECIPROCITY_REQUEST_PATH,
   applicationTypeForProduct,
   authHref,
   feeSlugsForApplication,
@@ -30,12 +31,27 @@ describe("portal routing", () => {
     expect(getProductPortalDestination("initial-certification-full-application-exam-fee")).toBe("/account/certification");
     expect(getProductPortalDestination("certification-renewal-2-year-credential-renewal-fee")).toBe("/account/certification");
     expect(getProductPortalDestination("certification-sync")).toBe("/account/certification-sync");
-    expect(getProductPortalDestination("icrc-reciprocity-transfer")).toBe("/account/requests");
+    expect(getProductPortalDestination("icrc-reciprocity-transfer")).toBe("/account/requests#reciprocity");
+    // The PR-A fee belongs to one credential, so it opens that application, not the hub.
+    expect(getProductPortalDestination("peer-recovery-associate-application-fee")).toBe("/account/forms?workflow=initial%3Apra");
+    expect(getProductPortalDestination("certification-certification-only-fee-already-passed-icrc-exam")).toBe("/account/certification");
     expect(getProductPortalDestination("testing-for-licensure-with-azbbhe-remote-proctored-exam")).toBe("/account/testing?mode=remote");
     expect(getProductPortalDestination("testing-for-licensure-with-azbbhe")).toBe("/account/testing?mode=in_person");
     // A testing slug that is not one of the two catalog products names no mode.
     expect(getProductPortalDestination("testing-for-licensure-something-else")).toBe("/account/testing");
     expect(getProductPortalDestination("printed-certificate-copy")).toBe("/account/payments?product=printed-certificate-copy");
+  });
+
+  it("keeps the reciprocity anchor through the gateway, sign-in and sign-up links", () => {
+    expect(RECIPROCITY_REQUEST_PATH).toBe("/account/requests#reciprocity");
+    expect(safeInternalPath(RECIPROCITY_REQUEST_PATH)).toBe(RECIPROCITY_REQUEST_PATH);
+    for (const href of [portalGatewayHref(RECIPROCITY_REQUEST_PATH), authHref("login", RECIPROCITY_REQUEST_PATH), authHref("signup", RECIPROCITY_REQUEST_PATH)]) {
+      // "#" must travel encoded, or the browser would treat it as the public page's own anchor and drop it.
+      expect(href).not.toContain("#");
+      const url = new URL(href, "http://portal.invalid");
+      expect(url.searchParams.get("next")).toBe(RECIPROCITY_REQUEST_PATH);
+      expect(new URL(url.searchParams.get("next")!, "http://portal.invalid").hash).toBe("#reciprocity");
+    }
   });
 
   it("requires forms for certification, renewal, and CEU workshop payments", () => {

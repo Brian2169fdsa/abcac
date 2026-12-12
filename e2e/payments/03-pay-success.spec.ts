@@ -92,6 +92,48 @@ test("application fee → application moves into review", async ({ browser, requ
   await context.close();
 });
 
+test("renewal fee paid on the counselor recertification packet → staff approve the renewal on that fee and the packet closes", async ({ browser, request }) => {
+  // The portal files CAC, CADAC and AADC renewals on one packet, stored as "CAC/CADAC/AADC".
+  const member = await createAccount("member-okrenew");
+  const certNumber = `PAY-${RUN_ID}-RN`;
+  const credential = await insertCertification(member, "CADAC", certNumber, 45);
+  const application = await insertApplication(member, "renewal", "CAC/CADAC/AADC");
+  const slug = "certification-renewal-2-year-credential-renewal-fee";
+  const { context, page } = await signedIn(browser, member);
+  await proceedOnPaymentsPage(page, slug, { applicationId: application.id });
+  const session = await onCheckout(page);
+  await payOnPage(page);
+  await expect(page.getByText(`Thank you for your ${product(slug).name} payment.`)).toBeVisible();
+  const payment = await expectPaidEverywhere({ member, page, sessionId: session.id, productName: product(slug).name, amountCents: cents(slug), request });
+  expect(payment.application_id).toBe(application.id);
+  expect((await row("applications", application.id)).status).toBe("under_review");
+
+  // Staff: the renewals pipeline credits the card payment to this credential — no "approve without a fee".
+  await staffPage.goto(`/admin/renewals?q=${encodeURIComponent(member.lastName)}`);
+  const pipelineRow = staffPage.getByRole("row").filter({ hasText: certNumber });
+  await expect(pipelineRow).toContainText("Paid — processing");
+  await expect(pipelineRow).toContainText(`Paid ${usd(cents(slug))}`);
+  const open = pipelineRow.getByRole("button", { name: "Approve renewal" });
+  await hydrated(open);
+  await open.click();
+  await expect(pipelineRow.getByText(/^Renewal fee on file: \$150\.00 paid [A-Z][a-z]{2} \d{1,2}, \d{4}\.$/)).toBeVisible();
+  await expect(pipelineRow.getByRole("checkbox", { name: "Approve without a recorded renewal fee" })).toHaveCount(0);
+  await pipelineRow.getByRole("button", { name: "Confirm renewal" }).click();
+  // The button reads "Saving…" while the approval is stored; wait for the form itself to go.
+  await expect(staffPage.getByText(`Approve renewal — CADAC #${certNumber}`)).toHaveCount(0, { timeout: 30_000 });
+  await expect(staffPage.getByRole("alert").filter({ hasText: /could not be saved|No renewal fee|Give the reason/ })).toHaveCount(0);
+
+  // The credential moved out by its cycle, and the member's packet is closed rather than left "in review".
+  const renewed = await row("certifications", credential.id);
+  expect(renewed.status).toBe("active");
+  expect(new Date(renewed.expiration_date).getTime() - new Date(credential.expiration_date).getTime()).toBeGreaterThan(300 * 24 * 60 * 60 * 1000);
+  expect((await row("applications", application.id)).status).toBe("approved");
+  await page.goto("/account/applications");
+  await expect(page.getByText("Complete the payment linked to this application")).toHaveCount(0);
+  await expect(page.getByText("Not recorded")).toHaveCount(0);
+  await context.close();
+});
+
 test("exam registration → request is paid and staff get the pre-registration task", async ({ browser, request }) => {
   const member = await createAccount("member-okexam");
   const testing = await insertTestingRequest(member, { mode: "in_person", examCode: "ADC" });

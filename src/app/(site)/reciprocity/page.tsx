@@ -23,6 +23,7 @@ import { CtaButton } from "@/components/cta-button";
 import { FaqSection } from "@/components/faq-section";
 import { PriceTag } from "@/components/price-tag";
 import { getProductBySlug } from "@/lib/catalog";
+import { RECIPROCITY_REQUEST_PATH, portalGatewayHref } from "@/lib/portal-routing";
 import { siteConfig } from "@/lib/site-config";
 
 export const metadata: Metadata = {
@@ -100,6 +101,10 @@ const reciprocityFaqs = [
 
 export default function ReciprocityPage() {
   const transferProduct = getProductBySlug("icrc-reciprocity-transfer");
+  // Straight to the reciprocity form on the member Requests page (which also
+  // holds name changes and verifications). Going through the gateway link
+  // keeps the "#reciprocity" anchor through sign-in and sign-up.
+  const reciprocityRequestHref = portalGatewayHref(RECIPROCITY_REQUEST_PATH);
 
   return (
     <>
@@ -231,7 +236,7 @@ export default function ReciprocityPage() {
                 <div className="mt-6 rounded-2xl border border-success/20 bg-success/[0.06] p-4 text-sm text-muted">
                   <strong className="text-ink">ABCAC inbound notice:</strong> no fee. Your current board handles the official application and IC&amp;RC transfer fee. Additional Arizona requirements may still apply.
                 </div>
-                <CtaButton href="/account/requests" size="lg" className="mt-7 w-full">Submit Inbound Notice</CtaButton>
+                <CtaButton href={reciprocityRequestHref} size="lg" className="mt-7 w-full">Submit Inbound Notice</CtaButton>
               </div>
             </article>
 
@@ -257,7 +262,7 @@ export default function ReciprocityPage() {
                     </div>
                   </div>
                 )}
-                <CtaButton href="/account/requests" size="lg" className="mt-7 w-full">Start Outbound Transfer</CtaButton>
+                <CtaButton href={reciprocityRequestHref} size="lg" className="mt-7 w-full">Start Outbound Transfer</CtaButton>
               </div>
             </article>
           </div>
@@ -290,7 +295,7 @@ export default function ReciprocityPage() {
                 <li key={item} className="flex gap-2 rounded-xl bg-white/[0.07] p-3 text-sm text-white/80"><CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-accent" aria-hidden /> {item}</li>
               ))}
             </ul>
-            <CtaButton href="/account/requests" size="lg" className="mt-7 w-full bg-white text-info hover:bg-white/90 sm:w-auto">Open Reciprocity Request</CtaButton>
+            <CtaButton href={reciprocityRequestHref} size="lg" className="mt-7 w-full bg-white text-info hover:bg-white/90 sm:w-auto">Open Reciprocity Request</CtaButton>
           </div>
         </div>
       </section>
@@ -329,7 +334,7 @@ export default function ReciprocityPage() {
             <p className="mt-2 text-white/70">Confirm the destination requirements, gather your board details, and submit the correct reciprocity request.</p>
           </div>
           <div className="flex w-full flex-col gap-3 sm:w-auto sm:flex-row">
-            <CtaButton href="/account/requests" size="lg" className="w-full sm:w-auto">Start Reciprocity Request</CtaButton>
+            <CtaButton href={reciprocityRequestHref} size="lg" className="w-full sm:w-auto">Start Reciprocity Request</CtaButton>
             <CtaButton href={siteConfig.contact.emailHref} variant="outline" size="lg" className="w-full border-white text-white hover:bg-white hover:text-info sm:w-auto"><Mail className="h-4 w-4" aria-hidden /> Email ABCAC</CtaButton>
           </div>
         </div>

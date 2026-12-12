@@ -144,6 +144,7 @@ export default function HomePage() {
                 Now Accepting Applications
               </span>
               <h2 className="mt-4 text-2xl sm:text-3xl">Peer Recovery Associate (PR-A)</h2>
+              <p className="mt-1 text-sm font-semibold text-muted">Also listed as Certified Peer Recovery Specialist–Associate (CPRS-A)</p>
               <p className="mt-3 max-w-2xl text-base leading-relaxed text-muted">
                 ABCAC is now offering the Peer Recovery Associate credential in partnership with IC&amp;RC. If you have
                 lived experience and are working in peer support, apply today.

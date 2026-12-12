@@ -43,20 +43,25 @@ test("holder sees renewal readiness for the active credential", async ({ page })
   expect(daysLeft).toMatch(/^\d+d$/);
   expect(parseInt(daysLeft, 10)).toBeGreaterThanOrEqual(1);
   expect(parseInt(daysLeft, 10)).toBeLessThan(200);
-  // One action per credential: it opens the certification hub, where the recertification packet starts.
+  // One action per credential: it opens the certification hub on Recertification with this credential chosen.
   await expect(row.getByRole("link")).toHaveCount(1);
-  await expect(row.getByRole("link", { name: "Start Renewal" })).toHaveAttribute("href", "/account/certification");
+  await expect(row.getByRole("link", { name: "Start Renewal" })).toHaveAttribute(
+    "href",
+    `/account/certification?path=renewal&credential=${encodeURIComponent(holder.certType)}`,
+  );
 });
 
 test("holder starts the renewal and reaches the payments-off hand-off", async ({ page }) => {
   await page.goto("/account/renewals");
   await page.getByRole("row").filter({ hasText: holder.certNumber }).getByRole("link", { name: "Start Renewal" }).click();
-  await expect(page).toHaveURL(/\/account\/certification$/);
+  await expect(page).toHaveURL(/\/account\/certification\?path=renewal&credential=/);
 
+  // Recertification is already chosen, and so is the packet for the holder's credential.
   const recert = page.getByRole("button", { name: /^Recertification/ });
   await hydrated(recert);
-  await recert.click();
+  await expect(recert).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByRole("heading", { name: "Which credential are you renewing?" })).toBeVisible();
+  await expect(page.getByLabel("Credential")).toHaveValue("renewal:counselor");
   await expect(page.getByText(/Your \$150 renewal payment becomes available after you submit the recertification packet/)).toBeVisible();
   await page.getByLabel("Credential").selectOption("renewal:counselor");
   await page.getByRole("button", { name: /Start Recertification/ }).click();

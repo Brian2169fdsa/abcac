@@ -147,6 +147,17 @@ describe("availableRenewalFees — what counts as a paid renewal fee", () => {
     expect(fees({ applications, payments: [paid] })).toMatchObject([{ ref: "payment:p1", applicationId: "a1" }]);
   });
 
+  it("a fee paid on the counselor recertification packet (stored as CAC/CADAC/AADC) counts for each of the three", () => {
+    // The portal's counselor packet is one form for three credentials (form-library.ts renewal:counselor).
+    const applications = [{ id: "a1", member_id: "m1", app_type: "renewal", cert_type: "CAC/CADAC/AADC", status: "submitted" }];
+    const paid = payment({ application_id: "a1" });
+    for (const cert_type of ["CAC", "CADAC", "AADC"]) {
+      expect(fees({ cert: cert({ cert_type }), applications, payments: [paid] })).toMatchObject([{ ref: "payment:p1", applicationId: "a1" }]);
+    }
+    // It still does not pay for a credential the packet does not name.
+    expect(fees({ cert: cert({ cert_type: "CCS" }), applications, payments: [paid] })).toEqual([]);
+  });
+
   it("a fee paid for a different credential is left out", () => {
     const applications = [{ id: "a2", member_id: "m1", app_type: "renewal", cert_type: "CCS", status: "approved" }];
     expect(fees({ applications, payments: [payment({ application_id: "a2" })] })).toEqual([]);

@@ -14,6 +14,7 @@ import {
   computeDueFromExpiration,
 } from "@/lib/schedules";
 import Link from "next/link";
+import { certificationHubHref } from "@/components/portal/certification-links";
 
 export const metadata = { title: "Renewals" };
 export const dynamic = "force-dynamic";
@@ -156,7 +157,7 @@ export default async function RenewalsPage() {
       <PageHero
         eyebrow="Member Portal"
         title="Renewals"
-        intro="Track your active credentials and CEU readiness for renewal."
+        intro="See when each credential is due, whether your CEU hours are ready, and start the renewal from here."
       />
 
       <Section compact>
@@ -238,13 +239,16 @@ export default async function RenewalsPage() {
               )}
               <p className="text-sm text-ink">{noActive.nextStep.text}</p>
               <div className="mt-4">
-                <CtaButton href={noActive.nextStep.href} size="sm">
+                <CtaButton
+                  href={noActive.nextStep.kind === "renew" ? certificationHubHref("renewal", noActive.lapsed[0]?.cert_type) : noActive.nextStep.href}
+                  size="sm"
+                >
                   {noActive.nextStep.kind === "renew" ? "Start a renewal to reinstate it" : noActive.nextStep.cta}
                 </CtaButton>
               </div>
               {noActive.nextStep.kind === "renew" && (
                 <p className="mt-3 text-xs text-muted">
-                  Renewal and reinstatement both start from the Certification tab: choose Recertification, then your credential.
+                  This opens the Certification tab with Recertification already chosen — pick your credential and start.
                 </p>
               )}
             </div>
@@ -253,7 +257,7 @@ export default async function RenewalsPage() {
               <p className="text-muted">You have no active certifications at this time.</p>
               <p className="mt-2 text-sm text-muted">
                 Ready to get certified?{" "}
-                <Link href="/account/certification" className="font-semibold text-brand hover:underline">
+                <Link href={certificationHubHref("initial")} className="font-semibold text-brand hover:underline">
                   Start an application
                 </Link>
                 .
@@ -310,7 +314,7 @@ export default async function RenewalsPage() {
                           )}
                         </td>
                         <td className="px-4 py-3">
-                          <CtaButton href="/account/certification" size="sm">
+                          <CtaButton href={certificationHubHref("renewal", c.cert_type)} size="sm">
                             Start Renewal
                           </CtaButton>
                         </td>
@@ -356,7 +360,7 @@ export default async function RenewalsPage() {
                       </Field>
                     </dl>
                     <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-line pt-3">
-                      <CtaButton href="/account/certification" size="sm">
+                      <CtaButton href={certificationHubHref("renewal", c.cert_type)} size="sm">
                         Start Renewal
                       </CtaButton>
                     </div>

@@ -338,7 +338,7 @@ export default function TestingPage() {
                       <li key={item} className="flex gap-2"><CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-success" aria-hidden /> {item}</li>
                     ))}
                   </ul>
-                  <p className="mt-4 rounded-xl bg-brand/[0.06] px-4 py-3 text-sm font-semibold text-brand">Remote proctoring fee: $50, in addition to the exam cost. Testing partner: Prometric — a global leader in online assessment.</p>
+                  <p className="mt-4 rounded-xl bg-brand/[0.06] px-4 py-3 text-sm font-semibold text-brand">The remote price is the exam fee plus the $50 remote-proctoring fee. Nothing more is added. Testing partner: Prometric — a global leader in online assessment.</p>
                   <CtaButton href="/account/testing?mode=remote" size="lg" className="mt-7 w-full">Start Remote Pre-Registration</CtaButton>
                 </div>
               </article>

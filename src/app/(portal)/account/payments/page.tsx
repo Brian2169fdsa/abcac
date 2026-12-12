@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { requireUserId } from "@/lib/auth/current-user";
-import { getProducts } from "@/lib/catalog";
+import { formatPrice, getProducts } from "@/lib/catalog";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { PageHero } from "@/components/page-hero";
 import { Section } from "@/components/section";
@@ -46,7 +46,7 @@ export default async function PortalPaymentsPage({ searchParams }: { searchParam
   const { data: linkedApplication } = requiredApplicationType && applicationId
     ? await supabase
         .from("applications")
-        .select("id,app_type,status")
+        .select("id,app_type,cert_type,status")
         .eq("id", applicationId)
         .eq("member_id", uid)
         .maybeSingle()
@@ -63,7 +63,25 @@ export default async function PortalPaymentsPage({ searchParams }: { searchParam
     if (!productRequiresApplication(product.slug)) return true;
     return product.slug === highlighted && validLinkedApplication;
   });
-  const categories = Array.from(new Set(visibleProducts.map((product) => product.category)));
+  // The fee the member came here to pay (a link from an application, the public
+  // site or the certificate page) is shown on its own, first; everything else
+  // moves under "Other ABCAC fees" so it does not read as a list to choose from.
+  const selectedProduct = visibleProducts.find((product) => product.slug === highlighted) ?? null;
+  const otherProducts = visibleProducts.filter((product) => product !== selectedProduct);
+  const categories = Array.from(new Set(otherProducts.map((product) => product.category)));
+  // The credential is already on the application: pre-select it at checkout
+  // instead of asking again. (A recertification packet such as
+  // "CAC/CADAC/AADC" covers several levels, so that one is still asked.)
+  const applicationCredential =
+    validLinkedApplication && linkedApplication?.cert_type && !String(linkedApplication.cert_type).includes("/")
+      ? String(linkedApplication.cert_type)
+      : undefined;
+  // Payments off: a fee with no form behind it (a printed certificate copy, a
+  // provider fee) has saved nothing yet, so say how to order it.
+  const offlineOrderProduct =
+    !paymentsEnabled && highlightedProduct && !requiredApplicationType && !productRequiresDedicatedWorkflow(highlightedProduct.slug)
+      ? highlightedProduct
+      : null;
 
   return (
     <>
@@ -73,6 +91,16 @@ export default async function PortalPaymentsPage({ searchParams }: { searchParam
         intro={paymentsEnabled ? "Pay ABCAC fees securely from your account. Your details are pre-filled, every payment is attached to your member record, and receipts appear under Invoices & Receipts." : "Every ABCAC fee is attached to your member record, and receipts appear under Invoices & Receipts once staff record your payment."}
       />
       <Section compact>
+        {offlineOrderProduct && (
+          <div className="mb-4 rounded-xl border border-line bg-surface p-5 text-sm">
+            <p className="font-bold text-ink">{offlineOrderProduct.name} — {formatPrice(offlineOrderProduct)}</p>
+            <p className="mt-1 leading-relaxed text-muted">
+              Nothing has been submitted for this yet. To order it now, send the check or money order described below
+              for this amount with a note naming &ldquo;{offlineOrderProduct.name}&rdquo; and your full name — or{" "}
+              <Link href="/account/messages" className="font-semibold text-brand">message ABCAC</Link> first if you have a question.
+            </p>
+          </div>
+        )}
         {!paymentsEnabled && <div className="mb-8"><OfflinePaymentNotice /></div>}
         {paymentsEnabled && invalidApplicationPayment && (
           <div className="mb-8 rounded-xl border border-amber-300 bg-amber-50 p-5 text-sm text-amber-950">
@@ -87,7 +115,7 @@ export default async function PortalPaymentsPage({ searchParams }: { searchParam
           </div>
         )}
         <div className="mb-8 flex flex-wrap gap-3 rounded-xl border border-line bg-surface p-4 text-sm">
-          <span className="font-semibold text-ink">Looking for a specific workflow?</span>
+          <span className="font-semibold text-ink">These are paid from their own pages:</span>
           <Link className="font-semibold text-brand hover:text-brand-600" href="/account/testing">Exam registration</Link>
           <Link className="font-semibold text-brand hover:text-brand-600" href="/account/certification-sync">Certification sync</Link>
           <Link className="font-semibold text-brand hover:text-brand-600" href="/account/requests">IC&amp;RC reciprocity</Link>
@@ -95,18 +123,31 @@ export default async function PortalPaymentsPage({ searchParams }: { searchParam
         </div>
 
         {paymentsEnabled && <div className="space-y-10">
+          {selectedProduct && (
+            <div>
+              <h2 className="mb-1 text-2xl">Your payment</h2>
+              <p className="mb-4 text-sm text-muted">
+                Check the details below, then continue to the secure card page.
+                {requiredApplicationType ? " The payment is recorded against your application." : ""}
+              </p>
+              <PortalProductPay
+                product={selectedProduct}
+                prefill={prefill}
+                defaultOpen
+                applicationId={applicationId || undefined}
+                credentialLevel={applicationCredential}
+              />
+            </div>
+          )}
+          {selectedProduct && categories.length > 0 && (
+            <h2 className="border-t border-line pt-8 text-xl text-muted">Other ABCAC fees</h2>
+          )}
           {categories.map((category) => (
             <div key={category}>
               <h2 className="mb-4 text-2xl">{category}</h2>
               <div className="space-y-4">
-                {visibleProducts.filter((product) => product.category === category).map((product) => (
-                  <PortalProductPay
-                    key={product.slug}
-                    product={product}
-                    prefill={prefill}
-                    defaultOpen={product.slug === highlighted}
-                    applicationId={product.slug === highlighted ? applicationId : undefined}
-                  />
+                {otherProducts.filter((product) => product.category === category).map((product) => (
+                  <PortalProductPay key={product.slug} product={product} prefill={prefill} />
                 ))}
               </div>
             </div>

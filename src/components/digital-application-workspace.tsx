@@ -8,6 +8,7 @@ import type { DigitalFormDocument, FormAnnotation, SmartFormField } from "@/lib/
 import type { FormDefinition } from "@/lib/form-library";
 import { hasCompletedEntry, isDigitalFormComplete, isDigitalPacketComplete } from "@/lib/digital-form-progress";
 import { getWorkflowFees } from "@/lib/form-library";
+import { pricedFeeLabel } from "@/components/portal/fee-labels";
 import { paymentsEnabled } from "@/lib/feature-flags";
 import { PaymentsPausedNotice } from "@/components/payments-paused-notice";
 import { getNativeFormSchema, getSignerInviteFields, missingRequiredNativeFields } from "@/lib/native-form-schemas";
@@ -341,11 +342,11 @@ export function DigitalApplicationWorkspace({
       {awaitingFee && paymentsEnabled && (
         <div className="rounded-2xl border border-brand/20 bg-brand/[0.05] p-5 sm:p-6">
           <h3 className="text-lg font-bold text-ink">Final step: pay your fee</h3>
-          <p className="mt-1 text-sm text-muted">Your packet is submitted. Complete the matching payment so ABCAC can begin review — it is attached to your account automatically.</p>
+          <p className="mt-1 text-sm text-muted">Your packet is submitted. {getWorkflowFees(workflowKey).length > 1 ? "Choose the fee that matches your exam plan and pay it" : "Pay the fee"} so ABCAC can begin review — the payment is attached to this application automatically.</p>
           <div className="mt-4 flex flex-wrap gap-3">
             {getWorkflowFees(workflowKey).map((fee) => (
               <Link key={fee.slug} href={`/account/payments?product=${encodeURIComponent(fee.slug)}${applicationId ? `&application=${encodeURIComponent(applicationId)}` : ""}`} className={buttonVariants({})}>
-                {fee.label} <ArrowRight className="h-4 w-4" aria-hidden />
+                {pricedFeeLabel(fee.label, fee.slug)} <ArrowRight className="h-4 w-4" aria-hidden />
               </Link>
             ))}
           </div>

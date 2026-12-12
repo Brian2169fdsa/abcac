@@ -57,20 +57,20 @@ test.describe("public page → gateway → sign in → destination", () => {
     await page.goto("/certification-renewal");
     // The hero button of the same name scrolls to the renewal tracks; the closing one goes to the portal.
     await expect(page.getByRole("link", { name: "Start Your Renewal" }).first()).toHaveAttribute("href", "#renewal-tracks");
-    await page.locator('a[href="/account/certification"]').filter({ hasText: "Start Your Renewal" }).first().click();
-    await throughGatewayToLogin(page, "/account/certification");
-    await signInAndLand(page, "/account/certification");
-    await expect(page.getByRole("button", { name: /^Recertification/ })).toBeVisible();
+    await page.locator('a[href="/account/certification?path=renewal"]').filter({ hasText: "Start Your Renewal" }).first().click();
+    await throughGatewayToLogin(page, "/account/certification?path=renewal");
+    await signInAndLand(page, "/account/certification?path=renewal");
+    await expect(page.getByRole("button", { name: /^Recertification/ })).toHaveAttribute("aria-pressed", "true");
   });
 
   test("Apply: Begin Your Application and the package buttons carry their destinations", async ({ page }) => {
     await page.goto("/initial-certification");
     // Every portal CTA on the page points into /account (the middleware adds the gateway).
-    await expect(page.getByRole("link", { name: "Sign In to Apply" }).first()).toHaveAttribute("href", "/account/forms");
-    await expect(page.getByRole("link", { name: "Continue with In-Person Package" }).first()).toHaveAttribute("href", "/account/certification");
+    await expect(page.getByRole("link", { name: "Sign In to Apply" }).first()).toHaveAttribute("href", "/account/certification?path=initial");
+    await expect(page.getByRole("link", { name: "Continue with In-Person Package" }).first()).toHaveAttribute("href", "/account/certification?path=initial");
     // The hero button of the same name scrolls down the page; the closing one goes to the portal.
-    await page.locator('a[href="/account/forms"]').filter({ hasText: "Begin Your Application" }).first().click();
-    await throughGatewayToLogin(page, "/account/forms");
+    await page.locator('a[href="/account/certification?path=initial"]').filter({ hasText: "Begin Your Application" }).first().click();
+    await throughGatewayToLogin(page, "/account/certification?path=initial");
     // Not signed in here (see the note on sign-in limits); the next test covers the remaining CTAs the same way.
   });
 
@@ -83,7 +83,7 @@ test.describe("public page → gateway → sign in → destination", () => {
     await page.goto("/certification-renewal");
     await page.getByRole("link", { name: "Sign In to Submit Documents" }).first().click();
     await page.waitForURL((url) => url.pathname === "/portal", { timeout: 60_000 });
-    expect(new URL(page.url()).searchParams.get("next")).toBe("/account/forms");
+    expect(new URL(page.url()).searchParams.get("next")).toBe("/account/certification?path=renewal");
   });
 
   test("Site header: Member Portal goes to the gateway for /account", async ({ page }) => {

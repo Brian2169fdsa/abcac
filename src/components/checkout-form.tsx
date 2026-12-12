@@ -23,14 +23,21 @@ interface CheckoutFormProps {
   prefill?: CheckoutPrefill;
   /** Application row this fee pays for (admin review shows it as paid). */
   applicationId?: string;
+  /** Credential already on the linked application ("CADAC", "PRA"); pre-selected so it is not asked twice. */
+  initialCredentialLevel?: string;
 }
 
-export function CheckoutForm({ slug, category, examMode, unitPrice = 0, initialQuantity = 1, prefill, applicationId }: CheckoutFormProps) {
+export function CheckoutForm({ slug, category, examMode, unitPrice = 0, initialQuantity = 1, prefill, applicationId, initialCredentialLevel }: CheckoutFormProps) {
   const needsCredential = category === "Certification" || category === "Testing";
   const isCeu = category === "CEU Endorsement";
   const isCertificationSync = slug === "certification-sync";
 
-  const [credentialLevel, setCredentialLevel] = useState("");
+  const knownCredential = (initialCredentialLevel ?? "").trim();
+  // A credential the application names but the general list does not (PR-A) is offered too.
+  const credentialOptions = knownCredential && !CREDENTIAL_LEVELS.includes(knownCredential)
+    ? [...CREDENTIAL_LEVELS, knownCredential]
+    : CREDENTIAL_LEVELS;
+  const [credentialLevel, setCredentialLevel] = useState(knownCredential);
   const [firstName, setFirstName] = useState(prefill?.firstName ?? "");
   const [lastName, setLastName] = useState(prefill?.lastName ?? "");
   const [email, setEmail] = useState(prefill?.email ?? "");
@@ -115,7 +122,7 @@ export function CheckoutForm({ slug, category, examMode, unitPrice = 0, initialQ
             className="h-11 w-full rounded-lg border border-line bg-bg px-3 text-base focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand sm:text-sm"
           >
             <option value="">— Select —</option>
-            {CREDENTIAL_LEVELS.map((c) => (
+            {credentialOptions.map((c) => (
               <option key={c} value={c}>{c}</option>
             ))}
           </select>
@@ -133,7 +140,7 @@ export function CheckoutForm({ slug, category, examMode, unitPrice = 0, initialQ
           <label htmlFor="syncQuantity" className="block text-sm font-semibold text-ink">
             Months to move forward
           </label>
-          <p className="mt-1 text-xs leading-relaxed text-muted">Each month is a one-time $15 adjustment. This is not a monthly subscription.</p>
+          <p className="mt-1 text-xs leading-relaxed text-muted">Each month is a one-time ${unitPrice.toFixed(2).replace(/\.00$/, "")} adjustment. This is not a monthly subscription.</p>
           <div className="mt-3 flex items-center gap-4">
             <input
               id="syncQuantity"

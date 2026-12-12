@@ -27,6 +27,7 @@ import {
 } from "./helpers";
 import { ApproveRenewalForm } from "./approve-renewal-form";
 import {
+  applicationNames,
   decideRenewal,
   priorApprovalsFromAudit,
   RENEWAL_APPROVED_ACTION,
@@ -146,7 +147,7 @@ export default async function AdminRenewalsPage({
   }
   const openRenewalApplication = (memberId: string, certType: string | null) =>
     applicationsData.rows.find(
-      (a) => a.member_id === memberId && ["submitted", "under_review"].includes(a.status ?? "") && (!a.cert_type || (a.cert_type ?? "").toLowerCase() === (certType ?? "").toLowerCase()),
+      (a) => a.member_id === memberId && ["submitted", "under_review"].includes(a.status ?? "") && (!a.cert_type || applicationNames(a.cert_type, certType)),
     ) ?? null;
 
   const detailFor = (r: (typeof rows)[number]) => {

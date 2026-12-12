@@ -391,6 +391,10 @@ test("staff approve the holder's renewal", async ({ page, browser }) => {
   await row.getByRole("button", { name: "Confirm renewal" }).click();
   // The form is replaced by "Renewed…" and then the list refreshes (the credential may leave the default view).
   await expect(page.getByRole("button", { name: "Confirm renewal" })).toHaveCount(0, { timeout: 30_000 });
+  // While the approval is being saved the button reads "Saving…", so the line above is true at once.
+  // Wait for the form itself to go, or the next page load can come before the renewal is stored.
+  await expect(page.getByRole("button", { name: "Saving…" })).toHaveCount(0, { timeout: 30_000 });
+  await expect(page.getByText(`Approve renewal — ${seed.holder.certType} #${seed.holder.certNumber}`)).toHaveCount(0, { timeout: 30_000 });
   await expect(page.getByRole("alert").filter({ hasText: /could not be saved|No renewal fee|Give the reason/ })).toHaveCount(0);
   await page.goto(`/admin/renewals?q=${encodeURIComponent(holder.lastName)}`);
   await expect(page.getByRole("row").filter({ hasText: seed.holder.certNumber }).getByRole("button", { name: "Approve renewal" })).toHaveCount(0);

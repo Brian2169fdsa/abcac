@@ -9,6 +9,7 @@ import { staffNote, verificationDecision } from "../staff-decisions";
 import { PayReciprocityFeeButton } from "@/components/pay-reciprocity-fee-button";
 import { paymentsEnabled } from "@/lib/feature-flags";
 import { formatPrice, getProductBySlug } from "@/lib/catalog";
+import Link from "next/link";
 
 export const metadata = { title: "Requests" };
 export const dynamic = "force-dynamic";
@@ -101,6 +102,11 @@ export default async function RequestsPage() {
       trailing:
         paymentsEnabled && r.direction === "out_of_az" && r.payment_status === "unpaid" && ["pending", "in_progress"].includes(r.status ?? "") ? (
           <PayReciprocityFeeButton requestId={r.id} feeLabel={reciprocityFeeLabel} />
+        ) : !paymentsEnabled && r.direction === "out_of_az" && r.payment_status === "unpaid" && ["pending", "in_progress"].includes(r.status ?? "") ? (
+          // Card payment off: no button, but say where the fee instructions are.
+          <Link href="/account/payments" className="whitespace-nowrap text-xs font-semibold text-brand hover:underline">
+            How to pay{reciprocityFeeLabel ? ` the ${reciprocityFeeLabel} fee` : ""}
+          </Link>
         ) : undefined,
       // Reviewer note / denial reason (reciprocity_requests.admin_notes).
       note: staffNote(r.admin_notes),
@@ -135,7 +141,7 @@ export default async function RequestsPage() {
 
       <Section compact id="reciprocity" title="IC&RC Reciprocity">
         <div className="rounded-xl border border-line bg-surface p-6">
-          <ReciprocityForm />
+          <ReciprocityForm credentials={Array.from(new Set((certs ?? []).map((c) => c.cert_type).filter((t): t is string => Boolean(t))))} />
           <RequestsHistoryList
             title="Reciprocity transfers"
             rows={reciprocityRows}

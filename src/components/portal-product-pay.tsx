@@ -15,12 +15,15 @@ export function PortalProductPay({
   prefill,
   defaultOpen = false,
   applicationId,
+  credentialLevel,
 }: {
   product: Product;
   prefill: CheckoutPrefill;
   defaultOpen?: boolean;
   /** Links the fee to a submitted application so admin review shows it paid. */
   applicationId?: string;
+  /** Credential already known from the linked application; pre-selected at checkout. */
+  credentialLevel?: string;
 }) {
   const [open, setOpen] = useState(defaultOpen);
   const ref = useRef<HTMLDivElement>(null);
@@ -57,6 +60,7 @@ export function PortalProductPay({
             unitPrice={product.price}
             prefill={prefill}
             applicationId={applicationId}
+            initialCredentialLevel={credentialLevel}
           />
         </div>
       )}

@@ -5,14 +5,17 @@ import { useState } from "react";
 import { ArrowRight, Award, RefreshCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { workflowForCredential } from "@/components/portal/certification-links";
 
 // One Certification tab, two paths. Step 1: Initial or Recertification.
 // Step 2: pick the credential. Then the digital application flow opens.
+// A link from a credential (Renewals, the dashboard) can arrive with both
+// already chosen — see src/components/portal/certification-links.ts.
 
 const INITIAL_CREDENTIALS: Array<{ value: string; label: string }> = [
   { value: "initial:cac", label: "CAC — Certified Addiction Counselor" },
   { value: "initial:cadac", label: "CADAC — Certified Alcohol & Drug Abuse Counselor" },
-  { value: "initial:aadc", label: "AADC — Advanced Alcohol & Drug Abuse Counselor" },
+  { value: "initial:aadc", label: "AADC — Advanced Alcohol and Drug Counselor" },
   { value: "initial:ccs", label: "CCS — Certified Clinical Supervisor" },
   { value: "initial:ccjp", label: "CCJP — Certified Criminal Justice Professional" },
   { value: "initial:cprs", label: "CPRS — Certified Peer Recovery Specialist" },
@@ -28,18 +31,39 @@ const RENEWAL_CREDENTIALS: Array<{ value: string; label: string }> = [
   { value: "renewal:cps", label: "CPS — Prevention Specialist Recertification" },
 ];
 
-export function CertificationHub() {
+export interface CertificationHubProps {
+  /** Opens with this path already chosen (from ?path=). */
+  initialPath?: "initial" | "renewal" | null;
+  /** Opens with this credential already chosen (from ?credential=), when it has a packet on that path. */
+  initialCredential?: string | null;
+  /** Renewal fee from the product catalog, already formatted ("$150"). */
+  renewalFee?: string | null;
+  /** Fee choices per packet from the product catalog ("Application + in-person exam — $375.00"), keyed by workflow. */
+  feesByWorkflow?: Record<string, string[]>;
+  /** Whether card payment in the portal is switched on. */
+  onlinePaymentsOpen?: boolean;
+}
+
+export function CertificationHub({
+  initialPath = null,
+  initialCredential = null,
+  renewalFee = null,
+  feesByWorkflow = {},
+  onlinePaymentsOpen = true,
+}: CertificationHubProps = {}) {
   const router = useRouter();
-  const [path, setPath] = useState<"initial" | "renewal" | null>(null);
-  const [workflow, setWorkflow] = useState("");
+  const [path, setPath] = useState<"initial" | "renewal" | null>(initialPath);
+  const [workflow, setWorkflow] = useState(() => workflowForCredential(initialPath, initialCredential));
   const options = path === "initial" ? INITIAL_CREDENTIALS : RENEWAL_CREDENTIALS;
+  const fees = workflow ? feesByWorkflow[workflow] ?? [] : [];
+  const renewalFeeText = renewalFee ? `${renewalFee} renewal` : "renewal";
 
   return (
     <div className="space-y-6">
       <div className="grid gap-4 sm:grid-cols-2">
         <button
           type="button"
-          onClick={() => { setPath("initial"); setWorkflow(""); }}
+          onClick={() => { if (path !== "initial") { setPath("initial"); setWorkflow(""); } }}
           aria-pressed={path === "initial"}
           className={cn(
             "rounded-2xl border-2 p-6 text-left shadow-sm transition hover:-translate-y-0.5 hover:shadow-md",
@@ -55,7 +79,7 @@ export function CertificationHub() {
         </button>
         <button
           type="button"
-          onClick={() => { setPath("renewal"); setWorkflow(""); }}
+          onClick={() => { if (path !== "renewal") { setPath("renewal"); setWorkflow(""); } }}
           aria-pressed={path === "renewal"}
           className={cn(
             "rounded-2xl border-2 p-6 text-left shadow-sm transition hover:-translate-y-0.5 hover:shadow-md",
@@ -66,7 +90,7 @@ export function CertificationHub() {
           <h2 className="mt-3 text-xl font-bold text-ink">Recertification</h2>
           <p className="mt-1.5 text-sm leading-relaxed text-muted">
             Renewing an active credential. Every ABCAC certification renews every two years with 40 CE hours
-            (3 Ethics + 3 Cultural Diversity) and the $150 renewal fee.
+            (3 Ethics + 3 Cultural Diversity) and the {renewalFeeText} fee.
           </p>
         </button>
       </div>
@@ -100,8 +124,16 @@ export function CertificationHub() {
           </div>
           {path === "renewal" && (
             <p className="mt-3 text-xs text-muted">
-              Your $150 renewal payment becomes available after you submit the recertification packet, so the payment,
+              Your {renewalFeeText} payment becomes available after you submit the recertification packet, so the payment,
               documents, and credential remain attached to the same application.
+              {!onlinePaymentsOpen && " Card payment in the portal is not open yet — once you submit, the packet page shows how to pay by check or money order."}
+            </p>
+          )}
+          {path === "initial" && fees.length > 0 && (
+            <p className="mt-3 text-xs text-muted">
+              {fees.length === 1 ? "Fee, due after you submit the packet: " : "Fee, due after you submit the packet — one of: "}
+              {fees.join("; ")}.
+              {!onlinePaymentsOpen && " Card payment in the portal is not open yet — once you submit, the packet page shows how to pay by check or money order."}
             </p>
           )}
         </div>

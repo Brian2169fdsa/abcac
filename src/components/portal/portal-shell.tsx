@@ -51,6 +51,7 @@ export function PortalShell({
           memberName={memberName}
           messageCount={messageCount}
           isAdmin={isAdmin}
+          restricted={restricted}
           notificationCount={notificationCount}
           notifications={notifications}
           menuOpen={drawerOpen}

@@ -25,6 +25,7 @@ export function PortalTopbar({
   memberName,
   messageCount = 0,
   isAdmin = false,
+  restricted = false,
   notificationCount = 0,
   notifications = [],
   menuOpen = false,
@@ -33,6 +34,12 @@ export function PortalTopbar({
   memberName: string;
   messageCount?: number;
   isAdmin?: boolean;
+  /**
+   * Pending-approval account. The middleware holds it at /account/onboarding,
+   * so links to pages it cannot open yet (Messages, Account Settings) would
+   * only bounce back there: Messages is left out and the name opens registration.
+   */
+  restricted?: boolean;
   notificationCount?: number;
   notifications?: Notification[];
   menuOpen?: boolean;
@@ -67,23 +74,25 @@ export function PortalTopbar({
             <div className="h-6 w-px bg-white/15" aria-hidden />
           </>
         )}
-        <Link
-          href="/account/messages"
-          aria-label={messageCount > 0 ? `Messages (${messageCount} unread)` : "Messages"}
-          className={`flex items-center gap-1.5 rounded px-2.5 py-1.5 text-[13px] text-white/80 transition-colors hover:bg-white/10 hover:text-white ${bar}`}
-        >
-          <Mail className="h-4 w-4" aria-hidden />
-          <span className="hidden sm:inline">Messages</span>
-          {messageCount > 0 && <Badge className="bg-red-600">{messageCount}</Badge>}
-        </Link>
+        {!restricted && (
+          <Link
+            href="/account/messages"
+            aria-label={messageCount > 0 ? `Messages (${messageCount} unread)` : "Messages"}
+            className={`flex items-center gap-1.5 rounded px-2.5 py-1.5 text-[13px] text-white/80 transition-colors hover:bg-white/10 hover:text-white ${bar}`}
+          >
+            <Mail className="h-4 w-4" aria-hidden />
+            <span className="hidden sm:inline">Messages</span>
+            {messageCount > 0 && <Badge className="bg-red-600">{messageCount}</Badge>}
+          </Link>
+        )}
 
         <NotificationBell count={notificationCount} items={notifications} />
 
         <div className="h-6 w-px bg-white/15" aria-hidden />
 
         <Link
-          href="/account/settings"
-          aria-label={`${memberName}, account settings`}
+          href={restricted ? "/account/onboarding" : "/account/settings"}
+          aria-label={restricted ? `${memberName}, your registration` : `${memberName}, account settings`}
           className={`flex items-center gap-2 rounded px-2.5 py-1.5 text-[13px] font-medium text-white transition-colors hover:bg-white/10 ${bar}`}
         >
           <span

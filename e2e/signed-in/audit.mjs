@@ -84,7 +84,9 @@ const EXPECTED = [
   { role: /^(?!pending)/, route: /^\/account\/onboarding$/, why: "approved account; onboarding is finished" },
   { role: /./, route: /^\/account\/testing\/checkout(\?.*)?$/, why: "only opens for a request that is awaiting payment while online payment is on" },
   { role: /^pending$/, route: /^\/account\/forms\?/, why: "pending account is held at /account/onboarding until staff approve it" },
-  { role: /^pending$/, route: /^\/account(\/(?!onboarding|settings).*)?$/, why: "pending account is held at /account/onboarding until staff approve it" },
+  // Every page but onboarding. The hold itself is expected; what is NOT allowed is offering a pending
+  // account a link to a held page (it would bounce straight back) - see "link to a held page" below.
+  { role: /^pending$/, route: /^\/account(\/(?!onboarding).*)?$/, why: "pending account is held at /account/onboarding until staff approve it" },
 ];
 
 let axeSource = "";
@@ -881,6 +883,15 @@ async function main() {
     }
   }
   for (const u of unresolved.filter((x) => !x.resolved)) add("info", u.pattern, "dynamic route not opened", `no link to a record of this kind in the seeded data (${u.file})`, u.role);
+
+  // A pending account is held at /account/onboarding. Any link it is shown to another /account
+  // page goes nowhere, so each one is a finding (this is how "Account Settings" in the pending
+  // menu and top bar was caught).
+  for (const p of pages) {
+    if (p.role !== "pending" || p.error || p.redirected) continue;
+    const held = new Set((p.links || []).map((l) => l.split(/[?#]/)[0]).filter((l) => /^\/account(\/|$)/.test(l) && l !== "/account/onboarding" && l !== "/account"));
+    for (const link of held) add("error", patternOf(p.route), `link to a held page: ${link}`, "a pending account is sent back to /account/onboarding from this link", `${p.role}/${p.viewport}`);
+  }
 
   for (const p of pages) {
     const route = patternOf(p.route);

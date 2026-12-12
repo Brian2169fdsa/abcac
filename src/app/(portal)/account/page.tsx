@@ -7,7 +7,6 @@ import { PageHero } from "@/components/page-hero";
 import { WelcomeBanner } from "@/components/dashboard/welcome-banner";
 import { KpiCard } from "@/components/dashboard/kpi-card";
 import { QuickActions } from "@/components/dashboard/quick-actions";
-import { ActivityTimeline, type ActivityEvent } from "@/components/dashboard/activity-timeline";
 import { ActivityTimeline as JourneyTimeline } from "@/components/activity-timeline";
 import { buildActivityFeed } from "@/lib/activity";
 import { NextSteps } from "@/components/dashboard/next-steps";
@@ -23,6 +22,9 @@ import { agentWorkspaceEnabled, paymentsEnabled } from "@/lib/feature-flags";
 import { buildDecisionActionItems, type DecisionDocument } from "./staff-decisions";
 import { examsAwaitingPayment, summarizeUnpaidInvoices, type OpenInvoiceRow } from "./money-owed";
 import { insightNextStep, lapsedExpiration, memberStanding, nextRenewalCard } from "./dashboard-standing";
+import { nextAction } from "./next-action";
+import { certificationHubHref } from "@/components/portal/certification-links";
+import { catalogPriceText } from "@/components/portal/fee-labels";
 
 export const metadata = { title: "My Account" };
 export const dynamic = "force-dynamic";
@@ -251,10 +253,6 @@ export default async function AccountPage() {
   // Money owed. Same rule as Invoices & Receipts for what counts as unpaid.
   const unpaidInvoices = summarizeUnpaidInvoices(invoiceRows);
   const examsToPay = examsAwaitingPayment(testingRows);
-  const hasActionItems =
-    unreadMessages > 0 || openDocRequests > 0 || showCeuActionItem || expiringCerts.length > 0 || decisionItems.length > 0 ||
-    unpaidInvoices.count > 0 || examsToPay > 0;
-
   // ── Home dashboard (KPI cards + quick actions + activity) ──────────────────
   const firstName = profile?.first_name?.trim() || displayName.split(" ")[0] || "Member";
 
@@ -303,7 +301,7 @@ export default async function AccountPage() {
     activeCerts.length === 0
       ? formerHolder
         ? "Welcome back. Your previous ABCAC credential has expired — start a renewal from the Certification tab to reinstate it."
-        : "Complete your profile and upload your supporting documents to get started with your certification."
+        : "This is your ABCAC account. Applications, exam registration, documents, payments and messages from ABCAC are all here."
       : ceuCompliance.remaining > 0
         ? `Your certifications are active. ${ceuCompliance.remaining} CEU hour${ceuCompliance.remaining !== 1 ? "s" : ""} remaining to stay compliant.`
         : primaryDue?.days && primaryDue.days > 0
@@ -344,6 +342,16 @@ export default async function AccountPage() {
     onlinePaymentsOpen: paymentsEnabled,
   });
 
+  // Same steps, with the two links into the Certification tab opened on the
+  // right path (and credential) instead of its "Initial or Recertification?" question.
+  const linkedPlanSteps = planSteps.map((step) =>
+    step.id === "renew-certification"
+      ? { ...step, href: certificationHubHref("renewal", primaryCert?.cert_type) }
+      : step.id === "submit-application" && step.href === "/account/certification"
+        ? { ...step, href: certificationHubHref(formerHolder ? "renewal" : "initial") }
+        : step,
+  );
+
   // Insights block: CEU-cycle progress for a holder of an active credential;
   // for everyone else the one next step this page already knows about.
   const insightStep = insightNextStep({
@@ -352,42 +360,54 @@ export default async function AccountPage() {
     testingRequests: testingRows,
   });
 
+  // Certification Sync fee per month moved, from the product catalog.
+  const syncFee = catalogPriceText("certification-sync");
+
+  // The single most pressing thing, shown first ("Start here"). Same facts as
+  // the Next Steps list below; see ./next-action.ts for the order.
+  const startHere = nextAction({
+    standing,
+    openDocumentRequests: openDocRequests,
+    sentBack: decisionItems,
+    unreadMessages,
+    examsAwaitingPayment: examsToPay,
+    unpaidInvoices,
+    certApplicationStatus: latestCertApp?.status,
+    hasExamRequest: testingRows.some((r) => r.status && r.status !== "cancelled"),
+    expiring: expiringCerts,
+    ceuHoursRemaining: showCeuActionItem ? ceuCompliance.remaining : 0,
+    profileCompleteness: profilePct,
+    onlinePaymentsOpen: paymentsEnabled,
+  });
+
+  // Shortcuts follow the member's standing: a holder renews, a former holder
+  // reinstates, and someone not yet certified applies or registers for the exam.
   const quickActions = [
-    { href: "/account/ceus", label: "Log CEU Hours", icon: "📚" },
-    { href: "/account/certification", label: "Renew Certification", icon: "🔄" },
-    { href: "/account/certifications", label: "View Certificate", icon: "🏅" },
+    ...(standing === "active"
+      ? [
+          { href: "/account/ceus", label: "Log CEU Hours", icon: "📚" },
+          { href: "/account/renewals", label: "Renew Certification", icon: "🔄" },
+          { href: "/account/certifications", label: "View Certificate", icon: "🏅" },
+        ]
+      : standing === "lapsed"
+        ? [
+            { href: certificationHubHref("renewal"), label: "Renew Certification", icon: "🔄" },
+            { href: "/account/ceus", label: "Log CEU Hours", icon: "📚" },
+            { href: "/account/applications", label: "Application Status", icon: "📋" },
+          ]
+        : [
+            { href: certificationHubHref("initial"), label: "Apply for Certification", icon: "📝" },
+            { href: "/account/testing", label: "Exam Registration", icon: "🎓" },
+            { href: "/account/applications", label: "Application Status", icon: "📋" },
+          ]),
     { href: "/account/documents", label: "Upload Documents", icon: "📄" },
-    { href: "/account/requests", label: "IC&RC Transfer", icon: "🌐" },
+    { href: "/account/requests#reciprocity", label: "IC&RC Transfer", icon: "🌐" },
     {
       href: "/account/messages",
       label: unreadMessages > 0 ? `Messages (${unreadMessages})` : "Messages",
       icon: "✉️",
     },
   ];
-
-  // Recent activity — derived from real CEU / application / payment rows.
-  const activityEvents: ActivityEvent[] = [
-    ...ceuRecords
-      .filter((r) => r.submitted_at)
-      .map<ActivityEvent>((r) => ({
-        date: r.submitted_at ?? null,
-        title: `CEU ${r.status === "approved" ? "Approved" : "Submitted"}: ${r.course_name ?? "Course"}${r.hours ? ` (${r.hours} hrs)` : ""}`,
-        status: r.status === "approved" ? "done" : "current",
-      })),
-    ...applications.map<ActivityEvent>((a) => ({
-      date: a.submitted_at,
-      title: `${a.cert_type ?? titleCase((a.app_type ?? "Certification").replace(/_/g, " "))} Application — ${titleCase((a.status ?? "submitted").replace(/_/g, " "))}`,
-      status: a.status === "approved" ? "done" : "current",
-    })),
-    ...payments.map<ActivityEvent>((p) => ({
-      date: p.created_at,
-      title: `${p.status === "succeeded" || p.status === "paid" ? "Payment Received" : "Payment"}: ${money(p.amount_cents)}${p.product_name ? ` · ${p.product_name}` : ""}`,
-      status: p.status === "succeeded" || p.status === "paid" ? "done" : "default",
-    })),
-  ]
-    .filter((e) => e.date)
-    .sort((a, b) => new Date(b.date!).getTime() - new Date(a.date!).getTime())
-    .slice(0, 6);
 
   // Compact "Recent activity" feed for the unified journey timeline — built from
   // the records already fetched above, newest-first, capped at 5. Links to the
@@ -441,6 +461,17 @@ export default async function AccountPage() {
       {/* Home dashboard: welcome banner + KPI cards */}
       <Section compact>
         <WelcomeBanner firstName={firstName} message={bannerMessage} />
+        {/* Start here — the single most pressing thing, with a direct button. */}
+        {startHere && (
+          <div className="mt-6 flex flex-col gap-4 rounded-2xl border-2 border-brand/30 bg-brand/[0.04] p-5 sm:flex-row sm:items-center sm:justify-between sm:p-6">
+            <div className="min-w-0">
+              <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-brand">Start here</div>
+              <h3 className="mt-1 text-lg font-semibold text-ink">{startHere.title}</h3>
+              <p className="mt-1 text-sm text-muted">{startHere.detail}</p>
+            </div>
+            <CtaButton href={startHere.href} className="shrink-0">{startHere.cta}</CtaButton>
+          </div>
+        )}
         <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <KpiCard
             label="Active Certifications"
@@ -465,21 +496,30 @@ export default async function AccountPage() {
             label="Next Renewal"
             value={renewalCard.value}
             sub={renewalCard.sub}
-            href={renewalCard.href}
+            // A former holder's card opens the Certification tab on Recertification.
+            href={renewalCard.href ? certificationHubHref("renewal") : undefined}
           />
-          <KpiCard label="IC&RC Status" value={statusKpi.value} sub={statusKpi.sub} />
+          <KpiCard label="Certification Status" value={statusKpi.value} sub={statusKpi.sub} />
         </div>
       </Section>
 
       {/* Your Next Steps — guided plan toward certification / renewal */}
       <Section title="Your Next Steps" compact>
-        <NextSteps steps={planSteps} />
+        <NextSteps steps={linkedPlanSteps} collapseDone onlinePaymentsOpen={paymentsEnabled} />
       </Section>
 
       {agentWorkspaceEnabled && (
         <Section title="Your Certification Insights" compact>
           <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_320px]">
-            <MemberAgentPanel ceu={ceuCompliance} tasks={openMemberTasks} nextStep={insightStep} />
+            <MemberAgentPanel
+              ceu={ceuCompliance}
+              tasks={openMemberTasks}
+              nextStep={
+                insightStep && (insightStep.kind === "renew" || insightStep.kind === "apply")
+                  ? { ...insightStep, href: certificationHubHref(insightStep.kind === "renew" ? "renewal" : "initial") }
+                  : insightStep
+              }
+            />
             <TaskRail
               tasks={openMemberTasks.map((t) => ({
                 id: t.id,
@@ -496,168 +536,20 @@ export default async function AccountPage() {
       )}
 
       {/* Tasks assigned to you by ABCAC (read-only) */}
-      <Section title="Tasks for You" compact>
-        <MemberTasksCard tasks={memberTasks} />
-      </Section>
-
-      {/* Action items */}
-      {hasActionItems && (
-        <Section title="Action Items" compact>
-          <div className="flex flex-col gap-3">
-            {unreadMessages > 0 && (
-              <Link
-                href="/account/messages"
-                className="flex items-center justify-between rounded-xl border border-amber-400/60 bg-amber-50/60 p-5 transition-colors hover:border-amber-500 dark:bg-amber-900/10"
-              >
-                <div>
-                  <h3 className="text-base font-semibold text-amber-800 dark:text-amber-300">
-                    {unreadMessages} unread message{unreadMessages !== 1 ? "s" : ""}
-                  </h3>
-                  <p className="mt-0.5 text-sm text-amber-700 dark:text-amber-400">
-                    You have unread messages from ABCAC.
-                  </p>
-                </div>
-                <span className="font-semibold text-amber-700 dark:text-amber-400">View →</span>
-              </Link>
-            )}
-            {openDocRequests > 0 && (
-              <Link
-                href="/account/documents"
-                className="flex items-center justify-between rounded-xl border border-amber-400/60 bg-amber-50/60 p-5 transition-colors hover:border-amber-500 dark:bg-amber-900/10"
-              >
-                <div>
-                  <h3 className="text-base font-semibold text-amber-800 dark:text-amber-300">
-                    ABCAC requested {openDocRequests} document{openDocRequests !== 1 ? "s" : ""}
-                  </h3>
-                  <p className="mt-0.5 text-sm text-amber-700 dark:text-amber-400">
-                    Please upload the requested document{openDocRequests !== 1 ? "s" : ""} to proceed.
-                  </p>
-                </div>
-                <span className="font-semibold text-amber-700 dark:text-amber-400">Upload →</span>
-              </Link>
-            )}
-            {decisionItems.map((item) => (
-              <Link
-                key={item.id}
-                href={item.href}
-                className="flex items-center justify-between rounded-xl border border-amber-400/60 bg-amber-50/60 p-5 transition-colors hover:border-amber-500 dark:bg-amber-900/10"
-              >
-                <div>
-                  <h3 className="text-base font-semibold text-amber-800 dark:text-amber-300">{item.title}</h3>
-                  <p className="mt-0.5 text-sm text-amber-700 dark:text-amber-400">{item.detail}</p>
-                </div>
-                <span className="font-semibold text-amber-700 dark:text-amber-400">{item.cta}</span>
-              </Link>
-            ))}
-            {unpaidInvoices.count > 0 && (
-              <Link
-                href={paymentsEnabled ? "/account/invoices" : "/account/payments"}
-                className="flex items-center justify-between rounded-xl border border-amber-400/60 bg-amber-50/60 p-5 transition-colors hover:border-amber-500 dark:bg-amber-900/10"
-              >
-                <div>
-                  <h3 className="text-base font-semibold text-amber-800 dark:text-amber-300">
-                    {unpaidInvoices.count} unpaid invoice{unpaidInvoices.count !== 1 ? "s" : ""}
-                    {unpaidInvoices.totalCents > 0 ? ` — ${money(unpaidInvoices.totalCents)} due` : ""}
-                  </h3>
-                  <p className="mt-0.5 text-sm text-amber-700 dark:text-amber-400">
-                    {paymentsEnabled
-                      ? "Pay from Invoices & Receipts."
-                      : "Online payment is not open yet. See how to pay by check or money order — ABCAC staff will mark it paid."}
-                  </p>
-                </div>
-                <span className="font-semibold text-amber-700 dark:text-amber-400">{paymentsEnabled ? "Pay →" : "How to pay →"}</span>
-              </Link>
-            )}
-            {examsToPay > 0 && (
-              <Link
-                href="/account/testing"
-                className="flex items-center justify-between rounded-xl border border-amber-400/60 bg-amber-50/60 p-5 transition-colors hover:border-amber-500 dark:bg-amber-900/10"
-              >
-                <div>
-                  <h3 className="text-base font-semibold text-amber-800 dark:text-amber-300">
-                    {examsToPay === 1 ? "Your exam registration is awaiting payment" : `${examsToPay} exam registrations are awaiting payment`}
-                  </h3>
-                  <p className="mt-0.5 text-sm text-amber-700 dark:text-amber-400">
-                    {paymentsEnabled
-                      ? "Your request is saved. ABCAC starts your pre-registration once the fee is paid."
-                      : "Your request is saved. Online payment is not open yet — see how to pay by check or money order; ABCAC staff will mark it paid."}
-                  </p>
-                </div>
-                <span className="font-semibold text-amber-700 dark:text-amber-400">{paymentsEnabled ? "Complete payment →" : "How to pay →"}</span>
-              </Link>
-            )}
-            {showCeuActionItem && (
-              <Link
-                href="/account/ceus"
-                className="flex items-center justify-between rounded-xl border border-amber-400/60 bg-amber-50/60 p-5 transition-colors hover:border-amber-500 dark:bg-amber-900/10"
-              >
-                <div>
-                  <h3 className="text-base font-semibold text-amber-800 dark:text-amber-300">
-                    {ceuCompliance.remaining} CEU hour{ceuCompliance.remaining !== 1 ? "s" : ""} still needed for renewal
-                  </h3>
-                  <p className="mt-0.5 text-sm text-amber-700 dark:text-amber-400">
-                    You need {ceuCompliance.remaining} more approved CEU hour{ceuCompliance.remaining !== 1 ? "s" : ""} to meet the {ceuCompliance.requiredTotal}-hour requirement.
-                  </p>
-                </div>
-                <span className="font-semibold text-amber-700 dark:text-amber-400">Add CEUs →</span>
-              </Link>
-            )}
-            {expiringCerts.length > 0 && (
-              <Link
-                href="/account/renewals"
-                className="flex items-center justify-between rounded-xl border border-amber-400/60 bg-amber-50/60 p-5 transition-colors hover:border-amber-500 dark:bg-amber-900/10"
-              >
-                <div>
-                  <h3 className="text-base font-semibold text-amber-800 dark:text-amber-300">
-                    {expiringCerts.length} credential{expiringCerts.length !== 1 ? "s" : ""} expiring within 90 days
-                  </h3>
-                  <p className="mt-0.5 text-sm text-amber-700 dark:text-amber-400">
-                    Renew soon to avoid a lapse in certification status.
-                  </p>
-                </div>
-                <span className="font-semibold text-amber-700 dark:text-amber-400">Renew →</span>
-              </Link>
-            )}
-          </div>
+      {memberTasks.length > 0 && (
+        <Section title="Tasks for You" compact>
+          <MemberTasksCard tasks={memberTasks} />
         </Section>
       )}
 
-      {/* Profile completeness */}
-      {profilePct < 100 && (
-        <Section compact>
-          <div className="rounded-xl border border-accent/40 bg-accent/5 p-6">
-            <div className="flex items-center justify-between gap-4">
-              <div>
-                <h3 className="text-base">Complete your profile</h3>
-                <p className="mt-1 text-sm text-muted">A complete profile helps ABCAC process your applications faster.</p>
-              </div>
-              <div className="text-right">
-                <div className="font-display text-2xl font-bold text-brand">{profilePct}%</div>
-                <Link href="/account/profile" className="text-sm font-semibold text-brand hover:text-brand-600">Finish →</Link>
-              </div>
-            </div>
-            <div
-              className="mt-3 h-2 overflow-hidden rounded-full bg-line"
-              role="progressbar"
-              aria-valuenow={profilePct}
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-label="Profile completeness"
-            >
-              <div className="h-full bg-brand" style={{ width: `${profilePct}%` }} />
-            </div>
-          </div>
-        </Section>
-      )}
+      {/* The former "Action Items" list and "Complete your profile" card repeated
+          rows of Your Next Steps word for word (same data, same links); the one
+          thing they added — unread messages — is in "Start here", the top bar
+          and the Messages shortcut below. */}
 
       {/* Quick actions */}
       <Section title="Quick Actions" compact>
         <QuickActions actions={quickActions} />
-      </Section>
-
-      {/* Recent activity */}
-      <Section title="Recent Activity" compact>
-        <ActivityTimeline events={activityEvents} />
       </Section>
 
       {/* Your activity — compact unified journey timeline */}
@@ -681,7 +573,7 @@ export default async function AccountPage() {
       {/* Credentials */}
       <Section title="Your Credentials" compact>
         {certifications.length === 0 ? (
-          <p className="text-muted">No credentials on file yet. Start with the certification path that fits you.</p>
+          <p className="text-muted">{formerHolder ? "No active credential on file. Start a renewal to reinstate the one that expired." : "No credentials on file yet. Start with the certification path that fits you."}</p>
         ) : (
           <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-3">
             {certifications.map((c) => {
@@ -714,21 +606,21 @@ export default async function AccountPage() {
                           ? ` · ${d} days left`
                           : ""}
                   </p>
-                  <CtaButton href="/account/certification" variant="outline" size="sm" className="mt-4">Start Renewal</CtaButton>
+                  <CtaButton href={certificationHubHref("renewal", c.cert_type)} variant="outline" size="sm" className="mt-4">Start Renewal</CtaButton>
                 </div>
               );
             })}
           </div>
         )}
         {certifications.length === 0 && (
-          <CtaButton href="/account/certification" className="mt-6">Apply for Certification</CtaButton>
+          <CtaButton href={certificationHubHref(formerHolder ? "renewal" : "initial")} className="mt-6">{formerHolder ? "Renew Your Certification" : "Apply for Certification"}</CtaButton>
         )}
       </Section>
 
       {/* Certification Sync — a paid request; hidden while payments are paused */}
       {(paymentsEnabled || syncOn) && <Section surface title="Certification Sync" compact>
         <p className="text-muted">
-          {syncOn ? "Certification Sync has been applied to your account." : "Align multiple renewal dates into one cycle with a one-time $15 fee per month moved forward."}
+          {syncOn ? "Certification Sync has been applied to your account." : `Align multiple renewal dates into one cycle with a one-time ${syncFee ? `${syncFee} ` : ""}fee per month moved forward.`}
         </p>
         <div className="mt-4 flex flex-wrap gap-3">
           {syncOn ? (
@@ -768,9 +660,8 @@ export default async function AccountPage() {
           </div>
         )}
         <p className="mt-4 text-sm text-muted">
-          Manage your <Link href="/account/applications" className="font-semibold text-brand">applications</Link>,{" "}
-          <Link href="/account/ceus" className="font-semibold text-brand">CEUs</Link>, and{" "}
-          <Link href="/account/documents" className="font-semibold text-brand">documents</Link> from the tabs above.
+          Receipts and unpaid invoices are under{" "}
+          <Link href="/account/invoices" className="font-semibold text-brand">Invoices &amp; Receipts</Link>.
         </p>
       </Section>
     </>

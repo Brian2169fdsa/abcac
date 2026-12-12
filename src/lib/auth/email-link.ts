@@ -38,6 +38,24 @@ export function emailLinkDestination(type: string | null, next: string | null | 
   return safeInternalPath(next);
 }
 
+/**
+ * The destination carried by a link. Templates that know it pass `next`
+ * directly. The confirm-signup template cannot (Supabase templates only expose
+ * the whole `emailRedirectTo` as `{{ .RedirectTo }}`), so it passes that URL as
+ * `redirect_to` and the `next` inside it is used. Only the path is taken, and
+ * it still goes through safeInternalPath, so an off-site value is ignored.
+ */
+export function emailLinkNext(next: string | null, redirectTo: string | null): string | null {
+  if (next) return next;
+  if (!redirectTo) return null;
+  try {
+    const inner = new URL(redirectTo, "https://placeholder.invalid").searchParams.get("next");
+    return inner && safeInternalPath(inner, "") ? inner : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The one route the interstitial posts to (both /auth/confirm and /auth/callback render it). */
 export const EMAIL_LINK_POST_PATH = "/auth/confirm";
 
@@ -157,7 +175,8 @@ export async function handleEmailLink(req: Request): Promise<NextResponse> {
   const code = searchParams.get("code");
   const tokenHash = searchParams.get("token_hash");
   const type = searchParams.get("type");
-  const next = emailLinkDestination(tokenHash ? type : null, searchParams.get("next"));
+  const requestedNext = emailLinkNext(searchParams.get("next"), searchParams.get("redirect_to"));
+  const next = emailLinkDestination(tokenHash ? type : null, requestedNext);
   const isSetPassword = next.startsWith(SET_PASSWORD_PATH);
 
   const go = (path: string) => NextResponse.redirect(`${origin}${path}`);
@@ -167,7 +186,7 @@ export async function handleEmailLink(req: Request): Promise<NextResponse> {
   // the Continue page, which POSTs it to handleEmailLinkPost.
   if (tokenHash) {
     if (!type || !OTP_TYPES.has(type)) return failure("link_invalid");
-    return continuePage(tokenHash, type, searchParams.get("next"));
+    return continuePage(tokenHash, type, requestedNext);
   }
 
   // Supabase redirects here with ?error=…&error_code=otp_expired when ITS OWN

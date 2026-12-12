@@ -45,7 +45,11 @@ export function lapsedExpiration(certifications: readonly StandingCert[] | null 
   return dates.length > 0 ? dates[dates.length - 1] : null;
 }
 
-/** Where a former holder renews / reinstates: the same place the banner and the Next Steps plan send them. */
+/**
+ * Where a former holder renews / reinstates: the same place the banner and the Next Steps plan send them.
+ * Pages that render this link open it on Recertification (certificationHubHref in
+ * src/components/portal/certification-links.ts) so the member is not asked "Initial or Recertification?".
+ */
 export const RENEWAL_HREF = "/account/certification";
 
 export interface NextRenewalCard {

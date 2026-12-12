@@ -50,7 +50,43 @@ function StepCheck({ status }: { status: PlanStatus }) {
   );
 }
 
-export function NextSteps({ steps }: { steps: PlanStep[] }) {
+/**
+ * What the link on an open step says. A named action reads better than "Go":
+ * the member can tell where the link leads before clicking.
+ */
+function stepCta(step: PlanStep, onlinePaymentsOpen: boolean): string {
+  switch (step.id) {
+    case "renew-certification":
+      return "Renew →";
+    case "earn-ceus":
+      return "Log CEUs →";
+    case "complete-profile":
+      return "Finish profile →";
+    case "upload-documents":
+      return "Upload →";
+    case "pay-invoices":
+      return onlinePaymentsOpen ? "Pay →" : "How to pay →";
+    case "pay-exam-registration":
+      return onlinePaymentsOpen ? "Complete payment →" : "How to pay →";
+    case "submit-application":
+      return step.href.startsWith("/account/applications") ? "View application →" : "Start →";
+    default:
+      // Items staff sent back (rejected CEU entry, document, application).
+      return "Review →";
+  }
+}
+
+export function NextSteps({
+  steps,
+  collapseDone = false,
+  onlinePaymentsOpen = true,
+}: {
+  steps: PlanStep[];
+  /** Tuck finished steps under a "completed" toggle so open steps come first. */
+  collapseDone?: boolean;
+  /** Whether card payment in the portal is switched on (wording of the pay links). */
+  onlinePaymentsOpen?: boolean;
+}) {
   const allDone = steps.length > 0 && steps.every((s) => s.status === "done");
 
   if (steps.length === 0 || allDone) {
@@ -67,9 +103,13 @@ export function NextSteps({ steps }: { steps: PlanStep[] }) {
     );
   }
 
+  const doneSteps = collapseDone ? steps.filter((s) => s.status === "done") : [];
+  const shownSteps = collapseDone ? steps.filter((s) => s.status !== "done") : steps;
+
   return (
+    <>
     <ol className="flex flex-col gap-3">
-      {steps.map((step) => {
+      {shownSteps.map((step) => {
         const isDone = step.status === "done";
         const days = step.dueDate ? daysUntil(step.dueDate) : null;
         const overdue = days !== null && days < 0;
@@ -119,11 +159,7 @@ export function NextSteps({ steps }: { steps: PlanStep[] }) {
                   href={step.href}
                   className="flex-shrink-0 self-center text-sm font-semibold text-brand hover:text-brand-600"
                 >
-                  {step.id === "renew-certification"
-                    ? "Renew →"
-                    : step.id === "earn-ceus"
-                      ? "Log CEUs →"
-                      : "Go →"}
+                  {stepCta(step, onlinePaymentsOpen)}
                 </Link>
               )}
             </div>
@@ -131,5 +167,21 @@ export function NextSteps({ steps }: { steps: PlanStep[] }) {
         );
       })}
     </ol>
+    {doneSteps.length > 0 && (
+      <details className="mt-3 rounded-xl border border-line bg-surface/60 px-5 py-3 text-sm">
+        <summary className="cursor-pointer font-semibold text-muted">
+          {doneSteps.length} completed step{doneSteps.length !== 1 ? "s" : ""}
+        </summary>
+        <ul className="mt-2 space-y-1.5 text-muted">
+          {doneSteps.map((step) => (
+            <li key={step.id}>
+              <span aria-hidden className="mr-2 text-success">✓</span>
+              {step.title}
+            </li>
+          ))}
+        </ul>
+      </details>
+    )}
+    </>
   );
 }

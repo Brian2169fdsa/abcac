@@ -18,8 +18,16 @@ export function authHref(type: "login" | "signup", next = DEFAULT_PORTAL_PATH) {
   return `/${type}?next=${encodeURIComponent(safeInternalPath(next))}`;
 }
 
+/** The reciprocity form on the member Requests page (its section id is `reciprocity`). */
+export const RECIPROCITY_REQUEST_PATH = "/account/requests#reciprocity";
+
 export function getProductPortalDestination(slug: string) {
-  if (slug.startsWith("initial-certification") || slug.includes("certification-only") || slug === "peer-recovery-associate-application-fee") {
+  if (slug === "peer-recovery-associate-application-fee") {
+    // This fee belongs to one credential only, so open that application
+    // directly instead of the hub where the member would pick it again.
+    return "/account/forms?workflow=initial%3Apra";
+  }
+  if (slug.startsWith("initial-certification") || slug.includes("certification-only")) {
     return "/account/certification";
   }
   if (slug === "certification-renewal-2-year-credential-renewal-fee") {
@@ -29,7 +37,10 @@ export function getProductPortalDestination(slug: string) {
     return "/account/certification-sync";
   }
   if (slug === "icrc-reciprocity-transfer") {
-    return "/account/requests";
+    // The Requests page also holds name changes and verifications; the anchor
+    // opens it on the reciprocity form. It survives sign-in because the whole
+    // destination, anchor included, travels URL-encoded in `next`.
+    return RECIPROCITY_REQUEST_PATH;
   }
   if (slug.startsWith("testing-for-licensure")) {
     // Each testing-fee product is one exam mode (TESTING_PRODUCT_BY_MODE), so

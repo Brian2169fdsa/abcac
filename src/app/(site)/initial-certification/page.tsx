@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Image from "next/image";
+import Link from "next/link";
 import {
   ArrowRight,
   BadgeCheck,
@@ -351,6 +352,9 @@ export default function InitialCertificationPage() {
               Anchor target for the homepage banner. The application manual PDF
               still needs to be uploaded (see PRA_MANUAL_PENDING below) before
               the download link and digital-fill workflow can go live. */}
+          {/* The original abcac.org home page links to "#cprs-a" and calls this
+              credential CPRS-A; keep that anchor working alongside "#pr-a". */}
+          <span id="cprs-a" className="block scroll-mt-24" />
           <div id="pr-a" className="mt-10 scroll-mt-24 overflow-hidden rounded-2xl border border-brand/15 bg-surface shadow-[0_18px_45px_-38px_rgba(13,34,63,0.5)]">
             <div className="h-1.5 bg-brand" />
             <div className="p-6 sm:p-8">
@@ -358,6 +362,7 @@ export default function InitialCertificationPage() {
                 <div>
                   <span className="rounded-full bg-brand/10 px-3 py-1 text-xs font-bold uppercase tracking-[0.12em] text-brand">PR-A</span>
                   <h3 className="mt-4 text-xl">Peer Recovery Associate (PR-A)</h3>
+                  <p className="mt-1 text-sm text-muted">Also listed as Certified Peer Recovery Specialist–Associate (CPRS-A).</p>
                 </div>
                 <span className="rounded-full border border-success/30 bg-success/10 px-3 py-1 text-xs font-bold uppercase tracking-[0.1em] text-success">Now Accepting Applications</span>
               </div>
@@ -448,22 +453,26 @@ export default function InitialCertificationPage() {
             <p className="mt-4 leading-relaxed text-white/70">
               Complete the application online, or download the paper forms and upload the completed copies after you sign in. Questions? Email <a href={siteConfig.contact.emailHref} className="font-semibold text-white underline underline-offset-4">{siteConfig.contact.email}</a> or call <a href={siteConfig.contact.phoneHref} className="font-semibold text-white underline underline-offset-4">{siteConfig.contact.phone}</a>.
             </p>
-            <CtaButton href="/account/forms" size="lg" className="mt-7 w-full bg-white text-info hover:bg-white/90 sm:w-auto">Sign In to Apply</CtaButton>
+            <CtaButton href="/account/certification?path=initial" size="lg" className="mt-7 w-full bg-white text-info hover:bg-white/90 sm:w-auto">Sign In to Apply</CtaButton>
             <CtaButton href="#payment-options" variant="outline" size="lg" className="mt-3 w-full border-white text-white hover:bg-white hover:text-info sm:w-auto">View Fee Options</CtaButton>
           </div>
 
           <div id="payment-options" className="scroll-mt-28 rounded-3xl border border-line bg-bg p-6 sm:p-8">
             <p className="text-sm font-semibold uppercase tracking-[0.14em] text-brand">Application &amp; Exam Fees</p>
             <h2 className="mt-3 text-3xl">Already submitted your documentation?</h2>
-            <p className="mt-4 text-muted">Choose the fee option that matches your testing plan, then pay it from your application in the Member Portal. This website does not take payments. Payment confirms your intent to complete the certification process and starts official review and scheduling.</p>
-            <CtaButton href="/certification-payment" size="lg" className="mt-6 w-full justify-center">Compare Fee Options <ArrowRight className="h-4 w-4" aria-hidden /></CtaButton>
+            <p className="mt-4 text-muted">Open your applications in the Member Portal and pay the fee that matches your testing plan from the application you submitted. This website does not take payments. Payment confirms your intent to complete the certification process and starts official review and scheduling.</p>
+            <CtaButton href="/account/applications" size="lg" className="mt-6 w-full justify-center">Sign In to Pay From Your Application <ArrowRight className="h-4 w-4" aria-hidden /></CtaButton>
+            <p className="mt-4 text-sm text-muted">
+              Not applied yet? Pick a package below to start your application. You choose the fee again when you pay, so nothing is locked in here.{" "}
+              <Link href="/certification-payment" className="font-semibold text-brand underline underline-offset-4">See what each fee includes</Link>.
+            </p>
             <div className="mt-7 grid gap-4 md:grid-cols-3">
               {full && (
                 <div className="flex flex-col rounded-2xl border border-line bg-surface p-5">
                   <h3 className="text-base">Application + In-Person Exam</h3>
                   <PriceTag product={full} className="mt-3 text-2xl font-semibold text-brand" />
                   <p className="mt-3 flex-1 text-sm text-muted">Full application processing and IC&amp;RC exam at an approved Arizona testing center.</p>
-                  <CtaButton href="/account/certification" className="mt-5 w-full">Continue with In-Person Package</CtaButton>
+                  <CtaButton href="/account/certification?path=initial" className="mt-5 w-full">Continue with In-Person Package</CtaButton>
                 </div>
               )}
               {remote && (
@@ -471,7 +480,7 @@ export default function InitialCertificationPage() {
                   <h3 className="text-base">Application + Remote Exam</h3>
                   <PriceTag product={remote} className="mt-3 text-2xl font-semibold text-brand" />
                   <p className="mt-3 flex-1 text-sm text-muted">Full application processing with a secure remote-proctored IC&amp;RC exam.</p>
-                  <CtaButton href="/account/certification" className="mt-5 w-full">Continue with Remote Package</CtaButton>
+                  <CtaButton href="/account/certification?path=initial" className="mt-5 w-full">Continue with Remote Package</CtaButton>
                 </div>
               )}
               {certOnly && (
@@ -479,7 +488,7 @@ export default function InitialCertificationPage() {
                   <h3 className="text-base">Certification Only</h3>
                   <PriceTag product={certOnly} className="mt-3 text-2xl font-semibold text-brand" />
                   <p className="mt-3 flex-1 text-sm text-muted">For applicants who already passed the applicable IC&amp;RC exam.</p>
-                  <CtaButton href="/account/certification" variant="outline" className="mt-5 w-full">Continue with Certification Only</CtaButton>
+                  <CtaButton href="/account/certification?path=initial" variant="outline" className="mt-5 w-full">Continue with Certification Only</CtaButton>
                 </div>
               )}
             </div>
@@ -516,7 +525,7 @@ export default function InitialCertificationPage() {
             <p className="mt-2 text-white/70">Create your application, upload your documents, and let ABCAC guide the next step.</p>
           </div>
           <div className="flex w-full flex-col gap-3 sm:w-auto sm:flex-row">
-            <CtaButton href="/account/forms" size="lg" className="w-full sm:w-auto">Begin Your Application</CtaButton>
+            <CtaButton href="/account/certification?path=initial" size="lg" className="w-full sm:w-auto">Begin Your Application</CtaButton>
             <CtaButton href="/contact" variant="outline" size="lg" className="w-full border-white text-white hover:bg-white hover:text-info sm:w-auto"><Mail className="h-4 w-4" aria-hidden /> Contact ABCAC</CtaButton>
           </div>
         </div>

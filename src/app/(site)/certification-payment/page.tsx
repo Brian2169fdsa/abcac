@@ -79,7 +79,7 @@ export default function CertificationPaymentPage() {
           <div className="mx-auto max-w-3xl text-center">
             <p className="text-sm font-semibold uppercase tracking-[0.14em] text-brand">Fee Options</p>
             <h2 className="mt-3 text-3xl sm:text-4xl">Select one certification package</h2>
-            <p className="mt-4 text-lg text-muted">Each button takes you to the Member Portal, where you sign in or create an account. Payment is made there, after the required application packet has been submitted.</p>
+            <p className="mt-4 text-lg text-muted">Each button takes you to the Member Portal to start your application, where you sign in or create an account. Payment is made there, after the required application packet has been submitted, and you confirm the fee option again when you pay.</p>
           </div>
           <div className="mt-10 grid gap-5 lg:grid-cols-3">
             {products.map(({ product, eyebrow, title, description, button, featured }) => (
@@ -100,7 +100,7 @@ export default function CertificationPaymentPage() {
                     </li>
                   ))}
                 </ul>
-                <CtaButton href="/account/certification" size="lg" className="mt-7 w-full justify-center">{button}</CtaButton>
+                <CtaButton href="/account/certification?path=initial" size="lg" className="mt-7 w-full justify-center">{button}</CtaButton>
               </article>
             ))}
           </div>
@@ -126,6 +126,7 @@ export default function CertificationPaymentPage() {
               All payments are made inside the Member Portal, never on this public website. After your submitted application is verified, you pay by card from your member account and ABCAC links the payment and receipt to that exact application.
             </p>
             <p className="mt-4 text-sm text-white/60">Do not email card numbers or include payment details in uploaded documents.</p>
+            <CtaButton href="/account/applications" size="lg" className="mt-6 w-full bg-white text-info hover:bg-white/90 sm:w-auto">Already Applied? Sign In to Pay</CtaButton>
           </div>
         </div>
       </section>

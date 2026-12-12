@@ -17,11 +17,11 @@ const HANDOFF: Record<string, { button: "Sign In to Pay" | "Sign In to Continue"
   "initial-certification-full-application-exam-fee": { button: "Sign In to Continue", next: "/account/certification" },
   "initial-certification-full-application-exam-fee-remote-proctored-exam": { button: "Sign In to Continue", next: "/account/certification" },
   "certification-certification-only-fee-already-passed-icrc-exam": { button: "Sign In to Continue", next: "/account/certification" },
-  "peer-recovery-associate-application-fee": { button: "Sign In to Continue", next: "/account/certification" },
+  "peer-recovery-associate-application-fee": { button: "Sign In to Continue", next: "/account/forms?workflow=initial%3Apra" },
   "certification-renewal-2-year-credential-renewal-fee": { button: "Sign In to Continue", next: "/account/certification" },
   "certification-sync": { button: "Sign In to Continue", next: "/account/certification-sync" },
   "printed-certificate-copy": { button: "Sign In to Pay", next: "/account/payments?product=printed-certificate-copy" },
-  "icrc-reciprocity-transfer": { button: "Sign In to Continue", next: "/account/requests" },
+  "icrc-reciprocity-transfer": { button: "Sign In to Continue", next: "/account/requests#reciprocity" },
   "testing-for-licensure-with-azbbhe": { button: "Sign In to Continue", next: "/account/testing?mode=in_person" },
   "testing-for-licensure-with-azbbhe-remote-proctored-exam": { button: "Sign In to Continue", next: "/account/testing?mode=remote" },
   "ceu-workshop-endorsement-up-to-8-contact-hours": { button: "Sign In to Continue", next: "/account/forms?workflow=ceu%3Aworkshop" },
@@ -80,11 +80,34 @@ for (const product of CATALOG) {
     const href = await link.getAttribute("href");
     expect(href).toBe(`/login?next=${encodeURIComponent(expected.next)}`);
     // Signed out, the destination itself asks for a sign-in and remembers where to return.
+    // A "#section" never reaches the server (browsers keep it to themselves), so the remembered
+    // address is the page without it; the browser carries the "#section" along on its own.
+    const [serverPath, fragment] = expected.next.split("#");
     await page.goto(expected.next);
     await page.waitForURL((url) => url.pathname === "/portal" || url.pathname === "/login");
-    expect(new URL(page.url()).searchParams.get("next")).toBe(expected.next);
+    expect(new URL(page.url()).searchParams.get("next")).toBe(serverPath);
+    expect(new URL(page.url()).hash).toBe(fragment ? `#${fragment}` : "");
   });
 }
+
+test("store hand-off, end to end: sign in from the reciprocity fee page and land on the reciprocity form", async ({ browser }) => {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  await page.goto("/store/icrc-reciprocity-transfer");
+  await page.getByRole("link", { name: "Sign In to Continue", exact: true }).click();
+  await page.waitForURL((url) => url.pathname === "/login");
+  const submit = page.getByRole("button", { name: "Sign In" });
+  await hydrated(submit);
+  await page.getByLabel("Email", { exact: true }).fill(member.email);
+  await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
+  await submit.click();
+  await page.waitForURL((url) => url.pathname === "/account/requests");
+  // The "#reciprocity" part survived the sign-in, and the page opens on that form, not on Name Change above it.
+  expect(new URL(page.url()).hash).toBe("#reciprocity");
+  await expect(page.locator("#reciprocity")).toBeInViewport();
+  await expect(page.locator("#reciprocity").getByRole("heading", { name: "IC&RC Reciprocity" })).toBeVisible();
+  await context.close();
+});
 
 test("store hand-off, end to end: sign in from the store page and pay for a printed certificate copy", async ({ browser }) => {
   const buyer = await createAccount("member-handoff");

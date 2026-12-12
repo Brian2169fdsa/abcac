@@ -1,5 +1,6 @@
 "use client";
 
+import { siteConfig } from "@/lib/site-config";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2, Plus, Trash2, Clock, XCircle } from "lucide-react";
@@ -52,6 +53,11 @@ export function OnboardingFlow({ profile }: { profile: OnboardingProfile }) {
         <p className="mt-2 text-muted">
           Thanks for registering. ABCAC staff are reviewing your information and certifications. You&apos;ll receive an
           email once your account is approved.
+        </p>
+        <p className="mt-3 text-sm text-muted">
+          There is nothing more to do until then. Once approved, the full portal opens here — applications,
+          exam registration, renewals and payments. Questions or a correction? Email{" "}
+          <a href={siteConfig.contact.emailHref} className="font-semibold text-brand">{siteConfig.contact.email}</a> or call {siteConfig.contact.phone}.
         </p>
       </div>
     );
@@ -130,7 +136,7 @@ export function OnboardingFlow({ profile }: { profile: OnboardingProfile }) {
 
       <div className="rounded-xl border border-line bg-surface p-6">
         <h3 className="mb-1">Your certifications</h3>
-        <p className="mb-4 text-sm text-muted">List the ABCAC credentials you currently hold, including certificate numbers. Add a row for each.</p>
+        <p className="mb-4 text-sm text-muted">List the ABCAC credentials you currently hold, including certificate numbers. Add a row for each. Applying for your first credential? Leave this blank — you start your application after your account is approved.</p>
         <div className="space-y-3">
           {certs.map((c, i) => (
             <div key={i} className="flex gap-3">

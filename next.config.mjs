@@ -6,6 +6,7 @@ const nextConfig = {
     return [
       { source: "/contact-us", destination: "/contact", permanent: true },
       { source: "/newpage", destination: "/testing", permanent: true },
+      { source: "/choose-your-cert-path", destination: "/initial-certification", permanent: true },
       { source: "/initial-or-renewal-of-cert", destination: "/initial-certification", permanent: true },
       { source: "/initial-or-renewal", destination: "/initial-certification", permanent: true },
       { source: "/home", destination: "/", permanent: true },

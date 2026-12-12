@@ -484,7 +484,7 @@ export interface VerifyCertOption { value: string; label: string; certId: string
 
 export function VerificationForm({ certOptions = [] }: { certOptions?: VerifyCertOption[] }) {
   const { run, loading, error, done } = useInsert("verification_requests");
-  if (done) return <SuccessNote>Verification request submitted successfully.</SuccessNote>;
+  if (done) return <SuccessNote>Verification request submitted successfully. ABCAC staff review it, then email the result to your recipient (when you gave an email address) and to you. The request and its letter appear in the list below.</SuccessNote>;
   async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const f = e.currentTarget;
@@ -544,7 +544,7 @@ const RECIPROCITY_FEE_LABEL = RECIPROCITY_FEE_CENTS === null
 /** "$150 IC&RC transfer fee", or just "IC&RC transfer fee" if the catalog entry is missing. */
 const RECIPROCITY_FEE_TEXT = RECIPROCITY_FEE_LABEL ? `${RECIPROCITY_FEE_LABEL} IC&RC transfer fee` : "IC&RC transfer fee";
 
-export function ReciprocityForm() {
+export function ReciprocityForm({ credentials = [] }: { /** Credentials on file, offered as suggestions (the field stays free text). */ credentials?: string[] } = {}) {
   const router = useRouter();
   const [direction, setDirection] = useState<"out_of_az" | "into_az">("out_of_az");
   const [loading, setLoading] = useState(false);
@@ -644,7 +644,9 @@ export function ReciprocityForm() {
           <option value="into_az">Transfer INTO Arizona (no fee)</option>
         </select>
       </label>
-      <label className="block"><span className={labelCls}>Credential</span><input name="credential" className={field} placeholder="e.g. CADAC" /></label>
+      <label className="block"><span className={labelCls}>Credential</span><input name="credential" className={field} placeholder="e.g. CADAC" list={credentials.length ? "reciprocity-credentials" : undefined} defaultValue={credentials.length === 1 ? credentials[0] : undefined} />
+        {credentials.length > 0 && <datalist id="reciprocity-credentials">{credentials.map((c) => <option key={c} value={c} />)}</datalist>}
+      </label>
       <label className="block">
         <span className={labelCls}>{isOut ? "Destination board (where you're transferring TO)" : "Origin board (where you're transferring FROM)"}</span>
         <input name="destination" className={field} placeholder="e.g. Texas Certification Board" />

@@ -139,8 +139,8 @@ Subject: `Confirm your ABCAC member portal account`
 <h2>Confirm your email address</h2>
 <p>Thank you for registering with the Arizona Board for Certification of Addiction Counselors (ABCAC) member portal.</p>
 <p>Please confirm your email address to continue:</p>
-<p><a href="{{ .SiteURL }}/auth/confirm?token_hash={{ .TokenHash }}&type=signup&next=/account">Confirm my email address</a></p>
-<p>If the button does not work, copy this address into your browser:<br>{{ .SiteURL }}/auth/confirm?token_hash={{ .TokenHash }}&type=signup&next=/account</p>
+<p><a href="{{ .SiteURL }}/auth/confirm?token_hash={{ .TokenHash }}&type=signup&redirect_to={{ .RedirectTo }}">Confirm my email address</a></p>
+<p>If the button does not work, copy this address into your browser:<br>{{ .SiteURL }}/auth/confirm?token_hash={{ .TokenHash }}&type=signup&redirect_to={{ .RedirectTo }}</p>
 <p>This link can be used once and expires after 24 hours. If you did not create an account, you can ignore this email.</p>
 <p>ABCAC — Arizona Board for Certification of Addiction Counselors<br>abcac@abcac.org | 480-980-1770</p>
 ```
@@ -197,9 +197,9 @@ Subject: `Confirm your new email address for the ABCAC member portal`
   expiration" in the dashboard. Change the wording or the setting so they agree.
 - The contact line in these bodies is typed out because Supabase templates cannot read the app's
   configuration. If the board's contact details in `src/lib/site-config.ts` change, change them here too.
-- The confirm-signup link always continues to `/account`. A person who started signing up from a
-  specific page (for example a product page) is taken to the portal home after confirming, not back
-  to that page.
+- The confirm-signup link carries `redirect_to={{ .RedirectTo }}`, so a person who started signing
+  up from a specific page (for example "Apply for CADAC") continues to that portal page after
+  confirming. If it is missing or not a portal path, they land on the portal home.
 - Emails already in inboxes (old-style links to `/auth/callback?code=…`) keep working in the
   browser that requested them.
 - These bodies were checked against the route's tests (`tests/auth-email-link.test.ts`), not against

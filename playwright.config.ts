@@ -77,6 +77,9 @@ export default defineConfig({
     // 10. Public site → portal hand-off (signed out).
     { name: "handoff", testMatch: journey("10-handoff.spec.ts"), dependencies: ["setup"], use: chrome },
 
+    // 11. Every other application packet (expired member) and the reciprocity notice into Arizona (holder).
+    { name: "pathways", testMatch: journey("11-every-pathway.spec.ts"), dependencies: ["setup"], use: chrome },
+
     // Public-page crawl specs (owned separately, e2e/public/**). Signed out, no dependencies.
     { name: "public", testMatch: /e2e\/public\/.*\.spec\.ts$/, use: chrome },
 

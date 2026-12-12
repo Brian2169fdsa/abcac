@@ -199,6 +199,13 @@ describe("renewalApplicationToClose (pure)", () => {
   it("matches the credential case-insensitively and ignores other members", () => {
     expect(renewalApplicationToClose({ cert, applications: [app({ cert_type: " cac " }), app({ id: "x", member_id: "someone-else" })] }).close?.id).toBe(APP_ID);
   });
+  it("the counselor recertification packet (CAC/CADAC/AADC) is the application of a CAC, CADAC or AADC renewal", () => {
+    const packet = app({ cert_type: "CAC/CADAC/AADC" });
+    for (const cert_type of ["CAC", "CADAC", "AADC"]) {
+      expect(renewalApplicationToClose({ cert: { ...cert, cert_type }, applications: [packet] })).toEqual({ close: packet, leftOpen: [] });
+    }
+    expect(renewalApplicationToClose({ cert: { ...cert, cert_type: "CCS" }, applications: [packet] }).close).toBeNull();
+  });
   it("open means submitted, under review, or no status", () => {
     expect([null, undefined, "submitted", "under_review"].every(isOpenApplicationStatus)).toBe(true);
     expect(["draft", "approved", "rejected", "pending_payment"].some(isOpenApplicationStatus)).toBe(false);

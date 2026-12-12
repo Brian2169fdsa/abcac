@@ -89,6 +89,15 @@ export interface RenewalFee {
 const same = (a: string | null | undefined, b: string | null | undefined) =>
   (a ?? "").trim().toLowerCase() === (b ?? "").trim().toLowerCase();
 
+/**
+ * Whether a renewal application's credential names this credential. The
+ * counselor recertification packet is one form for three credentials and is
+ * stored as "CAC/CADAC/AADC" (form-library.ts, renewal:counselor), so it names
+ * each of them; every other packet names exactly one.
+ */
+export const applicationNames = (applicationCertType: string | null | undefined, certType: string | null | undefined) =>
+  (applicationCertType ?? "").split("/").some((part) => part.trim() !== "" && same(part, certType));
+
 const OFFLINE_INVOICE_PREFIX = "offline:invoice:";
 
 /** Read the approvals back out of admin_audit_log rows. */
@@ -136,8 +145,8 @@ export function availableRenewalFees(args: {
   const inCycle = (paidOn: string | null) => !cycleStart || (paidOn != null && paidOn >= cycleStart);
 
   const renewalApps = args.applications.filter((a) => a.member_id === cert.member_id && a.app_type === "renewal");
-  const appsForCert = new Set(renewalApps.filter((a) => !a.cert_type || same(a.cert_type, cert.cert_type)).map((a) => a.id));
-  const appsForOtherCert = new Set(renewalApps.filter((a) => a.cert_type && !same(a.cert_type, cert.cert_type)).map((a) => a.id));
+  const appsForCert = new Set(renewalApps.filter((a) => !a.cert_type || applicationNames(a.cert_type, cert.cert_type)).map((a) => a.id));
+  const appsForOtherCert = new Set(renewalApps.filter((a) => a.cert_type && !applicationNames(a.cert_type, cert.cert_type)).map((a) => a.id));
 
   const fees: RenewalFee[] = [];
   const invoiceIdsOnPayments = new Set<string>();
@@ -210,7 +219,7 @@ export function renewalApplicationToClose(args: {
   const open = args.applications.filter(
     (a) => a.member_id === cert.member_id && a.app_type === "renewal" && isOpenApplicationStatus(a.status),
   );
-  const forCredential = open.filter((a) => Boolean(a.cert_type) && same(a.cert_type, cert.cert_type));
+  const forCredential = open.filter((a) => Boolean(a.cert_type) && applicationNames(a.cert_type, cert.cert_type));
   if (args.feeApplicationId) {
     const paidOn = open.find((a) => a.id === args.feeApplicationId) ?? null;
     return { close: paidOn, leftOpen: forCredential.filter((a) => a.id !== args.feeApplicationId) };

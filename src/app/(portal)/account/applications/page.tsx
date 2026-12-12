@@ -27,6 +27,17 @@ function title(s: string | null) {
   return (s ?? "").replace(/_/g, " ").replace(/\b\w/g, (l) => l.toUpperCase());
 }
 
+/** Request types whose stored name does not read well as a title ("Cert Sync", "Ceu Workshop"). */
+const APP_TYPE_LABELS: Record<string, string> = {
+  cert_sync: "Certification Sync",
+  ceu_workshop: "CEU Workshop Endorsement",
+  testing_accommodations: "Testing Accommodations",
+  board_member: "Board Member Application",
+};
+function typeLabel(appType: string | null) {
+  return APP_TYPE_LABELS[appType ?? ""] ?? title(appType);
+}
+
 const STEPS = ["Submitted", "Under Review", "Approved"] as const;
 
 function stageIndex(status: string | null): number {
@@ -117,10 +128,14 @@ export default async function ApplicationsPage() {
   );
   const applications = (apps as Application[]) ?? [];
   const submissions = (paymentSubmissions as PaymentSubmission[]) ?? [];
+  // Applications sent to ABCAC whose fee is still open (same rule as the prompt on each card).
+  const awaitingFee = applications.filter(
+    (a) => showsPaymentPrompt(a, feePaid(a.id, submissions)) && paymentOptionsForApplication(a.app_type ?? "", a.id, a.cert_type).length > 0,
+  );
 
   return (
     <>
-      <PageHero eyebrow="Member Portal" title="Application Status" intro="Track where each of your certification and recertification applications stands." />
+      <PageHero eyebrow="Member Portal" title="Application Status" intro="Every application and form you have started or sent to ABCAC: where it stands and whether its fee is paid." />
       <Section compact>
         {applications.length === 0 ? (
           <div className="rounded-xl border border-line bg-surface p-8 text-center">
@@ -131,6 +146,27 @@ export default async function ApplicationsPage() {
           </div>
         ) : (
           <div className="space-y-6">
+            {awaitingFee.length > 0 && (
+              <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
+                <p className="font-bold">
+                  {awaitingFee.length === 1 ? "One application is waiting for its fee" : `${awaitingFee.length} applications are waiting for their fees`}
+                </p>
+                <p className="mt-1">
+                  {paymentsEnabled
+                    ? "ABCAC begins review once the fee is paid. The pay buttons are at the top of each application:"
+                    : "ABCAC begins review once the fee is recorded. How to pay is shown at the top of each application:"}{" "}
+                  {awaitingFee.map((a, i) => (
+                    <span key={a.id}>
+                      {i > 0 ? ", " : ""}
+                      <a href={`#pay-${a.id}`} className="font-semibold text-brand underline-offset-2 hover:underline">
+                        {typeLabel(a.app_type)}{a.cert_type ? ` — ${a.cert_type}` : ""}
+                      </a>
+                    </span>
+                  ))}
+                  .
+                </p>
+              </div>
+            )}
             {applications.map((a) => {
               const paid = feePaid(a.id, submissions);
               const fee = feeStatusFor({ application: a, paid, fulfilledApplicationIds });
@@ -139,7 +175,7 @@ export default async function ApplicationsPage() {
               <div key={a.id} className="rounded-xl border border-line bg-surface p-6">
                 <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
                   <div>
-                    <h3 className="font-display text-lg font-bold text-ink">{title(a.app_type)}{a.cert_type ? ` — ${a.cert_type}` : ""}</h3>
+                    <h3 className="font-display text-lg font-bold text-ink">{typeLabel(a.app_type)}{a.cert_type && (a.app_type === "cert_sync" || !APP_TYPE_LABELS[a.app_type ?? ""]) ? ` — ${a.cert_type}` : ""}</h3>
                     <p className="text-sm text-muted">{a.status === "draft" || !a.submitted_at ? "Saved draft" : `Submitted ${fmt(a.submitted_at)}`}</p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -148,6 +184,22 @@ export default async function ApplicationsPage() {
                   </div>
                 </div>
 
+                {/* Fee first: a member who comes here only to pay should not have to read past the timeline. */}
+                {askForPayment && !paymentsEnabled && paymentOptionsForApplication(a.app_type ?? "", a.id, a.cert_type).length > 0 && (
+                  <div id={`pay-${a.id}`} className="mb-5 scroll-mt-32"><OfflinePaymentNotice compact /></div>
+                )}
+                {askForPayment && paymentsEnabled && (
+                  <div id={`pay-${a.id}`} className="mb-5 scroll-mt-32 rounded-xl border border-brand/15 bg-brand/[0.04] p-4">
+                    <p className="text-sm font-semibold text-ink">Complete the payment linked to this application</p>
+                    <p className="mt-1 text-sm text-muted">{paymentOptionsForApplication(a.app_type ?? "", a.id, a.cert_type).length > 1 ? "Choose the fee that matches your exam plan." : "One fee is due."} The payment is recorded against this exact application, and ABCAC begins review once it is paid.</p>
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      {paymentOptionsForApplication(a.app_type ?? "", a.id, a.cert_type).map((option) => (
+                        <CtaButton key={option.href} href={option.href} size="sm">{option.label}</CtaButton>
+                      ))}
+                      <CtaButton href="/account/documents" variant="outline" size="sm">Review documents</CtaButton>
+                    </div>
+                  </div>
+                )}
                 <Timeline status={a.status} />
 
                 <div className="mt-6 grid gap-3 sm:grid-cols-3">
@@ -174,21 +226,6 @@ export default async function ApplicationsPage() {
                   </div>
                 )}
 
-                {askForPayment && !paymentsEnabled && paymentOptionsForApplication(a.app_type ?? "", a.id, a.cert_type).length > 0 && (
-                  <div className="mt-4"><OfflinePaymentNotice compact /></div>
-                )}
-                {askForPayment && paymentsEnabled && (
-                  <div className="mt-4 rounded-xl border border-brand/15 bg-brand/[0.04] p-4">
-                    <p className="text-sm font-semibold text-ink">Complete the payment linked to this application</p>
-                    <p className="mt-1 text-sm text-muted">Choose the correct option below. The payment will be recorded against this exact application.</p>
-                    <div className="mt-3 flex flex-wrap gap-2">
-                      {paymentOptionsForApplication(a.app_type ?? "", a.id, a.cert_type).map((option) => (
-                        <CtaButton key={option.href} href={option.href} size="sm">{option.label}</CtaButton>
-                      ))}
-                      <CtaButton href="/account/documents" variant="outline" size="sm">Review documents</CtaButton>
-                    </div>
-                  </div>
-                )}
               </div>
               );
             })}

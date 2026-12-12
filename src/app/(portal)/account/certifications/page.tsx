@@ -17,6 +17,11 @@ import {
   type CertificateDownloadBlock,
 } from "@/lib/certifications";
 import { verifyPath } from "@/lib/directory";
+import { formatPrice, getProductBySlug } from "@/lib/catalog";
+import { paymentsEnabled } from "@/lib/feature-flags";
+
+/** The printed-copy product (price and wording from the product catalog). */
+const PRINTED_COPY_SLUG = "printed-certificate-copy";
 
 export const metadata = { title: "Certifications" };
 export const dynamic = "force-dynamic";
@@ -149,6 +154,8 @@ export default async function CertificationsPage() {
       }),
   );
 
+  const printedCopy = getProductBySlug(PRINTED_COPY_SLUG);
+
   return (
     <>
       <PageHero
@@ -224,6 +231,23 @@ export default async function CertificationsPage() {
             </ul>
           )}
         </div>
+
+        {/* Printed copy: the only way to order one used to be finding it in the Payments list. */}
+        {printedCopy && rows.some((c) => !c.downloadBlock) && (
+          <div id="printed-copy" className="mt-6 flex scroll-mt-32 flex-wrap items-center justify-between gap-4 rounded-xl border border-line bg-surface p-5">
+            <div className="min-w-0 max-w-2xl">
+              <h2 className="text-base font-semibold text-ink">Need a printed certificate?</h2>
+              <p className="mt-1 text-sm text-muted">
+                ABCAC issues digital certificates — the PDF above is your official copy. A printed copy, mailed to the
+                address on your profile, is {formatPrice(printedCopy)}.{" "}
+                <Link href="/account/profile" className="font-semibold text-brand">Check your mailing address</Link> first.
+              </p>
+            </div>
+            <Link href={`/account/payments?product=${PRINTED_COPY_SLUG}`} className={buttonVariants({ variant: "outline", size: "sm" })}>
+              {paymentsEnabled ? `Order a printed copy — ${formatPrice(printedCopy)}` : "How to order a printed copy"}
+            </Link>
+          </div>
+        )}
 
         <div id="other-certifications" className="mt-6 scroll-mt-32 overflow-x-auto rounded-xl border border-line bg-surface" tabIndex={0} role="group" aria-label="Table: scroll sideways to see every column">
           <div className="flex flex-wrap items-start justify-between gap-3 px-4 pt-4">
@@ -303,7 +327,7 @@ export default async function CertificationsPage() {
             >
               Email ABCAC to Request
             </a>
-            <Link href="/account/requests" className={buttonVariants({ variant: "outline", size: "sm" })}>
+            <Link href="/account/requests#reciprocity" className={buttonVariants({ variant: "outline", size: "sm" })}>
               Start a Reciprocity Transfer
             </Link>
           </div>

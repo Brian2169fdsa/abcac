@@ -20,7 +20,7 @@
 # which is fine because the suite's setup project signs every role in again on each run.
 #
 # Environment: E2E_PORT (default 3200), E2E_BUILD_DIR (default ${TMPDIR:-/tmp}/abcac-e2e-build),
-# E2E_RUN_ID (default: run1, run2, ...). Exit status is non-zero if any run failed.
+# E2E_RUN_ID (default: t<time>r1, t<time>r2, ... - new on every invocation). Exit status is non-zero if any run failed.
 source "$(dirname "${BASH_SOURCE[0]}")/_common.sh"
 
 FRESH=0; RUNS=1; DEV=0; KEEP=0; PW_ARGS=()
@@ -108,12 +108,18 @@ fi
 # 3. Seed, then run - as many times as asked.
 cd "$ROOT"
 FAILED=0; SUMMARY=()
+# A run id that no earlier invocation used. Re-seeding re-creates the accounts but payment rows
+# recorded for the old ones stay in the database (they are kept when a member is deleted), so a
+# repeated id made the staff journey find two "E2E Renewal fee <id>" payments on a stack that was
+# not wiped in between. Letters and digits only: the seed script deletes e2e-signup-<id>@test.local.
+STAMP="$(date +%s | tail -c 7)"
 for n in $(seq 1 "$RUNS"); do
-  echo "== Run $n of $RUNS: re-creating the test accounts"
+  RUN_ID="${E2E_RUN_ID:-t${STAMP}r$n}"
+  echo "== Run $n of $RUNS (run id $RUN_ID): re-creating the test accounts"
   node scripts/seed-test-data.mjs >"$STATE/e2e-seed.log" 2>&1 || { cat "$STATE/e2e-seed.log"; echo "Seeding failed." >&2; exit 1; }
   echo "== Run $n of $RUNS: npm run e2e against $BASE_URL"
   set +e
-  E2E_BASE_URL="$BASE_URL" E2E_RUN_ID="${E2E_RUN_ID:-run$n}" npm run e2e -- ${PW_ARGS[@]+"${PW_ARGS[@]}"} 2>&1 | tee "$STATE/e2e-run$n.log"
+  E2E_BASE_URL="$BASE_URL" E2E_RUN_ID="$RUN_ID" npm run e2e -- ${PW_ARGS[@]+"${PW_ARGS[@]}"} 2>&1 | tee "$STATE/e2e-run$n.log"
   status="${PIPESTATUS[0]}"
   set -e
   result="$(grep -E '^\s+[0-9]+ (passed|failed|skipped|flaky|did not run)' "$STATE/e2e-run$n.log" | tr -s ' ' | paste -sd, - || true)"
