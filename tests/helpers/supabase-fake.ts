@@ -11,7 +11,7 @@ import { vi } from "vitest";
 // "profiles" update on the same client.
 // ---------------------------------------------------------------------------
 
-export type QueryResult = { data?: unknown; error?: unknown };
+export type QueryResult = { data?: unknown; error?: unknown; count?: number | null };
 export type Op = "select" | "insert" | "update" | "delete";
 
 export type ResultFor = (table: string, op: Op) => QueryResult;
@@ -56,7 +56,11 @@ export function makeClient(
 
     const resolve = (): QueryResult => {
       const r = resultFor(table, record.op);
-      return { data: r.data ?? null, error: r.error ?? null };
+      const base = { data: r.data ?? null, error: r.error ?? null };
+      // `count` is passed through only when the resolver supplies one, so a
+      // head:true count query can be given a number without changing the shape
+      // every other caller already asserts on.
+      return r.count === undefined ? base : { ...base, count: r.count };
     };
 
     const builder: Record<string, unknown> = {};

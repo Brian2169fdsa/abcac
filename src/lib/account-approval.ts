@@ -32,13 +32,20 @@ export const ACCOUNT_STATUSES = ["pending", "approved", "rejected"] as const;
  *                               the app writes; treated as "not open yet" rather
  *                               than guessed at, so an unexpected value can never
  *                               read as approved.
+ * - `unknown`                 — THE PROFILE ROW COULD NOT BE READ. Not derived
+ *                               from a row at all: the caller has to say so (see
+ *                               `profileReadFailed` below), because a row that
+ *                               holds nothing and a read that returned nothing
+ *                               arrive at a caller looking identical and must
+ *                               not be answered the same way.
  */
 export type AccountApprovalState =
   | "approved"
   | "registration_incomplete"
   | "under_review"
   | "changes_requested"
-  | "on_hold";
+  | "on_hold"
+  | "unknown";
 
 export interface AccountApprovalProfile {
   account_status?: string | null;
@@ -83,10 +90,29 @@ export const CHECKOUT_ENFORCES_APPROVAL = false;
 
 export function accountApprovalState(
   profile: AccountApprovalProfile | null | undefined,
-  options: { approvalRequired: boolean },
+  options: {
+    approvalRequired: boolean;
+    /**
+     * The profile read FAILED — `profile` is absent for that reason, not
+     * because the account has no row or an empty column.
+     *
+     * supabase-js resolves a failed query as `{ data: null, error }` and throws
+     * nothing, so a caller that destructures `data` alone hands this function a
+     * `null` profile that is indistinguishable from a real row with nothing in
+     * it. The `?? "approved"` default below is right for a real row — a null
+     * `account_status` on an existing profile is legacy data from before
+     * migration 021 and those accounts are open — but applying it to a failed
+     * read told a pending, rejected or on-hold member that their account was
+     * approved. So the two cases are separate INPUTS here rather than one
+     * default: the caller binds `error` and says which it has.
+     */
+    profileReadFailed?: boolean;
+  },
 ): AccountApprovalState {
-  // Gate off: every account has the full portal, so there is no status to show.
+  // Gate off: every account has the full portal, so there is no status to show
+  // and nothing an unreadable row could mislead anyone about.
   if (!options.approvalRequired) return "approved";
+  if (options.profileReadFailed) return "unknown";
   const status = (profile?.account_status ?? "approved").trim();
   if (status === "approved") return "approved";
   if (status === "rejected") return "changes_requested";
@@ -94,6 +120,22 @@ export function accountApprovalState(
     return profile?.account_submitted_at ? "under_review" : "registration_incomplete";
   }
   return "on_hold";
+}
+
+/**
+ * Whether the sidebar drops to RESTRICTED_NAV and the member is offered only
+ * what the gate allows.
+ *
+ * `unknown` keeps the full navigation. The two wrong answers to an unreadable
+ * profile are opposite and both harmful: guessing "approved" hides the member's
+ * own registration status from them, and guessing "restricted" shuts a
+ * genuinely approved member out of their portal over a transient read error.
+ * So the shell keeps the portal open — the middleware gate is what actually
+ * enforces the restriction, and it re-reads the row on the next request — and
+ * says plainly, in the banner, that the status could not be loaded.
+ */
+export function approvalRestrictsNavigation(state: AccountApprovalState): boolean {
+  return state !== "approved" && state !== "unknown";
 }
 
 export interface AccountApprovalNotice {
@@ -117,6 +159,23 @@ export function describeAccountApproval(
   if (state === "approved") return null;
   const notes = (options.reviewNotes ?? "").trim();
   switch (state) {
+    case "unknown":
+      // Says only what is true: we could not check. It claims nothing about
+      // where the registration stands in either direction, and it is `info`
+      // rather than `warning` because nothing has happened to the account —
+      // alarming a member over our own failed read would be its own untruth.
+      return {
+        state,
+        label: "Account status unavailable",
+        headline: "We could not check your account status just now",
+        detail:
+          "Your portal is open and nothing on your account has changed. We could not load where your "
+          + "registration stands, so this page is not showing it. Refresh in a moment, and contact "
+          + "ABCAC if it keeps happening.",
+        tone: "info",
+        actionHref: "/contact",
+        actionLabel: "Contact ABCAC",
+      };
     case "registration_incomplete":
       return {
         state,

@@ -2,10 +2,12 @@ import { PortalShell } from "@/components/portal/portal-shell";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { isAdminRole } from "@/lib/auth/roles";
 import { optionalUserId } from "@/lib/auth/current-user";
-import { fetchNotifications, fetchUnreadCount, type Notification } from "@/lib/notifications";
+import { readNotifications, readUnreadCount, type Notification } from "@/lib/notifications";
+import { logAndMask, MEMBER_LOAD_ERROR } from "@/lib/member-safe-error";
 import {
   accountApprovalState,
   approvalRequired,
+  approvalRestrictsNavigation,
   describeAccountApproval,
   type AccountApprovalNotice,
 } from "@/lib/account-approval";
@@ -16,11 +18,27 @@ export default async function PortalLayout({ children }: { children: React.React
   // Auth is enforced by middleware (redirects unauthenticated users to /login).
   // Here we read the member's name + unread message/notification counts to
   // populate the portal top bar. Failures degrade gracefully to defaults.
+  //
+  // ── A FAILED READ IS NOT A FACT ABOUT THE MEMBER'S ACCOUNT ────────────────
+  //
+  // Every portal page renders inside this layout, so a read that fails here
+  // fails on all of them at once. supabase-js RESOLVES a failed query as
+  // `{ data: null, error }` and throws nothing: the `catch` at the end of this
+  // function never sees one, and `const { data: profile }` discarded the error
+  // entirely. The profile read is the one that mattered — a `null` profile sent
+  // into accountApprovalState() came back "approved", so `restricted` was false
+  // and `approval` was null, and a member whose registration was pending,
+  // rejected or on hold was shown the full sidebar and no status banner at all:
+  // the one piece of chrome that tells them where their registration stands
+  // vanished exactly when the portal could not answer. Each read below now
+  // binds `error`, and the profile failure travels as its own state rather than
+  // being flattened into a status value.
   let memberName = "Member";
   let messageCount = 0;
   let isAdmin = false;
   let notificationCount = 0;
   let notifications: Notification[] = [];
+  let notificationsUnavailable = false;
   let restricted = false;
   let approval: AccountApprovalNotice | null = null;
 
@@ -31,44 +49,82 @@ export default async function PortalLayout({ children }: { children: React.React
     const supabase = createSupabaseServerClient();
 
     if (userId) {
-      const [{ data: profile }, { count }, unread, recent] = await Promise.all([
-        supabase
-          .from("profiles")
-          .select("first_name,last_name,portal_role,account_status,account_submitted_at,account_review_notes")
-          .eq("id", userId)
-          .maybeSingle(),
-        supabase
-          .from("messages")
-          .select("*", { count: "exact", head: true })
-          .eq("member_id", userId)
-          .eq("is_read", false)
-          // Only staff-authored messages count as unread for the member; their
-          // own outbound messages stay is_read=false until staff open them.
-          .neq("sender_role", "member"),
-        fetchUnreadCount(supabase),
-        fetchNotifications(supabase, { limit: 8 }),
-      ]);
+      const [{ data: profile, error: profileError }, { count, error: messagesError }, unread, recent] =
+        await Promise.all([
+          supabase
+            .from("profiles")
+            .select("first_name,last_name,portal_role,account_status,account_submitted_at,account_review_notes")
+            .eq("id", userId)
+            .maybeSingle(),
+          supabase
+            .from("messages")
+            .select("*", { count: "exact", head: true })
+            .eq("member_id", userId)
+            .eq("is_read", false)
+            // Only staff-authored messages count as unread for the member; their
+            // own outbound messages stay is_read=false until staff open them.
+            .neq("sender_role", "member"),
+          readUnreadCount(supabase),
+          readNotifications(supabase, { limit: 8 }),
+        ]);
+
+      // The real reason for every failure reaches the server log here, once per
+      // request; logAndMask hands back only the plain sentence, so no provider
+      // text can reach the chrome through these call sites.
+      if (profileError) logAndMask("portal/layout:profile", profileError, MEMBER_LOAD_ERROR);
+      // The unread-message badge simply does not appear when the count cannot
+      // be read. That is the benign direction of the same blindness and it gets
+      // no chrome of its own: /account/messages reports its own read failure,
+      // and a badge that announced our outage on every page would say nothing
+      // the member can act on. It is logged so staff can see it happened.
+      if (messagesError) logAndMask("portal/layout:unread-messages", messagesError, MEMBER_LOAD_ERROR);
 
       const name = [profile?.first_name, profile?.last_name].filter(Boolean).join(" ");
       if (name) memberName = name;
-      messageCount = count ?? 0;
+      messageCount = messagesError ? 0 : count ?? 0;
       const portalRole = (profile as { portal_role?: string | null } | null)?.portal_role;
+      // An unreadable profile also means an unreadable role: isAdminRole(undefined)
+      // is false, so the admin shortcuts are hidden rather than offered. Failing
+      // closed is right for a privileged control and misleads nobody.
       isAdmin = isAdminRole(portalRole);
       // Pending accounts (approval gate on) get a minimal shell: the full sidebar
       // would only bounce them back to onboarding on every click. The same state
       // drives the banner that tells the member where their registration stands —
       // one rule, in @/lib/account-approval, shared with the middleware gate.
+      // When the read failed, that rule answers "unknown": navigation stays open
+      // (a transient error must not lock an approved member out of their own
+      // portal) and the banner says the status could not be loaded, instead of
+      // the shell quietly asserting that the account is approved.
       const gateOn = !isAdmin && approvalRequired(process.env.PORTAL_ACCOUNT_APPROVAL_REQUIRED);
-      const state = accountApprovalState(profile, { approvalRequired: gateOn });
-      restricted = state !== "approved";
+      const state = accountApprovalState(profile, {
+        approvalRequired: gateOn,
+        profileReadFailed: Boolean(profileError),
+      });
+      restricted = approvalRestrictsNavigation(state);
       approval = describeAccountApproval(state, {
         reviewNotes: (profile as { account_review_notes?: string | null } | null)?.account_review_notes ?? null,
       });
-      notificationCount = unread;
-      notifications = recent;
+      notificationCount = unread.count;
+      notifications = recent.rows;
+      // The bell's dropdown says "You're all caught up." on an empty list. That
+      // is a claim, and a failed read is not evidence for it, so the bell is
+      // told which it has. readNotifications/readUnreadCount already logged the
+      // reason through logAndMask.
+      notificationsUnavailable = unread.failed || recent.failed;
     }
-  } catch {
-    // Render with defaults if Supabase is unavailable.
+  } catch (error) {
+    // Render with defaults if Supabase is unavailable. A failed QUERY does not
+    // land here — it is handled above, where its error is bound — but a thrown
+    // fault (no Supabase configuration, a transport error) leaves the profile
+    // just as unread, so the chrome says the same thing rather than falling
+    // back to an unspoken "approved".
+    logAndMask("portal/layout", error, MEMBER_LOAD_ERROR);
+    const state = accountApprovalState(null, {
+      approvalRequired: approvalRequired(process.env.PORTAL_ACCOUNT_APPROVAL_REQUIRED),
+      profileReadFailed: true,
+    });
+    restricted = approvalRestrictsNavigation(state);
+    approval = describeAccountApproval(state);
   }
 
   return (
@@ -80,6 +136,7 @@ export default async function PortalLayout({ children }: { children: React.React
       approval={approval}
       notificationCount={notificationCount}
       notifications={notifications}
+      notificationsUnavailable={notificationsUnavailable}
     >
       {children}
     </PortalShell>

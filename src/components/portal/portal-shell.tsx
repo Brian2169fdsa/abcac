@@ -22,6 +22,7 @@ export function PortalShell({
   approval = null,
   notificationCount = 0,
   notifications = [],
+  notificationsUnavailable = false,
   children,
 }: {
   memberName: string;
@@ -33,6 +34,8 @@ export function PortalShell({
   approval?: AccountApprovalNotice | null;
   notificationCount?: number;
   notifications?: Notification[];
+  /** The notifications read failed, so an empty bell is not "nothing happened". */
+  notificationsUnavailable?: boolean;
   children: React.ReactNode;
 }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -61,6 +64,7 @@ export function PortalShell({
           isAdmin={isAdmin}
           notificationCount={notificationCount}
           notifications={notifications}
+          notificationsUnavailable={notificationsUnavailable}
           onMenuToggle={() => setDrawerOpen((o) => !o)}
         />
       </div>
