@@ -3,7 +3,12 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Shield } from "lucide-react";
-import { PORTAL_NAV, type PortalNavGroup, type PortalNavItem } from "@/components/portal/portal-nav-config";
+import {
+  PORTAL_NAV,
+  type PortalNavBadgeKey,
+  type PortalNavGroup,
+  type PortalNavItem,
+} from "@/components/portal/portal-nav-config";
 import { cn } from "@/lib/utils";
 import { paymentsEnabled } from "@/lib/feature-flags";
 
@@ -57,16 +62,53 @@ function useActiveHref(): string | null {
   return best;
 }
 
+/**
+ * A count beside a nav label, or a dash when the count could not be read.
+ *
+ * THREE STATES, NOT TWO. `undefined` means nobody offered a count for this
+ * item, so nothing is drawn. `null` means a count was attempted and FAILED —
+ * drawn as a dash, because a sidebar that silently shows nothing is telling the
+ * member there is nothing waiting, and a failed read is not evidence for that.
+ * A real zero also draws nothing, which is the one case where "nothing" is
+ * true. This is the same distinction the notification bell already makes with
+ * `notificationsUnavailable`.
+ */
+function NavBadge({ count }: { count: number | null | undefined }) {
+  if (count === undefined) return null;
+  if (count === null) {
+    return (
+      <span
+        title="This count could not be loaded just now. Open the page to see where things stand."
+        aria-label="count unavailable"
+        className="ml-2 rounded-full border border-line px-1.5 py-0.5 text-[11px] font-semibold leading-none text-muted"
+      >
+        —
+      </span>
+    );
+  }
+  if (count < 1) return null;
+  return (
+    <span
+      aria-label={`${count} unread ${count === 1 ? "message" : "messages"}`}
+      className="ml-2 min-w-[20px] rounded-full bg-brand px-2 py-0.5 text-center text-[11px] font-bold leading-none text-white"
+    >
+      {count}
+    </span>
+  );
+}
+
 function NavLink({
   item,
   active,
   variant,
   onNavigate,
+  badge,
 }: {
   item: PortalNavItem;
   active: boolean;
   variant: "home" | "link";
   onNavigate?: () => void;
+  badge?: number | null;
 }) {
   return (
     <Link
@@ -74,7 +116,7 @@ function NavLink({
       onClick={onNavigate}
       aria-current={active ? "page" : undefined}
       className={cn(
-        "block border-l-[3px] border-transparent transition-colors",
+        "flex items-center justify-between gap-2 border-l-[3px] border-transparent transition-colors",
         variant === "home"
           ? "px-6 py-2.5 text-[15px] font-semibold text-ink/85"
           : "py-2.5 pl-7 pr-6 text-sm leading-snug text-muted",
@@ -82,7 +124,8 @@ function NavLink({
         active && "border-brand bg-brand/[0.07] font-semibold text-brand",
       )}
     >
-      {item.label}
+      <span>{item.label}</span>
+      <NavBadge count={badge} />
     </Link>
   );
 }
@@ -93,6 +136,7 @@ export function PortalSidebar({
   isAdmin = false,
   restricted = false,
   approvalLabel = null,
+  badges,
   className,
 }: {
   open?: boolean;
@@ -102,6 +146,11 @@ export function PortalSidebar({
   /** Short approval-status wording from @/lib/account-approval, so a member whose
    *  registration was sent back is not told they are "awaiting approval". */
   approvalLabel?: string | null;
+  /**
+   * Counts for the nav items that declare a `badge` key. A missing key draws
+   * nothing; `null` draws a dash, meaning the count failed. See NavBadge.
+   */
+  badges?: Partial<Record<PortalNavBadgeKey, number | null>>;
   className?: string;
 }) {
   const activeHref = useActiveHref();
@@ -153,6 +202,11 @@ export function PortalSidebar({
                 active={active}
                 variant={item.href === "/account" && !group.heading ? "home" : "link"}
                 onNavigate={onClose}
+                /* Only the FIRST item for a shared href carries the badge, for
+                   the same reason only the first carries the highlight: the
+                   three Requests links all point at one page, and three copies
+                   of one count would read as three times as much waiting. */
+                badge={item.badge && firstForHref ? badges?.[item.badge] : undefined}
               />
             );
           })}

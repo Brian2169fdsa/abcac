@@ -2,9 +2,20 @@
 // portal. Each navigation item is mapped to its real
 // Next.js /account/* route.
 
+/**
+ * Which count a nav item can carry, when the layout has one to give.
+ *
+ * A key here rather than a URL match: the sidebar should not have to know that
+ * "/account/applications" is the page that owns application threads, and a
+ * route rename should not silently drop the badge.
+ */
+export type PortalNavBadgeKey = "applicationThreads";
+
 export type PortalNavItem = {
   label: string;
   href: string;
+  /** Set when this item can show a count; the layout decides whether it does. */
+  badge?: PortalNavBadgeKey;
 };
 
 export type PortalNavGroup = {
@@ -31,7 +42,7 @@ export const PORTAL_NAV: PortalNavGroup[] = [
     heading: "Certification",
     items: [
       { label: "Certification", href: "/account/certification" },
-      { label: "Application Status", href: "/account/applications" },
+      { label: "Application Status", href: "/account/applications", badge: "applicationThreads" },
       { label: "Renewals", href: "/account/renewals" },
       { label: "Exam Registration", href: "/account/testing" },
       { label: "Document Upload", href: "/account/documents" },
