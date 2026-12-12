@@ -29,6 +29,35 @@
 > Nothing else was changed. No finding, recommendation, caveat or open question
 > in this document has been removed, reworded or softened.
 
+> **The deployed schema has since been MEASURED — 2026-12-12, later the same
+> day.** The correction above says the repository establishes nothing about
+> which migrations have been run, and that was true when it was written. It is
+> no longer. A read-only probe of production's REST schema answered it, and the
+> method was calibrated before it was trusted, because here a wrong method
+> reads as a wrong answer: a missing column answers 400 (42703), a missing
+> table 404 (PGRST205), and a real one 200.
+>
+> **Applied** — re-running any of them is a no-op: 055, 057, **058's one
+> column** (`documents.request_id`), 059, 060, 061, 062 (including the
+> `directory_credentials` view), 063, 064, 065, **066, all three CEU columns
+> AND the whole `CERT_SCHEDULE_SELECT`**, 068 (both `stripe_session_id`
+> columns), 070, 071's tables, 073.
+>
+> **Not applied: 074, 075, 076, 077, 078.** Those five files are in
+> `supabase/migrations/`; it is production that lacks them.
+>
+> **Still unknown, and not to be guessed:** 058's CHECK constraints — the live
+> constraint the correction above says nobody has dumped is still undumped —
+> and the seed **rows** of 071/072, because those tables are readable only to
+> `authenticated`, the probe used the anon key, and "zero rows" there means
+> "invisible to anon", not "empty".
+>
+> So every "Without 066 …" and "if the pending set is pending" reading below is
+> now answerable: for 058 to 073 it is not pending. The ranking in §4 is
+> superseded except for 074 and 075. Nothing else in this document has been
+> removed, reworded or softened; the five notes this measurement bears on say
+> so where they stand.
+
 ---
 
 ## 1. Every payment type, as a row
@@ -88,8 +117,10 @@ Two further notes on this table, both load-bearing:
   (`src/lib/automation/registry.ts:202-205`) and the scheduled-reminders edge
   function writes its own number, so those two paths still work. "Staff cannot
   raise an invoice" is true of every path a human uses, and not of all of them.
-- **066 is not in this table because it takes no money, but it does break the
-  pages a payer reads.** `066_ceu_schedule_requirements.sql:64-66` adds
+- **066 is not in this table because it takes no money. It WOULD break the
+  pages a payer reads if it were outstanding, and it has since been measured
+  applied (see the measurement block at the top) — so what follows is the
+  reasoning, not a live defect.** `066_ceu_schedule_requirements.sql:64-66` adds
   `ceu_clinical_supervision_required`, `ceu_in_service_max` and
   `ceu_requirements_confirmed`, all three named in `CERT_SCHEDULE_SELECT`
   (`src/lib/schedules.ts:58`). Without 066 that select fails on **five**
@@ -442,12 +473,15 @@ can return has had its member-facing wording decided.
    | 1 | **058** | #3 outright; #10 at the staff end (invoices can be raised again); resolves #4, #5 and #7 either way. Also the paper upload and the staff Approve button, which are outside this document's scope. |
    | 2 | **059** | #1 and #2 — the whole exam flow, the owner's stated first priority. |
    | 3 | **068** | #10 at the member end; stops the webhook 500-and-retry loop on a charged member's invoice. |
-   | 4 | **066** | The five read surfaces in §1.1's second note, including the dashboard and the `/account/renewals` page a lapsed holder pays from. |
+   | 4 | **066** | The five read surfaces in §1.1's second note, including the dashboard and the `/account/renewals` page a lapsed holder pays from. **Superseded — 066 was measured applied; see the measurement block at the top.** |
    | 5 | **074, 075** | Neither unblocks a payment; both close double-charge races (§2.3, §3.2.1). 075 **fails open** when absent, 074 changes nothing on its own. |
    | — | 060–065, 070–073 | Outside the payment path, or claimed already applied (070–072). |
 
    **What this item does not claim.** It does not claim any of 058–075 is
-   unapplied. It claims the repo does not establish which are, that 070–072
+   unapplied — and since it was written, 058 to 073 have been measured
+   **applied** and 074 to 078 **not** (see the measurement block at the top), so
+   rows 1 to 4 of the ranking above are moot and only 074/075 remain live. It
+   claims the repo does not establish which are, that 070–072
    assert they *are*, and that the four rows in §1.1 marked "No" or
    "unestablished" follow from the pending set *if* it is pending. The dump
    above turns every one of those into a fact.

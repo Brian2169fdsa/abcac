@@ -468,10 +468,26 @@ export function standingNote(standing: CredentialStanding): string {
 // byte-for-byte what "ABCAC has published no schedule" looks like, so
 // `computeCompliance` reports status "unknown" and the CEU surfaces printed
 // "ABCAC has not published the renewal requirement for your credential yet" —
-// directly above their own banner admitting the page could not be read. That
-// is not hypothetical: migration 066 adds three of the columns
-// CERT_SCHEDULE_SELECT asks for and is unapplied in production, so the read
-// fails and this is the sentence members read today.
+// directly above their own banner admitting the page could not be read.
+//
+// An earlier version of this comment went further and said that migration 066
+// is unapplied in production, so that read fails on every request and this is
+// the sentence members read today. That was an INFERENCE from the migration
+// file and it is FALSE. A read-only probe of production's REST schema settled
+// it: 066 is applied, and all three CEU columns plus the whole
+// CERT_SCHEDULE_SELECT answer 200. The probe was calibrated before it was
+// trusted, because a wrong method here reads as a wrong answer: a missing
+// column answers 400 (42703), a missing table 404 (PGRST205), a real one 200.
+//
+// Which does not weaken the fourth state, because an outstanding migration was
+// never the reason for it. The reason is that the EMPTINESS OF THE DATA cannot
+// tell these states apart, whatever the schema happens to be on any given day.
+// A dropped connection, a statement timeout, an RLS policy change, a column a
+// later migration adds, a transient 5xx — every one of them arrives in exactly
+// the shape a genuinely unscheduled credential arrives in. A design that were
+// only correct while one migration stayed outstanding would deserve deleting
+// once it landed; this one does not, and nothing below should be re-derived
+// from the state of the production schema.
 //
 // A failed `certifications` read does the same thing one step earlier:
 // `governingCredential([])` reports standing "none", and the page tells a CAC
@@ -570,9 +586,12 @@ export const CEU_HOURS_UNAVAILABLE_NOTE =
  * Why it is not one of the member notes above: those speak to the member about
  * their own record ("your hours are recorded but not scored"). The planning
  * step they replace speaks to staff about ABCAC's own configuration, and told
- * them to go and set figures that are almost certainly already set — the
- * unapplied migration 066 makes CERT_SCHEDULE_SELECT fail on rows that are
- * fully populated. So this sentence refuses that instruction by name, the way
+ * them to go and set figures that are almost certainly already set — a failed
+ * CERT_SCHEDULE_SELECT reads exactly like a schedule nobody has filled in, on
+ * rows that are in fact fully populated. (Not because migration 066 is
+ * outstanding: it is applied. See "The fourth state" above for the measurement
+ * that settled that, and for why the design does not depend on it.) So this
+ * sentence refuses that instruction by name, the way
  * REQUIREMENT_UNAVAILABLE_NOTE refuses its own two false readings, and it
  * quotes no figure: nothing on a failed read is scored.
  *

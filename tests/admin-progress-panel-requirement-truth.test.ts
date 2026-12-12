@@ -27,9 +27,11 @@
 // nothing thrown), so an unreadable table arrives as an empty one and
 // `computeCompliance` reports status "unknown" with null requirements —
 // byte-for-byte what a credential ABCAC really has not scheduled looks like.
-// Migration 066 adds three of the columns `CERT_SCHEDULE_SELECT` asks for and
-// is unapplied in production, so that read fails on every request today
-// (src/lib/ceu-compliance.ts, "The fourth state").
+// It needs no outstanding migration to happen: a dropped connection, a
+// statement timeout or an RLS change produces the same empty-looking read. An
+// earlier version of this comment blamed migration 066 for failing on every
+// request; 066 is in fact applied, measured against production's REST schema
+// (src/lib/ceu-compliance.ts, "The fourth state", records the measurement).
 //
 // ── What is pinned, in BOTH directions ──────────────────────────────────────
 // Refusing to make a true statement is as much a bug as making a false one, so

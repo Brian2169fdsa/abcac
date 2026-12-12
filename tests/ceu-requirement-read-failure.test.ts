@@ -16,9 +16,13 @@
 // "none" and both pages told a CAC holder they hold no ABCAC credential — and
 // /account/renewals sent them to file a NEW initial application.
 //
-// This is not hypothetical. Migration 066 adds three of the columns
-// CERT_SCHEDULE_SELECT asks for and is UNAPPLIED in production, so the
-// cert_schedules read fails for all ~288 live members right now.
+// This is not hypothetical, and it needs no outstanding migration: a dropped
+// connection, a statement timeout or an RLS change empties the read the same
+// way. An earlier version of this comment said migration 066 was unapplied and
+// the cert_schedules read was therefore failing for all ~288 live members right
+// now. That was an inference from the migration file and it was wrong — 066 is
+// applied, measured against production's REST schema. The measurement and the
+// method are recorded in src/lib/ceu-compliance.ts, "The fourth state".
 //
 // The team had already decided this sentence must not appear wrongly: the
 // comment at src/app/(portal)/account/ceus/page.tsx fixed a DIFFERENT cause of
