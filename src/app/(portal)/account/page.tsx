@@ -29,6 +29,7 @@ import { CERT_SCHEDULE_SELECT, type CertSchedule, findScheduleFor, computeDueFro
 import { isAdminRole } from "@/lib/auth/roles";
 import { agentWorkspaceEnabled, paymentsEnabled } from "@/lib/feature-flags";
 import { formatDate as fmtDate, formatMonthYear } from "@/lib/format";
+import { memberVisiblePayments } from "@/lib/member-payment-visibility";
 
 export const metadata = { title: "My Account" };
 export const dynamic = "force-dynamic";
@@ -47,6 +48,14 @@ interface Payment {
   amount_cents: number | null;
   status: string | null;
   created_at: string | null;
+  // The four id columns `paymentProvenance` reads, so the provenance filter
+  // below has something to read. The query is `select("*")`, so they arrive
+  // whether or not this interface names them — naming them keeps the
+  // dependency visible to the next person who narrows the select.
+  stripe_session_id?: string | null;
+  stripe_payment_intent?: string | null;
+  stripe_charge_id?: string | null;
+  stripe_event_id?: string | null;
 }
 interface Profile {
   id: string;
@@ -139,7 +148,11 @@ export default async function AccountPage() {
         supabase.from("documents").select("document_type,status").eq("member_id", userId),
       ]);
       certifications = (certs as Certification[]) ?? [];
-      payments = (pays as Payment[]) ?? [];
+      // Filtered ONCE, here, so all three renders below (the "Recent activity"
+      // tiles, the unified journey timeline and the Payment History table) show
+      // the same set. The table holds seeded fabrications the owner has chosen
+      // to keep; without this a member saw them as their own payments.
+      payments = memberVisiblePayments((pays as Payment[]) ?? []);
       ceuRecords = (ceus as CeuRecord[]) ?? [];
       applications = (apps as Application[]) ?? [];
       // Reference rules — fetched separately and best-effort so a missing

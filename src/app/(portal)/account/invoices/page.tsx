@@ -8,6 +8,7 @@ import { InvoicesStatusChip } from "@/components/account/invoices-status-chip";
 import { isInvoicePayable, isNonPayableInvoiceStatus } from "@/lib/invoice-payability";
 import { formatDate as fmt } from "@/lib/format";
 import { memberTotalPaidCents } from "@/lib/figures";
+import { memberVisiblePayments } from "@/lib/member-payment-visibility";
 
 export const metadata = { title: "Invoices" };
 export const dynamic = "force-dynamic";
@@ -21,7 +22,12 @@ interface Invoice {
 interface Payment {
   id: string; product_name: string | null; amount_cents: number | null;
   amount_refunded_cents: number | null;
-  status: string | null; created_at: string | null; stripe_session_id: string | null; mode: string | null;
+  status: string | null; created_at: string | null; mode: string | null;
+  /** The four id columns the provenance rule reads — see the select below. */
+  stripe_session_id: string | null;
+  stripe_payment_intent: string | null;
+  stripe_charge_id: string | null;
+  stripe_event_id: string | null;
 }
 function money(c: number | null) { return "$" + ((c ?? 0) / 100).toFixed(2); }
 function isPaid(status: string | null) { return status === "paid"; }
@@ -46,12 +52,27 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: { 
     supabase.from("invoices").select("*").eq("member_id", __authUserId).order("created_at", { ascending: false }),
     // amount_refunded_cents is selected so "Total paid" can be net of a partial
     // refund (migration 057) rather than showing the member the gross charge.
-    supabase.from("payments").select("id,product_name,amount_cents,amount_refunded_cents,status,created_at,stripe_session_id,mode").eq("member_id", __authUserId).order("created_at", { ascending: false }),
+    //
+    // All FOUR stripe_* id columns are named, written out literally, because
+    // `paymentProvenance` reads all four and a column missing from the row is
+    // indistinguishable from a column that is null — selecting only
+    // stripe_session_id made a row identified solely by its charge id or event
+    // id read as "unidentified" and drop out of "Total paid". They exist:
+    // stripe_session_id / stripe_event_id from migration 004, and
+    // stripe_payment_intent / stripe_charge_id from 057, which production has
+    // applied. (Naming one that did NOT exist would 400 the WHOLE select.)
+    supabase.from("payments").select("id,product_name,amount_cents,amount_refunded_cents,status,created_at,mode,stripe_session_id,stripe_payment_intent,stripe_charge_id,stripe_event_id").eq("member_id", __authUserId).order("created_at", { ascending: false }),
     supabase.from("profiles").select("first_name,last_name,email").eq("id", __authUserId).maybeSingle(),
   ]);
 
   const invoices = (invData as Invoice[]) ?? [];
-  const payments = (payData as Payment[]) ?? [];
+  // The "Total paid" tile below was already safe (memberTotalPaidCents runs
+  // every row through the provenance rule), but the Payments TABLE, the
+  // "N payments recorded" count and the subscription banner all read the raw
+  // list — so a seeded fabrication sitting against this member's id rendered
+  // as one of their payments, complete with a downloadable receipt. One filter
+  // for all four. See src/lib/member-payment-visibility.ts.
+  const payments = memberVisiblePayments((payData as Payment[]) ?? []);
   const prof = (profData as { first_name: string | null; last_name: string | null; email: string | null } | null) ?? null;
   const billedTo = prof
     ? ([prof.first_name, prof.last_name].filter(Boolean).join(" ") || prof.email || "")

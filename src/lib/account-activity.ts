@@ -5,6 +5,7 @@
 // here lets the thin server page stay untested while the mapping logic is covered.
 
 import type { ActivitySources, ActivityType } from "@/lib/activity";
+import { memberVisiblePayments } from "@/lib/member-payment-visibility";
 
 type Row = Record<string, unknown>;
 
@@ -22,12 +23,22 @@ export interface RawAccountActivity {
   reciprocityRequests?: Row[] | null;
 }
 
-/** Normalize the raw fetch results (null/undefined → []) into ActivitySources. */
+/**
+ * Normalize the raw fetch results (null/undefined → []) into ActivitySources.
+ *
+ * `payments` is the one source that is also FILTERED here, not merely
+ * normalized: the table holds seeded fabrications the owner has chosen to keep
+ * (src/lib/member-payment-visibility.ts), and without this every one of them
+ * sitting against the member's id rendered as an ordinary payment event in
+ * their own timeline. The filter belongs on this member-portal glue rather
+ * than inside `buildActivityFeed`, which the admin member-detail page also
+ * calls — staff looking at the raw ledger should see what is actually in it.
+ */
 export function assembleSources(raw: RawAccountActivity): ActivitySources {
   return {
     applications: raw.applications ?? [],
     certifications: raw.certifications ?? [],
-    payments: raw.payments ?? [],
+    payments: memberVisiblePayments(raw.payments),
     invoices: raw.invoices ?? [],
     ceuRecords: raw.ceuRecords ?? [],
     documents: raw.documents ?? [],
