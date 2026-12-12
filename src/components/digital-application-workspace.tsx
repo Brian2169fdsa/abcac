@@ -127,7 +127,7 @@ export function DigitalApplicationWorkspace({
   const feeUnreadable = locked && !decided && feeStateUnknown;
   const stageCopy: Record<string, { title: string; body: string }> = {
     submitted: { title: "Submitted — locked for ABCAC review", body: "Your packet is in. Outside signers you invited may still complete their sections." },
-    under_review: { title: "ABCAC is reviewing your packet", body: "Your fee is recorded and staff are working through your application. You will be notified here and by email when there is a decision." },
+    under_review: { title: "ABCAC is reviewing your packet", body: "Your fee is recorded and staff are working through your application. The decision appears on this page and in your notifications — check back here rather than waiting for an email." },
     approved: { title: "Approved", body: "ABCAC approved this application. Your credential and certificate appear under Certificate & Wallet Card once issued." },
     rejected: { title: "Not approved", body: "ABCAC did not approve this application. See the reviewer note below and contact the office with questions." },
   };
