@@ -2,9 +2,12 @@ import { describe, it, expect } from "vitest";
 import {
   normalizeEmail,
   normalizeCertNumber,
+  normalizePersonName,
   selfReportedTokens,
   matchLegacyRecords,
+  describeLegacyMatchBasis,
   describeLegacyRecord,
+  legacyRecordFields,
   type LegacyMemberRecord,
 } from "@/lib/legacy-members";
 
@@ -124,5 +127,131 @@ describe("describeLegacyRecord", () => {
       record({ first_name: null, last_name: null, cert_type: null, cert_number: null, expiration_date: null }),
     );
     expect(summary).toBe("Unnamed record · no expiration on file");
+  });
+});
+
+// ── Name matching, confidence, and the two-same-names case (workstream E.3) ──
+
+describe("normalizePersonName", () => {
+  it("ignores case, punctuation and extra spaces", () => {
+    expect(normalizePersonName("  Pat ", "O'Jones-Smith")).toBe("pat ojonessmith");
+    expect(normalizePersonName("PAT", "jones")).toBe(normalizePersonName("pat", "Jones"));
+  });
+  it("is empty when there is no name", () => {
+    expect(normalizePersonName(null, null)).toBe("");
+    expect(normalizePersonName("", "  ")).toBe("");
+  });
+});
+
+describe("matchLegacyRecords — exact vs near matches", () => {
+  it("marks an email hit exact and unambiguous", () => {
+    const [match] = matchLegacyRecords([record()], { email: "pat@example.com", submittedCertNumbers: null });
+    expect(match.confidence).toBe("exact");
+    expect(match.ambiguous).toBe(false);
+    expect(describeLegacyMatchBasis(match)).toBe("same email");
+  });
+
+  it("marks a cert-number hit exact", () => {
+    const [match] = matchLegacyRecords([record({ email: "old@example.com" })], {
+      email: "new@example.com",
+      submittedCertNumbers: "CADAC 4471",
+    });
+    expect(match.confidence).toBe("exact");
+    expect(describeLegacyMatchBasis(match)).toBe("cert number they reported");
+  });
+
+  it("finds a member who signed up with a new email and no number, as a possible match", () => {
+    const matches = matchLegacyRecords([record()], {
+      email: "pat.jones.new@example.test",
+      submittedCertNumbers: null,
+      firstName: "pat",
+      lastName: "JONES",
+    });
+    expect(matches).toHaveLength(1);
+    expect(matches[0].matchedBy).toBe("name");
+    expect(matches[0].confidence).toBe("possible");
+    expect(matches[0].ambiguous).toBe(false);
+  });
+
+  it("never matches on name when the signup has no name", () => {
+    expect(
+      matchLegacyRecords([record()], { email: "stranger@example.test", submittedCertNumbers: null }),
+    ).toHaveLength(0);
+  });
+
+  it("flags the two-people-one-name case so staff verify before linking", () => {
+    // Two different Brian Reinharts on the roster, as in production.
+    const roster = [
+      record({ id: "r1", first_name: "Brian", last_name: "Reinhart", email: "brian@example.test", cert_number: "CAC-1001" }),
+      record({ id: "r2", first_name: "Brian", last_name: "Reinhart", email: "b.reinhart@example.test", cert_number: "CADAC-2002" }),
+    ];
+    const matches = matchLegacyRecords(roster, {
+      email: "brian.reinhart.2026@example.test",
+      submittedCertNumbers: null,
+      firstName: "Brian",
+      lastName: "Reinhart",
+    });
+    expect(matches.map((m) => m.record.id)).toEqual(["r1", "r2"]);
+    expect(matches.every((m) => m.ambiguous)).toBe(true);
+    expect(describeLegacyMatchBasis(matches[0])).toBe("name only — more than one on the roster");
+  });
+
+  it("does not call one person's several credentials an ambiguous name", () => {
+    // One holder, two credential rows, one address.
+    const roster = [
+      record({ id: "r1", cert_type: "CAC", cert_number: "CAC-1001" }),
+      record({ id: "r2", cert_type: "CADAC", cert_number: "CADAC-2002" }),
+    ];
+    const matches = matchLegacyRecords(roster, {
+      email: "pat.new@example.test",
+      submittedCertNumbers: null,
+      firstName: "Pat",
+      lastName: "Jones",
+    });
+    expect(matches).toHaveLength(2);
+    expect(matches.some((m) => m.ambiguous)).toBe(false);
+  });
+
+  it("returns each record once, on its strongest basis, exact matches first", () => {
+    const roster = [
+      // Name-only match, listed first...
+      record({ id: "name-only", email: "someone.else@example.test", cert_number: "CAC-9009" }),
+      // ...and an email match listed second.
+      record({ id: "by-email", first_name: "Other", last_name: "Person" }),
+    ];
+    const matches = matchLegacyRecords(roster, {
+      email: "pat@example.com",
+      submittedCertNumbers: null,
+      firstName: "Pat",
+      lastName: "Jones",
+    });
+    expect(matches.map((m) => [m.record.id, m.matchedBy])).toEqual([
+      ["by-email", "email"],
+      ["name-only", "name"],
+    ]);
+  });
+});
+
+describe("legacyRecordFields", () => {
+  it("gives the Approvals queue the same fields the Legacy page shows", () => {
+    expect(legacyRecordFields(record())).toEqual({
+      name: "Pat Jones",
+      email: "pat@example.com",
+      credential: "CADAC #CADAC-04471",
+      expires: "Mar 1, 2027",
+    });
+  });
+
+  it("says what is missing instead of rendering a blank", () => {
+    expect(
+      legacyRecordFields(
+        record({ first_name: null, last_name: null, email: null, cert_type: null, cert_number: null, expiration_date: null }),
+      ),
+    ).toEqual({
+      name: "Unnamed record",
+      email: "no email on file",
+      credential: "no credential on file",
+      expires: "no expiration on file",
+    });
   });
 });

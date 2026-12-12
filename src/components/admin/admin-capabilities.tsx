@@ -6,7 +6,7 @@ import { createContext, useContext } from "react";
  * Whether the signed-in staff member may CHANGE things, not just read them.
  *
  * ── Why this exists ──────────────────────────────────────────────────────────
- * The `staff` tier (migration 059) may open the admin console and read the
+ * The `staff` tier (migration 064) may open the admin console and read the
  * queues, but holds SELECT-only RLS policies. Without this context the console
  * still drew every write control for them, and the two ways those writes fail
  * are both bad:
