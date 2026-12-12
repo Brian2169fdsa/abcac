@@ -14,7 +14,8 @@ import { buildMemberPlan, type AccountStatus } from "@/lib/member-plan";
 import { ViewFileButton } from "@/components/view-file-button";
 import { AccountApprovalActions } from "@/components/admin/account-approval-actions";
 import { MemberManage } from "@/components/admin/member-manage";
-import { IssueCertForm } from "@/components/admin/issue-cert-form";
+
+import { IssueCertForm, type RenewalCycleRead } from "@/components/admin/issue-cert-form";
 import { memberPickerOptions } from "@/lib/member-picker";
 import { ReviewActions } from "@/components/admin/review-actions";
 import { countOutstandingRequiredDocuments, type ChecklistDocument } from "@/lib/document-checklist";
@@ -390,9 +391,32 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
     : (applications as any[])
         .filter((a) => ["initial", "initial_certification", "renewal"].includes(a.app_type) && a.status === "approved" && a.cert_type && !issuedApplicationIds.has(a.id))
         .map((a) => ({ id: a.id as string, certType: a.cert_type as string, appType: a.app_type as string, reviewedAt: a.reviewed_at as string | null }));
+
   const scheduleMonths = Object.fromEntries(
     (schedules as CertSchedule[]).map((s) => [s.credential_type, s.renewal_cycle_months ?? 24]),
   ) as Record<string, number>;
+  /**
+   * THE RENEWAL CYCLE THE ISSUE FORM MAY PREFILL AN EXPIRATION DATE FROM —
+   * carrying whether the table it came from answered.
+   *
+   * `scheduleMonths` alone is `{}` both when `cert_schedules` holds no rows and
+   * when nobody could read it, and the form's `?? 24` could not tell those
+   * apart: it filled the expiration date from a default cycle, staff confirmed
+   * the certificate number and issued, and a real credential took an
+   * expiration date computed from a guess — the date that then drives renewal
+   * reminders, lapse calculations and CEU requirements. Worse than a missing
+   * one, because nothing on the screen said it was invented.
+   *
+   * `schedulesRead.unreadable` is the house shape (lib/admin-read-truth):
+   * `[]` when the read answered, `["cert_schedules"]` when it did not, always
+   * present. Threaded as data rather than as a boolean the form has to
+   * remember to look at. A credential ABCAC has genuinely published no cycle
+   * for is untouched — it still gets the form's 24-month default.
+   */
+  const renewalCycle: RenewalCycleRead = {
+    months: scheduleMonths,
+    unreadable: schedulesRead.unreadable,
+  };
 
   const compliance = computeCompliance(
     (ceuRecords as any[]).map((r) => ({ hours: r.hours ?? null, category: r.category ?? null, status: r.status ?? null })),
@@ -809,7 +833,8 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
         />
         <div className="mt-4">
           <div className="mb-2 text-sm font-semibold">Issue a certification to this member</div>
-          <IssueCertForm members={memberOption} defaultMemberId={memberId} pendingApplications={pendingIssuance} scheduleMonths={scheduleMonths} />
+
+          <IssueCertForm members={memberOption} defaultMemberId={memberId} pendingApplications={pendingIssuance} renewalCycle={renewalCycle} />
         </div>
         <div className="mt-4">
           <div className="mb-2 text-sm font-semibold">Manage existing certifications</div>
