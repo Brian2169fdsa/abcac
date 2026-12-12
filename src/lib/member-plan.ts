@@ -32,11 +32,15 @@ export interface PlanCert {
   expiration_date?: string | null;
 }
 
-/** The CEU compliance summary (subset of ComplianceResult from ceu-compliance). */
+/**
+ * The CEU compliance summary (subset of ComplianceResult from ceu-compliance).
+ * `remaining` / `requiredTotal` are null when ABCAC has not published this
+ * credential's requirement — the plan then says so rather than naming a figure.
+ */
 export interface PlanCeuCompliance {
   compliant: boolean;
-  remaining: number;
-  requiredTotal: number;
+  remaining: number | null;
+  requiredTotal: number | null;
   totalApproved: number;
 }
 
@@ -197,14 +201,21 @@ export function buildMemberPlan(input: MemberPlanInput): PlanStep[] {
   if (active) {
     const ceu = input.ceuCompliance;
     const ceuDone = ceu.compliant;
+    // A requirement ABCAC has not published cannot be turned into "earn N more
+    // hours". Say that plainly instead of inventing a target.
+    const ceuUnknown = ceu.remaining === null || ceu.requiredTotal === null;
     steps.push({
       id: "earn-ceus",
-      title: ceuDone
-        ? "CEU requirement met"
-        : `Earn ${ceu.remaining} more CEU hour${ceu.remaining !== 1 ? "s" : ""}`,
-      detail: ceuDone
-        ? `You've completed your ${ceu.requiredTotal} required CEU hours.`
-        : `You have ${ceu.totalApproved} of ${ceu.requiredTotal} required CEU hours. Log ${ceu.remaining} more approved hour${ceu.remaining !== 1 ? "s" : ""} to stay compliant.`,
+      title: ceuUnknown
+        ? "Keep logging your CEU hours"
+        : ceuDone
+          ? "CEU requirement met"
+          : `Earn ${ceu.remaining} more CEU hour${ceu.remaining !== 1 ? "s" : ""}`,
+      detail: ceuUnknown
+        ? `You have ${ceu.totalApproved} approved CEU hours on file. ABCAC has not published the renewal requirement for your credential yet, so your hours are recorded but not scored.`
+        : ceuDone
+          ? `You've completed your ${ceu.requiredTotal} required CEU hours.`
+          : `You have ${ceu.totalApproved} of ${ceu.requiredTotal} required CEU hours. Log ${ceu.remaining} more approved hour${ceu.remaining !== 1 ? "s" : ""} to stay compliant.`,
       status: ceuDone ? "done" : ceu.totalApproved > 0 ? "in_progress" : "todo",
       href: "/account/ceus",
       priority: ceuDone ? "low" : "medium",

@@ -1,4 +1,5 @@
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { CERT_SCHEDULE_SELECT } from "@/lib/schedules";
 import { ScheduleEditor, type ScheduleRow } from "@/components/admin/schedule-editor";
 
 export const metadata = { title: "Cert Schedules" };
@@ -12,9 +13,7 @@ export default async function AdminSchedulesPage() {
   try {
     const { data, error } = await supabase
       .from("cert_schedules")
-      .select(
-        "id, credential_type, renewal_cycle_months, ceu_total_required, ceu_ethics_required, ceu_cultural_required, grace_period_days, notes",
-      )
+      .select(`id, ${CERT_SCHEDULE_SELECT}`)
       .order("credential_type", { ascending: true });
     if (error) throw error;
     schedules = (data as ScheduleRow[]) ?? [];

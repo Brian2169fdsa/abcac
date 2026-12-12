@@ -2,8 +2,8 @@ import { optionalUserId } from "@/lib/auth/current-user";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { computeCompliance, requirementsFromSchedule } from "@/lib/ceu-compliance";
-import { type CertSchedule, findScheduleFor, computeDueFromExpiration } from "@/lib/schedules";
+import { computeCompliance, requirementLabel, requirementsFromSchedule } from "@/lib/ceu-compliance";
+import { CERT_SCHEDULE_SELECT, type CertSchedule, findScheduleFor, computeDueFromExpiration } from "@/lib/schedules";
 import { buildMemberPlan, type AccountStatus } from "@/lib/member-plan";
 import { ViewFileButton } from "@/components/view-file-button";
 import { AccountApprovalActions } from "@/components/admin/account-approval-actions";
@@ -170,9 +170,7 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
     safeList(
       sb
         .from("cert_schedules")
-        .select(
-          "credential_type, renewal_cycle_months, ceu_total_required, ceu_ethics_required, ceu_cultural_required, grace_period_days, notes",
-        ),
+        .select(CERT_SCHEDULE_SELECT),
     ),
     // Per-member tasks (member_tasks) — the ClickUp replacement. Ordered so the
     // panel can re-sort; active-first by due date is finalized client-side.
@@ -495,8 +493,10 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
         <div className="mb-4 rounded-xl border border-line bg-surface p-5">
           <div className="flex items-center justify-between gap-4">
             <span className="font-semibold">Renewal compliance</span>
-            {compliance.compliant ? (
-              <span className="inline-flex items-center rounded-full bg-green-100 px-3 py-1 text-xs font-semibold text-green-800">Compliant</span>
+            {compliance.status === "unknown" ? (
+              <span className="inline-flex items-center rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-700" title={`Not set by ABCAC: ${compliance.unknownRequirements.join(", ")}`}>Requirement not set</span>
+            ) : compliance.compliant ? (
+              <span className="inline-flex items-center rounded-full bg-green-100 px-3 py-1 text-xs font-semibold text-green-800">Compliant{compliance.requirementsConfirmed ? "" : " (provisional)"}</span>
             ) : (
               <span className="inline-flex items-center rounded-full bg-amber-100 px-3 py-1 text-xs font-semibold text-amber-800">Not yet compliant</span>
             )}
@@ -504,21 +504,40 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
           <div className="mt-4 grid gap-4 sm:grid-cols-4">
             <div>
               <div className="text-sm text-muted">Approved hours</div>
-              <div className="mt-1 text-2xl font-bold text-ink">{compliance.totalApproved} / {compliance.requiredTotal}</div>
+              <div className="mt-1 text-2xl font-bold text-ink">{compliance.totalApproved} / {requirementLabel(compliance.requiredTotal)}</div>
             </div>
             <div>
               <div className="text-sm text-muted">Hours remaining</div>
-              <div className="mt-1 text-2xl font-bold text-ink">{compliance.remaining}</div>
+              <div className="mt-1 text-2xl font-bold text-ink">{compliance.remaining ?? "—"}</div>
             </div>
             <div>
               <div className="text-sm text-muted">Ethics</div>
-              <div className="mt-1 text-2xl font-bold text-ink">{compliance.ethics} / {compliance.requiredEthics}</div>
+              <div className="mt-1 text-2xl font-bold text-ink">{compliance.ethics} / {requirementLabel(compliance.requiredEthics)}</div>
             </div>
             <div>
               <div className="text-sm text-muted">Cultural Diversity</div>
-              <div className="mt-1 text-2xl font-bold text-ink">{compliance.cultural} / {compliance.requiredCultural}</div>
+              <div className="mt-1 text-2xl font-bold text-ink">{compliance.cultural} / {requirementLabel(compliance.requiredCultural)}</div>
             </div>
           </div>
+          {compliance.requiredClinicalSupervision !== 0 && (
+            <div className="mt-4 border-t border-line pt-4">
+              <div className="text-sm text-muted">Clinical Supervision</div>
+              <div className="mt-1 text-2xl font-bold text-ink">
+                {compliance.clinicalSupervision} / {requirementLabel(compliance.requiredClinicalSupervision)}
+              </div>
+            </div>
+          )}
+          {compliance.status === "unknown" ? (
+            <p className="mt-3 text-xs text-muted">
+              ABCAC has not published the {compliance.unknownRequirements.join(", ")} for this
+              credential, so renewal readiness cannot be scored. Set the figures in{" "}
+              <a href="/admin/schedules" className="font-semibold text-brand hover:underline">Cert Schedules</a>.
+            </p>
+          ) : !compliance.requirementsConfirmed ? (
+            <p className="mt-3 text-xs text-muted">
+              These hours are provisional pending ABCAC confirmation for this credential.
+            </p>
+          ) : null}
         </div>
         <DataTable
           head={["Course", "Provider", "Hrs", "Category", "Completed", "Certificate", "Status", "Actions"]}
