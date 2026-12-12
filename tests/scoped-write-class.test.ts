@@ -97,8 +97,8 @@ const ALLOWED_WITHOUT_ROW_COUNT: Record<string, string> = {
     "the assistant's approve_account activating pending certifications — same routinely-empty shape as account-approval-actions.tsx:51. NOTE: the profiles write above it is primary-key only and is NOT checked; see the hand-back.",
   "src/app/(admin)/admin/testing/actions.ts:109":
     "closes the SMT pre-registration staff task by title; zero rows means no such task is open. Owned by the exam work — leave the file alone.",
-  "src/app/api/stripe/invoice-checkout/route.ts:144":
-    "stamps the Checkout session id on the invoice, documented best-effort inside try/catch: the member gets their Checkout URL regardless and the webhook rewrites the same value. Nobody is told it happened.",
+  "src/app/api/stripe/invoice-checkout/route.ts:161":
+    "stamps the Checkout session id on the invoice, documented best-effort inside try/catch: the member gets their Checkout URL regardless and the webhook rewrites the same value. Its ERROR is bound and reported — #233 added reportStampFailure — so a failed stamp is no longer silent; what stays unchecked is only the zero-row case, which is ordinary here because the write is scoped to the status the invoice had when it was read and staff may have moved it since. No human is told the stamp landed.",
   "src/app/api/stripe/webhook/route.ts:499":
     "payment_submissions status reconciliation inside the webhook; the webhook's answer to Stripe does not depend on it and no human reads a claim about it. Do-not-change file.",
   "src/app/api/stripe/webhook/route.ts:685":
