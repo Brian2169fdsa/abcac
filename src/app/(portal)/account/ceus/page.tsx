@@ -12,6 +12,7 @@ import {
   requirementsFromSchedule,
   standingNote,
   REQUIREMENT_PROVISIONAL_NOTE,
+  REINSTATEMENT_REQUIREMENT_UNCONFIRMED_NOTE,
 } from "@/lib/ceu-compliance";
 import { logAndMask, MEMBER_LOAD_ERROR } from "@/lib/member-safe-error";
 import { CERT_SCHEDULE_SELECT, type CertSchedule, findScheduleFor } from "@/lib/schedules";
@@ -102,7 +103,11 @@ export default async function CeusPage() {
             : unknown
               ? "Log your CEU hours. ABCAC has not published the renewal requirement for your credential yet, so your hours are recorded but not scored."
               : standing === "expired"
-                ? `Log your CEU hours. Your credential has expired — this is the ${requirementLabel(compliance.requiredTotal)}-hour requirement for reinstating the ${primaryCert?.cert_type ?? "credential"} you held.`
+                ? // The published figure is the RENEWAL schedule, and it is named as
+                  // that. Whether reinstatement asks for the same hours is an open
+                  // ABCAC question — see REINSTATEMENT_REQUIREMENT_UNCONFIRMED_NOTE,
+                  // printed in the note below.
+                  `Log your CEU hours. Your credential has expired — these figures are the ${requirementLabel(compliance.requiredTotal)}-hour renewal requirement published for the ${primaryCert?.cert_type ?? "credential"} you held.`
                 : `Log your CEU hours and track progress toward your ${requirementLabel(compliance.requiredTotal)}-hour renewal requirement.`
         }
       />
@@ -139,6 +144,12 @@ export default async function CeusPage() {
                 ) : null}
                 . All training must be specifically related to substance abuse.
               </p>
+            )}
+            {/* Only where a figure was actually printed above. With an unknown
+                requirement there is no number to mistake for a reinstatement
+                rule, and standingNote() has already said so. */}
+            {standing === "expired" && !unknown && (
+              <p className="mt-2 text-muted">{REINSTATEMENT_REQUIREMENT_UNCONFIRMED_NOTE}</p>
             )}
             {compliance.inServiceMax !== null && (
               <p className="mt-2 text-muted">
