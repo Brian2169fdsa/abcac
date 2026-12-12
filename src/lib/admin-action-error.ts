@@ -111,6 +111,13 @@ const TOKEN_MESSAGES: Readonly<Record<string, string>> = {
   // ── What was typed, and the limits on it ───────────────────────────────────
   reason_required: "Enter a reason — it is saved with the change.",
   reason_too_long: "That reason is too long to save. Shorten it and try again.",
+  // The two below are translated from Postgres's SQLSTATE at the write, not
+  // from a length check before it, because the columns behind them carry no
+  // limit this code could check: see billing-actions.ts. Each names the one
+  // field at its site that can cause it, so the sentence can say what to do.
+  amount_too_large: "That amount is too large to save. Enter a smaller amount.",
+  invalid_date:
+    "That date could not be read. Enter it as a calendar date — 2027-03-31 for the 31st of March 2027 — and try again.",
   cannot_link_self: "A member cannot supervise themselves. Choose a different person.",
   invalid_threshold: "Thresholds must be between 0 and 1, with auto at or above propose.",
 
