@@ -138,6 +138,7 @@ export function DigitalApplicationWorkspace({
   // edited" is history, and the documents only hold the present.
   const [reopenedByEdit, setReopenedByEdit] = useState<string | null>(null);
 
+
   // ── Autosave ───────────────────────────────────────────────────────────
   //
   // Until this existed, nothing a member typed into a 93-to-195-field packet
@@ -150,8 +151,14 @@ export function DigitalApplicationWorkspace({
   // saves racing. The one rule worth repeating at the call site is that the
   // status written below is the LITERAL "draft" — reusing the `status` state
   // would let an autosave re-write a submitted packet as a draft.
+  //
+  // The snapshot covers EVERYTHING the save writes — mode, documents, the
+  // attached paper packet and the linked testing request — not the documents
+  // alone. While it hashed the documents only, a Paper-mode member who
+  // attached their completed packet and typed nothing had made no "change",
+  // so nothing was autosaved and `beforeunload` raised no warning either.
   const [autosave, setAutosave] = useState<"idle" | "saving" | "saved" | "failed">("idle");
-  const savedSnapshotRef = useRef(packetSnapshot(documents));
+  const savedSnapshotRef = useRef(packetSnapshot({ mode, documents, paperPath, paperName, testingRequestId }));
   const lastAttemptRef = useRef(0);
   const inFlightRef = useRef(false);
   // The timer fires later than it was set, so it must read the CURRENT values
@@ -163,8 +170,9 @@ export function DigitalApplicationWorkspace({
   async function autosaveNow() {
     const current = latestRef.current;
     // Taken BEFORE the await: if the member types during the save, the next
-    // decision must see the newer answers as unsaved.
-    const snapshot = packetSnapshot(current.documents);
+    // decision must see the newer answers as unsaved. `current` is the whole
+    // draft state, so an attachment made mid-save is unsaved too.
+    const snapshot = packetSnapshot(current);
     inFlightRef.current = true;
     lastAttemptRef.current = Date.now();
     setAutosave("saving");
@@ -198,7 +206,8 @@ export function DigitalApplicationWorkspace({
       const current = latestRef.current;
       const decision = autosaveDecision({
         status: current.status,
-        documents: current.documents,
+        draft: current,
+        hasSavedRow: current.applicationId !== null,
         savedSnapshot: savedSnapshotRef.current,
         busy: current.busy !== null,
         inFlight: inFlightRef.current,
@@ -220,17 +229,25 @@ export function DigitalApplicationWorkspace({
     return () => {
       if (handle) clearTimeout(handle);
     };
+    // `mode`, `testingRequestId` and `applicationId` are in the list because
+    // the autosave writes all three: without them, switching Digital → Paper
+    // or picking a testing request did not even re-arm the timer.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [documents, status, busy, paperPath, paperName]);
+  }, [documents, status, busy, mode, paperPath, paperName, testingRequestId, applicationId]);
 
   // The last line of defence: a member who navigates away with answers that
   // have not reached the server gets the browser's own warning. It fires only
   // when there is something unsaved AND the packet is still theirs to edit.
+  //
+  // It compares the SAME widened snapshot the autosave decides on, so the
+  // warning and the autosave cannot disagree about what is unsaved. Comparing
+  // the documents alone here is what let a Paper-mode member close the tab on
+  // an unsaved attachment without a word.
   useEffect(() => {
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
       const current = latestRef.current;
       if (!AUTOSAVE_EDITABLE_STATUSES.includes(current.status)) return;
-      if (packetSnapshot(current.documents) === savedSnapshotRef.current) return;
+      if (packetSnapshot(current) === savedSnapshotRef.current) return;
       event.preventDefault();
       event.returnValue = AUTOSAVE_UNSAVED_WARNING;
     };
@@ -389,7 +406,8 @@ export function DigitalApplicationWorkspace({
       setStatus(status);
       // The explicit save is a save: the autosave's baseline moves with it, or
       // the next tick would write the same answers again.
-      savedSnapshotRef.current = packetSnapshot(documents);
+
+      savedSnapshotRef.current = packetSnapshot({ mode, documents, paperPath, paperName, testingRequestId });
       setAutosave("saved");
       if (result.savedAt) setLastSavedAt(result.savedAt);
       const savedTime = formatSavedTime(result.savedAt);
