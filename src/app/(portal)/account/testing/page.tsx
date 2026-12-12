@@ -8,21 +8,27 @@ import { createSupabaseAdminClient } from "@/lib/supabase/server";
 import { logAndMask, MEMBER_LOAD_ERROR } from "@/lib/member-safe-error";
 import { ViewFileButton } from "@/components/view-file-button";
 import { MEMBER_TESTING_STAGES, isTestingMode, memberTestingStatus } from "@/lib/testing-requests";
+import { TESTING_DRAFTS_TABLE, TESTING_DRAFT_DISCARDED, TESTING_DRAFT_LOAD_FAILED, toTestingDraftView } from "@/lib/testing-draft";
 import { formatDate } from "@/lib/format";
 import { TestingRegistrationForm } from "./testing-registration-form";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Exam Registration" };
 
-export default async function TestingRegistrationPage({ searchParams }: { searchParams: { mode?: string } }) {
+export default async function TestingRegistrationPage({ searchParams }: { searchParams: { mode?: string; discarded?: string } }) {
   const memberId = await requireUserId();
   const admin = createSupabaseAdminClient();
   const [
     { data: profile, error: profileError },
     { data: requests, error: requestsError },
+    { data: draftRow, error: draftError },
   ] = await Promise.all([
     admin.from("profiles").select("first_name,last_name,email,phone,date_of_birth,address_line1,city,state,zip_code").eq("id", memberId).maybeSingle(),
     admin.from("testing_requests").select("id,exam_code,testing_mode,status,payment_status,smt_candidate_id,submitted_at,preregistered_at,created_at,azbbhe_approved,azbbhe_reference,azbbhe_letter_name,azbbhe_verified_at,exam_date,exam_score,exam_result,exam_score_report_path,exam_score_report_name").eq("member_id", memberId).order("created_at", { ascending: false }).limit(10),
+    // The member's unsubmitted registration, if they saved one. Read alongside
+    // the rest so the form can be rendered already filled in, rather than
+    // flashing blank and then replacing what the member sees.
+    admin.from(TESTING_DRAFTS_TABLE).select("id,details,azbbhe_letter_path,azbbhe_letter_name,supporting_documents,updated_at").eq("member_id", memberId).maybeSingle(),
   ]);
   // A failed testing_requests read hid the whole "Your testing requests" panel
   // — so a member whose exam pre-registration is in flight saw a page offering
@@ -32,6 +38,21 @@ export default async function TestingRegistrationPage({ searchParams }: { search
     requestsError || profileError
       ? logAndMask("account/testing:load", requestsError ?? profileError, MEMBER_LOAD_ERROR)
       : null;
+  // A failed draft read is its OWN sentence and never folded into the one
+  // above. "You have no saved draft" and "we could not look" are the same blank
+  // form to the member, and the first is the one that gets acted on — by typing
+  // the whole registration again. `toTestingDraftView` is given the row only
+  // when the read succeeded, so a failure can never present as an empty draft.
+  const draft = draftError ? null : toTestingDraftView(draftRow);
+  const draftLoadError = draftError
+    ? logAndMask("account/testing:draft-load", draftError, TESTING_DRAFT_LOAD_FAILED)
+    : null;
+  // The discard confirmation belongs HERE and not on the form it came from: the
+  // form navigates to this page so the fields are rebuilt from a read that now
+  // finds no draft, which is what makes "this form is now blank" true. Shown
+  // only when the read agrees there is no draft, so the sentence cannot appear
+  // over a draft that is in fact still saved.
+  const draftDiscarded = searchParams.discarded === "1" && !draft && !draftError;
   const address = [profile?.address_line1, profile?.city, profile?.state, profile?.zip_code].filter(Boolean).join(", ");
   const initialMode = isTestingMode(searchParams.mode ?? "") ? searchParams.mode as "in_person" | "remote" : "in_person";
 
@@ -80,6 +101,6 @@ export default async function TestingRegistrationPage({ searchParams }: { search
           : <span className="inline-flex items-center gap-2 self-start rounded-full bg-brand/10 px-3 py-1.5 text-xs font-semibold text-brand"><CheckCircle2 className="h-4 w-4" /> {stage.label}</span>}
       </div>;
     })}</div></div></Section>}
-    <Section><div className="mb-7 flex flex-wrap items-center justify-between gap-4"><div><h2 className="text-3xl">New pre-registration request</h2><p className="mt-2 text-muted">Complete every field before continuing to Stripe.</p></div><Link href="/account/forms?workflow=testing%3Aaccommodations" className="inline-flex items-center gap-2 rounded-xl border border-brand px-4 py-2.5 text-sm font-semibold text-brand"><FileText className="h-4 w-4" /> Accommodations form</Link></div><TestingRegistrationForm defaults={{ firstName: profile?.first_name ?? "", lastName: profile?.last_name ?? "", email: profile?.email ?? "", phone: profile?.phone ?? "", address, dateOfBirth: profile?.date_of_birth ?? "" }} initialMode={initialMode} /></Section>
+    <Section><div className="mb-7 flex flex-wrap items-center justify-between gap-4"><div><h2 className="text-3xl">{draft ? "Continue your pre-registration request" : "New pre-registration request"}</h2><p className="mt-2 text-muted">{draft ? "Your saved draft is filled in below. Nothing has been submitted to ABCAC and nothing has been charged yet." : "Complete every field before continuing to Stripe."}</p></div><Link href="/account/forms?workflow=testing%3Aaccommodations" className="inline-flex items-center gap-2 rounded-xl border border-brand px-4 py-2.5 text-sm font-semibold text-brand"><FileText className="h-4 w-4" /> Accommodations form</Link></div>{draftLoadError && <div className="mb-6 rounded-xl border border-amber-300 bg-amber-50 px-5 py-4 text-sm text-amber-900">{draftLoadError}</div>}{draftDiscarded && <div role="status" className="mb-6 rounded-xl border border-line bg-bg px-5 py-4 text-sm">{TESTING_DRAFT_DISCARDED}</div>}<TestingRegistrationForm defaults={{ firstName: profile?.first_name ?? "", lastName: profile?.last_name ?? "", email: profile?.email ?? "", phone: profile?.phone ?? "", address, dateOfBirth: profile?.date_of_birth ?? "" }} initialMode={initialMode} draft={draft} /></Section>
   </>;
 }
