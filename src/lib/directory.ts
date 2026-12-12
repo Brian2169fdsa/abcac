@@ -52,6 +52,26 @@ export async function lookupByCertNumber(
   return (data as PublicCredential | null) ?? null;
 }
 
+/**
+ * PostgREST `or(...)` clause that keeps a directory search to listings that are
+ * still current, matching `isCurrentlyValid()` below.
+ *
+ * The `directory_credentials` view already filters `status = 'active'`, but it
+ * carries every active row regardless of its expiration date, so a credential
+ * that lapsed without its status being updated still appeared in the public
+ * directory — badged "Inactive" by the card, under a page that promises "only
+ * active credentials". Filtering in the query (rather than dropping rows after
+ * the fact) keeps the result count and pagination honest.
+ *
+ * A row with no expiration date is listed, exactly as `isCurrentlyValid()`
+ * treats it. The cutoff is the calendar date, so a credential stays listed
+ * through its expiration day.
+ */
+export function currentListingFilter(now: Date = new Date()): string {
+  const cutoff = now.toISOString().slice(0, 10);
+  return `expiration_date.is.null,expiration_date.gte.${cutoff}`;
+}
+
 export interface DirectoryQuery {
   name?: string;
   certType?: string;
@@ -72,7 +92,7 @@ export async function searchDirectory(
   const limit = Math.min(Math.max(query.limit ?? 25, 1), 100);
   const offset = Math.max(query.offset ?? 0, 0);
 
-  let q = sb.from(VIEW).select(SELECT, { count: "exact" });
+  let q = sb.from(VIEW).select(SELECT, { count: "exact" }).or(currentListingFilter());
   const name = query.name?.trim();
   if (name) q = q.ilike("full_name", `%${escapeLike(name)}%`);
   const certType = query.certType?.trim();
@@ -106,10 +126,23 @@ export function directoryListingLabel(optOut: boolean | null | undefined): "List
   return optOut ? "Opted out" : "Listed";
 }
 
-/** True when a credential is valid today (active + not past expiration). */
+/**
+ * True when a credential is valid today (active + not past expiration).
+ *
+ * Compared as calendar dates, the same cutoff `currentListingFilter()` sends
+ * to Postgres, so the badge on a card can never disagree with the filter that
+ * selected it: a credential expiring today is still valid.
+ *
+ * Revocation is deliberately NOT checked here. `revoked_at` is not one of the
+ * view's columns, so selecting it would fail, and it would always be null if it
+ * were: the view's own WHERE clause excludes a revoked row before it reaches
+ * this function. The revocation lock lives in the view (migration 062), which
+ * is the only surface granted to anon.
+ */
 export function isCurrentlyValid(cred: PublicCredential, now: Date = new Date()): boolean {
   if (cred.status !== "active") return false;
   if (!cred.expiration_date) return true;
   const exp = Date.parse(cred.expiration_date);
-  return Number.isNaN(exp) ? true : exp >= now.getTime();
+  if (Number.isNaN(exp)) return true;
+  return cred.expiration_date.slice(0, 10) >= now.toISOString().slice(0, 10);
 }

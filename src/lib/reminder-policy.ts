@@ -204,6 +204,15 @@ export function describeReminderDelivery(config: ReminderSendConfig): string {
 }
 
 /**
+ * The channel badge next to the reminder toggles. It names what the engine can
+ * actually reach, so a member is never shown "Email" while email is off.
+ */
+export function reminderChannelBadge(config: ReminderSendConfig): string {
+  if (config.mode !== "live") return "Not sending yet";
+  return config.emailConfigured ? "Email + Messages" : "Messages";
+}
+
+/**
  * The member-facing promise for the renewal/CEU reminder toggles, worded from
  * what the system will actually do. A member is never told we email them while
  * email cannot leave the building.

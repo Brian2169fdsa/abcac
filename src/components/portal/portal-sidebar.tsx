@@ -10,11 +10,16 @@ import { paymentsEnabled } from "@/lib/feature-flags";
 /** Paid-only destinations that disappear from the nav while payments are paused. */
 const PAID_ONLY_HREFS = new Set(["/account/certification-sync", "/account/payments"]);
 
-/** What a pending-approval member can reach while staff review the account. */
+/**
+ * What a not-yet-approved member can reach while staff review the account.
+ *
+ * Only /account/onboarding: the approval gate in middleware.ts (see
+ * APPROVAL_GATE_EXEMPT_PATHS in @/lib/account-approval) redirects everything
+ * else under /account straight back to it, so the "Home" and "Account Settings"
+ * links this list used to carry were dead ends that bounced the member.
+ */
 const RESTRICTED_NAV: PortalNavGroup[] = [
-  { items: [{ label: "Home", href: "/account" }] },
-  { heading: "Getting started", items: [{ label: "Complete Your Profile", href: "/account/onboarding" }] },
-  { divider: true, items: [{ label: "Account Settings", href: "/account/settings" }] },
+  { heading: "Getting started", items: [{ label: "Your Registration", href: "/account/onboarding" }] },
 ];
 
 /**
@@ -77,12 +82,16 @@ export function PortalSidebar({
   onClose,
   isAdmin = false,
   restricted = false,
+  approvalLabel = null,
   className,
 }: {
   open?: boolean;
   onClose?: () => void;
   isAdmin?: boolean;
   restricted?: boolean;
+  /** Short approval-status wording from @/lib/account-approval, so a member whose
+   *  registration was sent back is not told they are "awaiting approval". */
+  approvalLabel?: string | null;
   className?: string;
 }) {
   const activeHref = useActiveHref();
@@ -111,7 +120,8 @@ export function PortalSidebar({
       )}
       {restricted && (
         <p className="mx-4 mb-4 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-          Your account is awaiting ABCAC approval. Finish your profile and we will notify you when the full portal opens.
+          <span className="font-semibold">{approvalLabel ?? "Awaiting ABCAC approval"}.</span>{" "}
+          The full portal opens once ABCAC staff approve your account.
         </p>
       )}
       {nav.map((group, gi) => (

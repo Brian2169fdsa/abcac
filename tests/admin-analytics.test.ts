@@ -24,18 +24,77 @@ describe("computeKpis", () => {
     { amount_cents: 5000, status: "paid", paid_at: "2026-02-05", created_at: "2026-02-01" }, // YTD only
     { amount_cents: 9999, status: "unpaid", created_at: "2026-06-02" }, // ignored
   ];
-  const payments = [{ amount_cents: 2500, status: "paid", created_at: "2026-06-10" }];
-  const profiles = [{ id: "m1" }, { id: "m2" }, { id: "m3" }, { id: "m4" }];
+  const payments = [
+    { amount_cents: 2500, status: "paid", created_at: "2026-06-10" }, // MTD + YTD
+    { amount_cents: 4000, status: "paid", created_at: "2026-03-10" }, // YTD only
+    { amount_cents: 7777, status: "paid", created_at: "2026-06-11", stripe_session_id: "cs_demo_fake" },
+  ];
+  const profiles = [
+    { id: "m1", account_status: "approved" },
+    { id: "m2", account_status: "approved" },
+    { id: "m3", account_status: "pending", account_submitted_at: "2026-06-01" },
+    { id: "m4", account_status: "rejected" },
+  ];
 
-  it("computes YTD certs, distinct types, members, good standing, and revenue windows", () => {
+  it("computes YTD certs, distinct types, members, credential holders, and revenue windows", () => {
     const k = computeKpis({ certs, invoices, payments, profiles, needsAttention: NA, now: NOW });
     expect(k.certsYtd).toBe(3); // 2026-issued: CAC, CADC, CCS(expired still counts as issued)
     expect(k.certTypeCount).toBe(3); // CAC, CADC, CCS
-    expect(k.totalMembers).toBe(4);
-    expect(k.goodStanding).toBe(2); // m1, m2 hold active certs (m1 deduped)
-    expect(k.revenueMtdCents).toBe(15000 + 2500); // June paid invoice + payment
-    expect(k.revenueYtdCents).toBe(15000 + 5000 + 2500);
+    expect(k.activeMembers).toBe(2); // approved accounts only — m1, m2
+    expect(k.totalProfiles).toBe(4);
+    expect(k.credentialHolders).toBe(2); // m1, m2 hold active certs (m1 deduped)
     expect(k.openItems).toBe(18);
+  });
+
+  it("reads revenue from the payments ledger ONLY — invoices never add to it", () => {
+    const k = computeKpis({ certs, invoices, payments, profiles, needsAttention: NA, now: NOW });
+    // The paid June invoice (15000) is NOT revenue: settling an invoice through
+    // the portal already wrote a payments row, so adding it double-counts.
+    expect(k.revenueMtdCents).toBe(2500);
+    expect(k.revenueYtdCents).toBe(2500 + 4000);
+    // Invoices are still reported, under their own billing label.
+    expect(k.invoicesPaidCents).toBe(15000 + 5000);
+  });
+
+  it("reports fabricated rows ALL-TIME, not just this year", () => {
+    // The Finance page computes this with no window, so a year-scoped value
+    // here would make the two surfaces disagree about one named quantity.
+    const k = computeKpis({
+      certs: [],
+      invoices: [],
+      payments: [
+        { amount_cents: 1000, status: "paid", created_at: "2026-06-01", stripe_session_id: "cs_demo_a" },
+        { amount_cents: 2000, status: "paid", created_at: "2024-03-01", stripe_session_id: "cs_demo_b" },
+      ],
+      profiles: [],
+      needsAttention: NA,
+      now: NOW,
+    });
+    expect(k.excludedFabricatedCents).toBe(3000); // both years, not just 2026
+    expect(k.excludedFabricatedCount).toBe(2);
+    expect(k.revenueYtdCents).toBe(0);
+  });
+
+  it("keeps fabricated cs_demo_ payments out of revenue and reports them", () => {
+    const k = computeKpis({ certs, invoices, payments, profiles, needsAttention: NA, now: NOW });
+    expect(k.revenueMtdCents).toBe(2500); // the 7777 demo row is in June and excluded
+    expect(k.revenueYtdCents).toBe(6500); // 7777 excluded
+    expect(k.excludedFabricatedCents).toBe(7777);
+  });
+
+  it("subtracts refunds, so a partially refunded payment is netted down", () => {
+    const k = computeKpis({
+      certs: [],
+      invoices: [],
+      payments: [
+        { amount_cents: 10000, amount_refunded_cents: 2500, status: "paid", created_at: "2026-06-04" },
+        { amount_cents: 5000, amount_refunded_cents: 5000, status: "refunded", created_at: "2026-06-05" },
+      ],
+      profiles: [],
+      needsAttention: NA,
+      now: NOW,
+    });
+    expect(k.revenueMtdCents).toBe(7500); // 10000 - 2500; the fully refunded row contributes 0
   });
 });
 
@@ -63,7 +122,8 @@ describe("computeTrends", () => {
     );
     const jun = t.find((p) => p.month === "2026-06")!;
     const may = t.find((p) => p.month === "2026-05")!;
-    expect(jun.revenueCents).toBe(12000);
+    // Payments ledger only: the 10000 paid invoice is billing, not revenue.
+    expect(jun.revenueCents).toBe(2000);
     expect(jun.certsIssued).toBe(1);
     expect(jun.newMembers).toBe(1);
     expect(jun.ceusLogged).toBe(1);

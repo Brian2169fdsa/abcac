@@ -29,6 +29,19 @@ interface CertRow {
   cert_type: string | null;
   cert_number: string | null;
   status: string | null;
+  /** Revocation stamp (migration 062). Non-null = the credential was pulled. */
+  revoked_at?: string | null;
+}
+
+/**
+ * A credential may only be AUTO-confirmed to a third party when it is active
+ * AND carries no revocation stamp. Both are checked: status is plain TEXT on
+ * this table, so a row written back to 'active' by any other path while still
+ * stamped as revoked must never auto-verify — it escalates to a human.
+ */
+export function isAutoVerifiable(cert: CertRow): boolean {
+  if ((cert.status ?? "").toLowerCase() !== "active") return false;
+  return !cert.revoked_at;
 }
 
 export async function credentialVerificationRule(
@@ -58,12 +71,16 @@ export async function credentialVerificationRule(
     };
   }
 
+  // `revoked_at` comes from migration 062. Until that migration is applied,
+  // PostgREST rejects this select and `certData` is null, which makes every
+  // request escalate to a human — the safe direction for this rule, which
+  // never auto-denies and only ever auto-confirms a clean positive.
   const { data: certData } = await admin
     .from("certifications")
-    .select("id,member_id,cert_type,cert_number,status")
+    .select("id,member_id,cert_type,cert_number,status,revoked_at")
     .eq("cert_number", certNo);
   const certs = (certData as CertRow[] | null) ?? [];
-  const active = certs.filter((c) => (c.status ?? "").toLowerCase() === "active");
+  const active = certs.filter(isAutoVerifiable);
 
   if (active.length === 1) {
     const cert = active[0];

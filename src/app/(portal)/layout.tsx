@@ -3,6 +3,12 @@ import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { isAdminRole } from "@/lib/auth/roles";
 import { optionalUserId } from "@/lib/auth/current-user";
 import { fetchNotifications, fetchUnreadCount, type Notification } from "@/lib/notifications";
+import {
+  accountApprovalState,
+  approvalRequired,
+  describeAccountApproval,
+  type AccountApprovalNotice,
+} from "@/lib/account-approval";
 
 export const dynamic = "force-dynamic";
 
@@ -16,6 +22,7 @@ export default async function PortalLayout({ children }: { children: React.React
   let notificationCount = 0;
   let notifications: Notification[] = [];
   let restricted = false;
+  let approval: AccountApprovalNotice | null = null;
 
   try {
     // The middleware already validated the session; read the id from its header
@@ -27,7 +34,7 @@ export default async function PortalLayout({ children }: { children: React.React
       const [{ data: profile }, { count }, unread, recent] = await Promise.all([
         supabase
           .from("profiles")
-          .select("first_name,last_name,portal_role,account_status")
+          .select("first_name,last_name,portal_role,account_status,account_submitted_at,account_review_notes")
           .eq("id", userId)
           .maybeSingle(),
         supabase
@@ -47,9 +54,15 @@ export default async function PortalLayout({ children }: { children: React.React
       messageCount = count ?? 0;
       isAdmin = isAdminRole((profile as { portal_role?: string | null } | null)?.portal_role);
       // Pending accounts (approval gate on) get a minimal shell: the full sidebar
-      // would only bounce them back to onboarding on every click.
-      const accountStatus = (profile as { account_status?: string | null } | null)?.account_status ?? "approved";
-      restricted = !isAdmin && process.env.PORTAL_ACCOUNT_APPROVAL_REQUIRED !== "false" && accountStatus !== "approved";
+      // would only bounce them back to onboarding on every click. The same state
+      // drives the banner that tells the member where their registration stands —
+      // one rule, in @/lib/account-approval, shared with the middleware gate.
+      const gateOn = !isAdmin && approvalRequired(process.env.PORTAL_ACCOUNT_APPROVAL_REQUIRED);
+      const state = accountApprovalState(profile, { approvalRequired: gateOn });
+      restricted = state !== "approved";
+      approval = describeAccountApproval(state, {
+        reviewNotes: (profile as { account_review_notes?: string | null } | null)?.account_review_notes ?? null,
+      });
       notificationCount = unread;
       notifications = recent;
     }
@@ -63,6 +76,7 @@ export default async function PortalLayout({ children }: { children: React.React
       messageCount={messageCount}
       isAdmin={isAdmin}
       restricted={restricted}
+      approval={approval}
       notificationCount={notificationCount}
       notifications={notifications}
     >

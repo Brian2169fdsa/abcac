@@ -6,6 +6,10 @@ import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { decideDocument, type DocumentDecision } from "@/lib/document-decision";
 import { ceuDecisionNotification, ensureNotification } from "@/lib/notification-events";
 import { Button } from "@/components/ui/button";
+import { logAndMask } from "@/lib/member-safe-error";
+import { useCanWrite, ReadOnlyNotice } from "@/components/admin/admin-capabilities";
+
+const UPDATE_FAILED = "That change could not be saved. Please try again, and contact ABCAC if it keeps happening.";
 
 // Approve/reject for documents and ceu_records.
 //
@@ -17,7 +21,7 @@ import { Button } from "@/components/ui/button";
 // failure (Approve used to be silently rejected by documents_status_check) and
 // makes sure the member's in-app notification exists whether or not migration
 // 048's trigger is installed in this database.
-export function ReviewActions({
+function ReviewActionsControl({
   table,
   id,
   status,
@@ -61,7 +65,7 @@ export function ReviewActions({
         const patch: Record<string, unknown> = { status: next, reviewed_at: new Date().toISOString() };
         if (next === "rejected") patch.admin_notes = reason;
         const { error } = await supabase.from(table).update(patch).eq("id", id);
-        if (error) { alert("Update failed: " + error.message); return; }
+        if (error) { alert(logAndMask("admin-review-action", error, UPDATE_FAILED)); return; }
         // CEU decisions get the same one-write treatment as documents.
         await ensureNotification(
           supabase,
@@ -94,4 +98,17 @@ export function ReviewActions({
     );
   }
   return <Button size="sm" variant="ghost" onClick={() => set("pending")} disabled={busy}>Reopen</Button>;
+}
+
+/**
+ * Write gate. Calls the one hook unconditionally and then mounts the control or
+ * the notice, so ReviewActionsControl's own hook order is untouched. The
+ * limited-staff tier holds SELECT-only RLS policies: its writes here would
+ * fail, and an UPDATE would fail SILENTLY (no rows matched, no error), so the
+ * control is not drawn for it at all.
+ */
+export function ReviewActions(props: React.ComponentProps<typeof ReviewActionsControl>) {
+  const canWrite = useCanWrite();
+  if (!canWrite) return <ReadOnlyNotice action="Approving and rejecting" />;
+  return <ReviewActionsControl {...props} />;
 }

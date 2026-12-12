@@ -5,11 +5,25 @@ import { revalidatePath } from "next/cache";
 import { requireUserId } from "@/lib/auth/current-user";
 import { pushTaskToClickUp } from "@/lib/clickup";
 import { sendEmail } from "@/lib/email";
-import { getFormDefinition, getFormWorkflow, getWorkflowForms } from "@/lib/form-library";
+import { getFormDefinition, getFormWorkflow, getWorkflowForms, type FormWorkflow } from "@/lib/form-library";
 import { isDigitalPacketComplete } from "@/lib/digital-form-progress";
 import { appTypeAliases, draftsNewestFirst, packetCandidates } from "@/lib/digital-packet-rows";
 import type { DigitalApplicationDetails, DigitalFormDocument, FormAnnotation, SmartFormField } from "@/lib/digital-form-types";
-import { logAndMask } from "@/lib/member-safe-error";
+import { MEMBER_LOAD_ERROR, describeError, logAndMask } from "@/lib/member-safe-error";
+import { getNativeFormSchema } from "@/lib/native-form-schemas";
+import { getPaperExtractionSchema } from "@/lib/paper-extraction-schema";
+import { paperScanMediaType } from "@/lib/paper-extraction";
+import { applyExtractionToDocuments } from "@/lib/paper-extraction-apply";
+import {
+  PAPER_EXTRACTION_STATUS_COPY,
+  PAPER_EXTRACTION_TABLE,
+  armPaperExtractionJob,
+  isStartable,
+  loadPaperExtractionJob,
+  newRunToken,
+  toPaperExtractionJobView,
+  type PaperExtractionJobView,
+} from "@/lib/paper-extraction-jobs";
 import { createSupabaseAdminClient } from "@/lib/supabase/server";
 
 export type SaveDigitalApplicationInput = {
@@ -316,4 +330,292 @@ export async function resendApplicationSigner(requestId: string): Promise<Action
   });
   revalidatePath("/account/forms");
   return { ok: true, id: requestId, shareUrl, message: sent ? "New invitation emailed." : "New invitation created. Copy the secure link to the signer." };
+}
+
+// ---------------------------------------------------------------------------
+// PAPER PACKET → DIGITAL APPLICATION (Chunk 3, plus the minimum of Chunk 4).
+//
+// A member who filled the ABCAC forms in by hand uploads the scan, the model
+// reads it (src/lib/paper-extraction.ts) against the schema derived from the
+// real form definitions (src/lib/paper-extraction-schema.ts), and the answers
+// land in their own draft for them to check and submit through the EXISTING
+// flow. The actions below are the member's four verbs: start, check, put in my
+// application, try again.
+//
+// The scan itself stays in the PRIVATE `member-documents` bucket under the
+// member's own folder. Nothing here makes a bucket or an object public, and no
+// signed URL is minted: the worker reads the file with the service-role client
+// server-side.
+// ---------------------------------------------------------------------------
+
+/** The forms of a workflow that a scan can actually be read into. */
+function extractableFormKeys(workflow: FormWorkflow): string[] {
+  return workflow.formKeys.filter((formKey) => getPaperExtractionSchema(formKey) && getNativeFormSchema(formKey));
+}
+
+/**
+ * Hand the job to the worker route without waiting for it to finish.
+ *
+ * The fetch is aborted after a moment: by then the worker invocation has the
+ * request and runs on its own (with its own, much longer, maxDuration), and the
+ * member's action returns at once. A kick that never lands is harmless — the
+ * row is already 'queued' and the next status poll re-arms and re-kicks it.
+ */
+async function kickPaperExtractionWorker(jobId: string, token: string): Promise<void> {
+  const origin = (process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000").replace(/\/$/, "");
+  try {
+    await fetch(`${origin}/api/account/paper-extraction`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jobId, token }),
+      cache: "no-store",
+      signal: AbortSignal.timeout(2500),
+    });
+  } catch {
+    // Expected on the abort, and tolerable on a network failure.
+  }
+}
+
+export type PaperExtractionActionResult =
+  | { ok: true; job: PaperExtractionJobView; message?: string }
+  | { ok: false; error: string };
+
+/**
+ * Start reading an uploaded paper packet.
+ *
+ * `storagePath` is supplied by the browser (it uploaded the file), so it is
+ * only ever accepted when it sits inside this member's own folder — a path
+ * belonging to anybody else is refused outright.
+ */
+export async function startPaperExtraction(input: {
+  applicationId?: string | null;
+  workflowKey: string;
+  storagePath: string;
+  fileName?: string | null;
+}): Promise<PaperExtractionActionResult> {
+  const memberId = await requireUserId();
+  const admin = createSupabaseAdminClient();
+  const workflow = getFormWorkflow(clean(input.workflowKey, 80));
+  if (!workflow) return { ok: false, error: "Select a valid ABCAC form workflow." };
+
+  const formKeys = extractableFormKeys(workflow);
+  if (!formKeys.length) {
+    return { ok: false, error: "This packet cannot be read from a scan yet. Upload it and ABCAC staff will enter it for you." };
+  }
+
+  const storagePath = clean(input.storagePath, 400);
+  if (!storagePath || !storagePath.startsWith(`${memberId}/`)) {
+    return { ok: false, error: "Upload your completed packet again before we read it." };
+  }
+  if (!paperScanMediaType(storagePath)) {
+    return { ok: false, error: "We can only read a PDF, JPG or PNG scan. Upload your packet in one of those formats." };
+  }
+
+  // Only this member's own packet may be linked.
+  let applicationId: string | null = null;
+  if (input.applicationId) {
+    const { data: application } = await admin
+      .from("applications")
+      .select("id")
+      .eq("id", input.applicationId)
+      .eq("member_id", memberId)
+      .maybeSingle();
+    if (!application) return { ok: false, error: "Save your packet before we read your upload into it." };
+    applicationId = application.id;
+  }
+
+  const { token, hash } = newRunToken();
+  const { data, error } = await admin
+    .from(PAPER_EXTRACTION_TABLE)
+    .insert({
+      member_id: memberId,
+      application_id: applicationId,
+      workflow_key: workflow.key,
+      form_keys: formKeys,
+      storage_bucket: "member-documents",
+      storage_path: storagePath,
+      file_name: clean(input.fileName, 240) || null,
+      status: "queued",
+      run_token_hash: hash,
+    })
+    .select("id")
+    .single();
+  if (error || !data?.id) {
+    return {
+      ok: false,
+      error: logAndMask(
+        "account/forms:insert-extraction-job",
+        error ?? "the database returned no row id",
+        "We could not start reading your packet just now. Your upload is saved — please try again, and contact ABCAC if it keeps happening.",
+      ),
+    };
+  }
+
+  await kickPaperExtractionWorker(data.id, token);
+  const row = await loadPaperExtractionJob(admin, data.id, memberId);
+  revalidatePath("/account/forms");
+  return row
+    ? { ok: true, job: toPaperExtractionJobView(row), message: PAPER_EXTRACTION_STATUS_COPY.queued }
+    : { ok: false, error: "We could not start reading your packet just now. Your upload is saved — please try again." };
+}
+
+/**
+ * Where a reading has got to. Also the self-healing path: a job still sitting
+ * 'queued' (its first worker invocation never arrived) or 'running' long past
+ * any plausible finish is re-armed and re-kicked here, so an upload cannot get
+ * permanently stuck without the member doing anything.
+ */
+export async function getPaperExtractionStatus(jobId: string): Promise<PaperExtractionActionResult> {
+  const memberId = await requireUserId();
+  const admin = createSupabaseAdminClient();
+  const row = await loadPaperExtractionJob(admin, clean(jobId, 80), memberId);
+  if (!row) return { ok: false, error: "We could not find that upload. Please upload your packet again." };
+
+  if (isStartable(row)) {
+    const token = await armPaperExtractionJob(admin, row.id);
+    if (token) await kickPaperExtractionWorker(row.id, token);
+  }
+
+  const current = (await loadPaperExtractionJob(admin, row.id, memberId)) ?? row;
+  return { ok: true, job: toPaperExtractionJobView(current) };
+}
+
+/** Try a failed reading again. The uploaded file is reused, never re-requested. */
+export async function retryPaperExtraction(jobId: string): Promise<PaperExtractionActionResult> {
+  const memberId = await requireUserId();
+  const admin = createSupabaseAdminClient();
+  const row = await loadPaperExtractionJob(admin, clean(jobId, 80), memberId);
+  if (!row) return { ok: false, error: "We could not find that upload. Please upload your packet again." };
+  if (row.status === "running" && !isStartable(row)) {
+    return { ok: false, error: "We are still reading this packet. Give it a moment." };
+  }
+  const token = await armPaperExtractionJob(admin, row.id);
+  if (!token) {
+    return { ok: false, error: "We could not start reading your packet again just now. Your upload is saved — please try again shortly." };
+  }
+  await kickPaperExtractionWorker(row.id, token);
+  const current = (await loadPaperExtractionJob(admin, row.id, memberId)) ?? row;
+  revalidatePath("/account/forms");
+  return { ok: true, job: toPaperExtractionJobView(current), message: PAPER_EXTRACTION_STATUS_COPY.queued };
+}
+
+export type ApplyPaperExtractionResult =
+  | {
+      ok: true;
+      job: PaperExtractionJobView;
+      applicationId: string;
+      /** The packet with the read answers written in, so the open page can show them at once. */
+      documents: DigitalFormDocument[];
+      appliedFields: number;
+      appliedSignatures: number;
+      keptMemberEntries: number;
+      flaggedCount: number;
+      message: string;
+    }
+  | { ok: false; error: string };
+
+/**
+ * Put a finished reading into the member's draft.
+ *
+ * The merge itself is pure (src/lib/paper-extraction-apply.ts): it fills only
+ * empty lines, never overwrites what the member typed, never writes into a
+ * pre-printed table label, and records a signature line only as
+ * "Signed on paper, page N". The write then goes through
+ * `saveDigitalApplication` — the same draft save the workspace uses — so the
+ * member submits through the existing flow with nothing new in the path.
+ */
+export async function applyPaperExtraction(jobId: string): Promise<ApplyPaperExtractionResult> {
+  const memberId = await requireUserId();
+  const admin = createSupabaseAdminClient();
+  const row = await loadPaperExtractionJob(admin, clean(jobId, 80), memberId);
+  if (!row) return { ok: false, error: "We could not find that upload. Please upload your packet again." };
+  if (row.status !== "done" || !row.result) {
+    return { ok: false, error: "We have not finished reading this packet yet. Check back in a moment." };
+  }
+  const workflow = getFormWorkflow(row.workflow_key);
+  if (!workflow) return { ok: false, error: "Select a valid ABCAC form workflow." };
+
+  // The packet as it stands now: the member's own entries win over the reading,
+  // so start from exactly what is saved.
+  const packetForms = getWorkflowForms(workflow);
+  let documents: DigitalFormDocument[] = packetForms.map((form) => ({ formKey: form.key, annotations: [] }));
+  let paperDocumentPath: string | null = row.storage_path;
+  let paperFileName: string | null = row.file_name;
+  let targetId: string | null = row.application_id;
+
+  const { data: applicationRows, error: readError } = await admin
+    .from("applications")
+    .select("id,status,member_notes,submitted_at")
+    .eq("member_id", memberId)
+    .in("app_type", appTypeAliases(workflow.appType))
+    .eq("cert_type", workflow.certType)
+    .order("submitted_at", { ascending: false, nullsFirst: true })
+    .limit(10);
+  if (readError) return { ok: false, error: logAndMask("account/forms:apply-extraction-read", readError, MEMBER_LOAD_ERROR) };
+
+  const candidates = packetCandidates(applicationRows);
+  const current =
+    (targetId ? candidates.find((candidate) => candidate.row.id === targetId) : undefined) ??
+    draftsNewestFirst(candidates)[0];
+  if (current) {
+    if (current.row.status && current.row.status !== "draft") {
+      return { ok: false, error: "This packet has already been submitted. Contact ABCAC if a correction is required." };
+    }
+    targetId = current.row.id;
+    const saved = current.details?.documents ?? [];
+    documents = packetForms.map(
+      (form) => saved.find((document) => document.formKey === form.key) ?? { formKey: form.key, annotations: [] },
+    );
+    paperDocumentPath = current.details?.paperDocumentPath ?? paperDocumentPath;
+    paperFileName = current.details?.paperFileName ?? paperFileName;
+  }
+
+  const outcome = applyExtractionToDocuments(documents, row.result);
+  if (!outcome.appliedFields && !outcome.appliedSignatures) {
+    return {
+      ok: false,
+      error:
+        "There was nothing new to add to your application — everything we could read is already filled in. Open the forms to check your answers.",
+    };
+  }
+
+  // The packet becomes a digital application from here on: the member checks
+  // the filled-in forms and submits them the normal way.
+  const saved = await saveDigitalApplication({
+    id: targetId,
+    workflowKey: workflow.key,
+    submissionMode: "digital",
+    status: "draft",
+    documents: outcome.documents,
+    paperDocumentPath,
+    paperFileName,
+  });
+  if (!saved.ok) return { ok: false, error: saved.error };
+
+  const { error: stampError } = await admin
+    .from(PAPER_EXTRACTION_TABLE)
+    .update({
+      applied_at: new Date().toISOString(),
+      applied_fields: outcome.appliedFields + outcome.appliedSignatures,
+      ...(row.application_id ? {} : { application_id: saved.id }),
+    })
+    .eq("id", row.id);
+  // The answers are in the draft either way; the stamp is only bookkeeping.
+  if (stampError) console.error(`[account/forms:stamp-extraction-applied] ${describeError(stampError)}`);
+
+  const refreshed = (await loadPaperExtractionJob(admin, row.id, memberId)) ?? row;
+  revalidatePath("/account/forms");
+  return {
+    ok: true,
+    job: toPaperExtractionJobView(refreshed),
+    applicationId: saved.id,
+    documents: outcome.documents,
+    appliedFields: outcome.appliedFields,
+    appliedSignatures: outcome.appliedSignatures,
+    keptMemberEntries: outcome.keptMemberEntries,
+    flaggedCount: outcome.flagged.length,
+    message: `We filled in ${outcome.appliedFields} ${outcome.appliedFields === 1 ? "answer" : "answers"} from your pages${
+      outcome.appliedSignatures ? ` and marked ${outcome.appliedSignatures} signature ${outcome.appliedSignatures === 1 ? "line" : "lines"} as signed on paper` : ""
+    }. Open the digital forms to check them${outcome.flagged.length ? `, starting with the ${outcome.flagged.length} we flagged` : ""}, then submit your packet.`,
+  };
 }

@@ -8,17 +8,42 @@
 // always agree.
 
 import type { SupabaseClient } from "@supabase/supabase-js";
+import {
+  computeMemberFigures,
+  computeRevenue,
+  inMonth,
+  inYear,
+  invoicesMarkedPaidCents,
+  type PaymentFigureRow,
+} from "@/lib/figures";
 
 export interface AdminKpis {
   /** Certifications issued so far this calendar year. */
   certsYtd: number;
   /** Distinct credential types issued YTD. */
   certTypeCount: number;
-  totalMembers: number;
-  /** Members holding at least one active certification. */
-  goodStanding: number;
+  /** THE member count — profiles with an approved account (src/lib/figures.ts). */
+  activeMembers: number;
+  /** Every profile row, approved or not. A table size, not a member count. */
+  totalProfiles: number;
+  /** Members holding at least one active certification. A credential figure. */
+  credentialHolders: number;
+  /** Net revenue month-to-date, in cents. Payments ledger, refunds subtracted. */
   revenueMtdCents: number;
+  /** Net revenue this calendar year, in cents. */
   revenueYtdCents: number;
+  /** Paid invoices. BILLING, NOT REVENUE — overlaps the payments above. */
+  invoicesPaidCents: number;
+  /**
+   * ALL-TIME cents of fabricated `cs_demo_` rows kept out of every revenue
+   * figure. Deliberately not year-scoped: it answers "how much phantom money is
+   * in the table?", which has one answer, and the Finance page reports the same
+   * all-time total. A year-scoped value here would have made the AI Agent and
+   * Finance disagree about a single named quantity.
+   */
+  excludedFabricatedCents: number;
+  /** How many fabricated rows that total covers, all-time. */
+  excludedFabricatedCount: number;
   /** Total open items needing staff attention. */
   openItems: number;
 }
@@ -59,14 +84,10 @@ export interface AdminAnalytics {
 }
 
 type Row = Record<string, unknown>;
-const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
 const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
 
 const monthKey = (iso: string): string => iso.slice(0, 7);
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-
-/** A paid money row (invoice or payment) contributes to revenue. */
-const isPaid = (status: unknown): boolean => str(status) === "paid";
 
 // ── pure compute ─────────────────────────────────────────────────────────────
 
@@ -93,38 +114,30 @@ export function computeKpis(args: {
     }
   }
 
-  const activeMembers = new Set<string>();
-  for (const c of args.certs) {
-    if (str(c.status) === "active") {
-      const m = str(c.member_id);
-      if (m) activeMembers.add(m);
-    }
-  }
+  const members = computeMemberFigures({ profiles: args.profiles, certs: args.certs });
 
-  // Revenue: paid invoices (by paid_at|created_at) + paid payments (by created_at).
-  let revenueMtdCents = 0;
-  let revenueYtdCents = 0;
-  const addRevenue = (cents: number, when: string | null) => {
-    if (!when) return;
-    if (when.slice(0, 4) === String(year)) revenueYtdCents += cents;
-    if (monthKey(when) === ym) revenueMtdCents += cents;
-  };
-  for (const inv of args.invoices) {
-    if (!isPaid(inv.status)) continue;
-    addRevenue(num(inv.amount_cents), str(inv.paid_at) ?? str(inv.created_at));
-  }
-  for (const p of args.payments) {
-    if (!isPaid(p.status)) continue;
-    addRevenue(num(p.amount_cents), str(p.created_at));
-  }
+  // Revenue comes from THE shared definition: the payments ledger only, net of
+  // refunds, fabricated `cs_demo_` rows excluded. This used to add paid invoices
+  // on top of paid payments, which double-counted every invoice a member
+  // settled through the portal (the Stripe webhook writes both rows).
+  const payments = args.payments as PaymentFigureRow[];
+  const mtd = computeRevenue(payments, inMonth(ym));
+  const ytd = computeRevenue(payments, inYear(year));
+  // No window: the fabricated-row total is an all-time property of the table,
+  // and must match what the Finance page shows for it.
+  const allTime = computeRevenue(payments);
 
   return {
     certsYtd,
     certTypeCount: ytdTypes.size,
-    totalMembers: args.profiles.length,
-    goodStanding: activeMembers.size,
-    revenueMtdCents,
-    revenueYtdCents,
+    activeMembers: members.activeMembers,
+    totalProfiles: members.totalProfiles,
+    credentialHolders: members.credentialHolders,
+    revenueMtdCents: mtd.netCents,
+    revenueYtdCents: ytd.netCents,
+    invoicesPaidCents: invoicesMarkedPaidCents(args.invoices),
+    excludedFabricatedCents: allTime.excludedFabricatedCents,
+    excludedFabricatedCount: allTime.excludedFabricatedCount,
     openItems: args.needsAttention.total,
   };
 }
@@ -150,8 +163,15 @@ export function computeTrends(
     const p = index.get(monthKey(when));
     if (p) apply(p);
   };
-  for (const inv of args.invoices) if (isPaid(inv.status)) bump(str(inv.paid_at) ?? str(inv.created_at), (p) => (p.revenueCents += num(inv.amount_cents)));
-  for (const pay of args.payments) if (isPaid(pay.status)) bump(str(pay.created_at), (p) => (p.revenueCents += num(pay.amount_cents)));
+  // Revenue per month uses the shared definition: payments ledger only, net of
+  // refunds, fabricated rows skipped. Invoices are deliberately absent — adding
+  // them double-counted every portal-settled invoice.
+  for (const pay of args.payments as PaymentFigureRow[]) {
+    const month = str(pay.created_at);
+    if (!month) continue;
+    const net = computeRevenue([pay]).netCents;
+    if (net !== 0) bump(month, (p) => (p.revenueCents += net));
+  }
   for (const c of args.certs) bump(str(c.issued_date), (p) => (p.certsIssued += 1));
   for (const m of args.profiles) bump(str(m.created_at), (p) => (p.newMembers += 1));
   for (const e of args.ceus) bump(str(e.completion_date) ?? str(e.created_at), (p) => (p.ceusLogged += 1));
@@ -210,7 +230,7 @@ export async function getAdminAnalytics(admin: SupabaseClient, opts: { months?: 
   const [certsRes, invoicesRes, paymentsRes, profilesRes, ceusRes, needsAttention] = await Promise.all([
     admin.from("certifications").select("member_id,cert_type,status,issued_date,expiration_date").limit(20000),
     admin.from("invoices").select("amount_cents,status,created_at,paid_at").limit(20000),
-    admin.from("payments").select("amount_cents,status,created_at").limit(20000),
+    admin.from("payments").select("amount_cents,amount_refunded_cents,status,stripe_session_id,created_at").limit(20000),
     admin.from("profiles").select("id,created_at,cert_status,account_status").limit(20000),
     admin.from("ceu_records").select("status,created_at,completion_date").limit(20000),
     getNeedsAttention(admin),
