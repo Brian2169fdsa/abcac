@@ -30,6 +30,13 @@ These four facts decide whether the walkthrough in §1 is possible at all. Three
 of them depend on production state the repository cannot confirm; check them
 first, because each one turns a different part of the script into a dead end.
 
+> **The owner's side of these checks now has its own document.**
+> `docs/OWNER-PRE-TEST-CHECKLIST.md` (#247) carries the read-only SQL for each
+> fact below — catalog tables only, no member data — plus the three migrations to
+> run and the order to run them in. Its §1 is the same two-minute Save draft
+> probe described in §0.4 here, and needs no SQL. Work from that document if you
+> have database access; work from this section if you only have the portal.
+
 ### 0.1 The test account must be `account_status = 'approved'`
 
 `src/middleware.ts:93-105` redirects every `/account/*` path to
