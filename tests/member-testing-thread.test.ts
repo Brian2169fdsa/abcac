@@ -202,7 +202,7 @@ describe("the unread count, scoped by subject", () => {
   it("counts only application threads when asked for applications", async () => {
     const fake = makeClient({ id: MEMBER }, (() => ({ data: null, error: null, count: 2 })) as never);
     const result = await countUnreadForMember(fake.client as never, MEMBER, "application");
-    expect(result).toEqual({ ok: true, count: 2 });
+    expect(result).toEqual({ ok: true, count: 2, unreadable: [] });
     expect(
       fake.filtersFor("application_messages", "not.is").map((f) => [f.col, f.val]),
     ).toEqual([["application_id", null]]);
@@ -211,7 +211,7 @@ describe("the unread count, scoped by subject", () => {
   it("counts only exam threads when asked for exam registrations", async () => {
     const fake = makeClient({ id: MEMBER }, (() => ({ data: null, error: null, count: 5 })) as never);
     const result = await countUnreadForMember(fake.client as never, MEMBER, "testing_request");
-    expect(result).toEqual({ ok: true, count: 5 });
+    expect(result).toEqual({ ok: true, count: 5, unreadable: [] });
     expect(
       fake.filtersFor("application_messages", "not.is").map((f) => [f.col, f.val]),
     ).toEqual([["testing_request_id", null]]);
@@ -220,7 +220,7 @@ describe("the unread count, scoped by subject", () => {
   it("still counts everything when no kind is given", async () => {
     const fake = makeClient({ id: MEMBER }, (() => ({ data: null, error: null, count: 7 })) as never);
     const result = await countUnreadForMember(fake.client as never, MEMBER);
-    expect(result).toEqual({ ok: true, count: 7 });
+    expect(result).toEqual({ ok: true, count: 7, unreadable: [] });
     expect(fake.filtersFor("application_messages", "not.is")).toEqual([]);
   });
 

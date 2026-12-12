@@ -266,7 +266,15 @@ describe.each(PAGES)("$label mounts the thread", (page) => {
 
   it("hands a failed read down as a load error instead of an empty thread", () => {
     const text = body(page.path);
-    expect(text).toContain("loadError={thread.ok ? null : thread.error}");
+    // THREAD_LOAD_ERROR_STAFF, not `thread.error`: the latter is the member's
+    // sentence and ends "nothing you sent has been lost", which is not true of
+    // the administrator and tells them nothing. The branch is on `unreadable`,
+    // which is always present, so this call site cannot be the one that forgets
+    // to ask whether the read answered.
+    expect(text).toContain(
+      "loadError={thread.unreadable.length > 0 ? THREAD_LOAD_ERROR_STAFF : null}",
+    );
+    expect(text).not.toContain("loadError={thread.ok ? null : thread.error}");
     expect(text).toContain("thread.ok ? thread.messages : []");
     expect(text).not.toContain("messages={[]}");
   });

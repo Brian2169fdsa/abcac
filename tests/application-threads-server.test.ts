@@ -81,7 +81,7 @@ describe("reading a thread", () => {
   it("says an empty thread is empty, not broken", async () => {
     const sb = client(() => ({ data: [], error: null }));
     const result = await listThreadMessages(sb, { kind: "application", id: APP });
-    expect(result).toEqual({ ok: true, messages: [] });
+    expect(result).toEqual({ ok: true, messages: [], unreadable: [] });
   });
 
   it("does NOT read a failed query as an empty thread", async () => {
@@ -295,7 +295,7 @@ describe("the unread badges", () => {
   it("counts the member's unread with the same rule the in-memory counter uses", async () => {
     const sb = client(() => ({ data: null, error: null, count: 3 }));
     const result = await countUnreadForMember(sb, MEMBER);
-    expect(result).toEqual({ ok: true, count: 3 });
+    expect(result).toEqual({ ok: true, count: 3, unreadable: [] });
     expect(fake.filtersFor("application_messages", "eq").map((f) => [f.col, f.val])).toEqual([
       ["member_id", MEMBER],
     ]);
@@ -311,7 +311,7 @@ describe("the unread badges", () => {
   it("counts only member questions for ABCAC's badge", async () => {
     const sb = client(() => ({ data: null, error: null, count: 7 }));
     const result = await countUnreadForAdmin(sb);
-    expect(result).toEqual({ ok: true, count: 7 });
+    expect(result).toEqual({ ok: true, count: 7, unreadable: [] });
     // EQ this time: an admin reply is not work waiting on the administrator.
     expect(fake.filtersFor("application_messages", "eq").map((f) => [f.col, f.val])).toEqual([
       ["author_role", "member"],
@@ -324,7 +324,7 @@ describe("the unread badges", () => {
 
   it("reads a null count as zero, and a failure as a failure", async () => {
     const ok = client(() => ({ data: null, error: null }));
-    expect(await countUnreadForAdmin(ok)).toEqual({ ok: true, count: 0 });
+    expect(await countUnreadForAdmin(ok)).toEqual({ ok: true, count: 0, unreadable: [] });
 
     const warn = vi.spyOn(console, "error").mockImplementation(() => {});
     const broken = client(() => ({ data: null, error: { message: "boom" } }));

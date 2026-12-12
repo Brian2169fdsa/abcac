@@ -18,6 +18,11 @@
  *   through `logAndMask` and no further. An empty thread and an unreadable one
  *   are different answers, and a caller cannot confuse them.
  *
+ *   Each read result also carries `unreadable: string[]` — the tables whose
+ *   read did not answer, ALWAYS present and `[]` when they all did. See
+ *   `ThreadReadReport`: it is never optional, because a field a caller can
+ *   forget to read defaults to "probably fine".
+ *
  * WHY A WRITE ASKS FOR ITS ROW BACK
  *   A PostgREST UPDATE that matches nothing is not an error. So `markThreadRead`
  *   asks which ids it actually stamped and says plainly when it stamped fewer
@@ -29,6 +34,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { logAndMask } from "@/lib/member-safe-error";
 import {
   APPLICATION_MESSAGE_SELECT,
+  APPLICATION_MESSAGES_TABLE,
   clampThreadBody,
   subjectInsertColumns,
   THREAD_PAGE_LIMIT,
@@ -51,9 +57,42 @@ export const THREAD_READ_STAMP_ERROR =
   "Some of these messages could not be marked as read, so the unread count above may still include them.";
 export const THREAD_EMPTY_BODY_ERROR = "Write your message first.";
 
-export type ListThreadResult =
-  | { ok: true; messages: ThreadMessageRow[] }
-  | { ok: false; error: string };
+/**
+ * What a STAFF screen reads when the thread could not be fetched.
+ *
+ * THREAD_LOAD_ERROR above is written for the member, and says "nothing you
+ * sent has been lost" — a sentence that makes no sense to the administrator,
+ * who sent nothing and is looking at what somebody else asked. Worse, it tells
+ * staff to refresh, which is the wrong instruction for the failure this repo
+ * expects first: migration 076 is unapplied, so refreshing never helps.
+ *
+ * The shape is ADMIN_LOAD_ERROR's (src/lib/admin-action-error.ts): say that
+ * the screen is showing nothing rather than everything, say in so many words
+ * that this is NOT a claim about the record, and point at the log. A console
+ * that quietly shows an empty thread on a record a member is waiting on is the
+ * failure this sentence exists to prevent.
+ */
+export const THREAD_LOAD_ERROR_STAFF =
+  "The messages on this record could not be read just now, so this panel is showing nothing rather than "
+  + "everything. This is not a statement that the member has asked nothing — reload the page before acting "
+  + "on it, and see the server log for the detail.";
+
+/**
+ * The tables whose read did not answer.
+ *
+ * ALWAYS PRESENT, and `[]` when every read answered. Never optional: an
+ * optional field is one a caller can forget to look at, and the default
+ * reading of a missing field is "probably fine" — which is the exact mistake
+ * this whole file exists to stop. `ok` already discriminates, and this is the
+ * machine-readable half of the same answer: a caller that wants to know WHICH
+ * read failed, or to log it, does not have to parse a sentence written for a
+ * person. The admin detail pages branch on it rather than on `ok`, so it is
+ * load-bearing and not decoration.
+ */
+export type ThreadReadReport = { unreadable: string[] };
+
+export type ListThreadResult = ThreadReadReport &
+  ({ ok: true; messages: ThreadMessageRow[] } | { ok: false; error: string });
 
 export type PostThreadResult =
   | { ok: true; message: ThreadMessageRow }
@@ -70,7 +109,8 @@ export type MarkReadResult = {
   error: string | null;
 };
 
-export type UnreadCountResult = { ok: true; count: number } | { ok: false; error: string };
+export type UnreadCountResult = ThreadReadReport &
+  ({ ok: true; count: number } | { ok: false; error: string });
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Read
@@ -102,9 +142,13 @@ export async function listThreadMessages(
     .limit(THREAD_PAGE_LIMIT);
 
   if (error) {
-    return { ok: false, error: logAndMask("application-threads:list", error, THREAD_LOAD_ERROR) };
+    return {
+      ok: false,
+      error: logAndMask("application-threads:list", error, THREAD_LOAD_ERROR),
+      unreadable: [APPLICATION_MESSAGES_TABLE],
+    };
   }
-  return { ok: true, messages: (data ?? []) as unknown as ThreadMessageRow[] };
+  return { ok: true, messages: (data ?? []) as unknown as ThreadMessageRow[], unreadable: [] };
 }
 
 /**
@@ -150,9 +194,13 @@ export async function countUnreadForMember(
   const { count, error } = await scoped;
 
   if (error) {
-    return { ok: false, error: logAndMask("application-threads:unread-member", error, THREAD_LOAD_ERROR) };
+    return {
+      ok: false,
+      error: logAndMask("application-threads:unread-member", error, THREAD_LOAD_ERROR),
+      unreadable: [APPLICATION_MESSAGES_TABLE],
+    };
   }
-  return { ok: true, count: count ?? 0 };
+  return { ok: true, count: count ?? 0, unreadable: [] };
 }
 
 /**
@@ -167,9 +215,13 @@ export async function countUnreadForAdmin(sb: SupabaseClient): Promise<UnreadCou
     .is("read_by_admin_at", null);
 
   if (error) {
-    return { ok: false, error: logAndMask("application-threads:unread-admin", error, THREAD_LOAD_ERROR) };
+    return {
+      ok: false,
+      error: logAndMask("application-threads:unread-admin", error, THREAD_LOAD_ERROR),
+      unreadable: [APPLICATION_MESSAGES_TABLE],
+    };
   }
-  return { ok: true, count: count ?? 0 };
+  return { ok: true, count: count ?? 0, unreadable: [] };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

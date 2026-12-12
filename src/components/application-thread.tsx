@@ -21,6 +21,12 @@
  *   page's business, but when the page hands one down, this component says the
  *   thread could not be loaded rather than drawing an empty, reassuring panel —
  *   "no messages" and "we could not look" are different sentences.
+ *
+ *   And on the MEMBER side it does not stop at saying so. This panel is the
+ *   channel, so when the channel is what failed, a member is given the two
+ *   routes that do not go through it (see REACH_ABCAC_LOAD / REACH_ABCAC_POST).
+ *   The alternative is a member who asked ABCAC for help, was told to try
+ *   again, and waited.
  */
 
 import { useState } from "react";
@@ -28,6 +34,7 @@ import { Loader2, Send } from "lucide-react";
 import { ReadOnlyFieldset } from "@/components/admin/admin-capabilities";
 import { Button } from "@/components/ui/button";
 import { formatDateTime } from "@/lib/format";
+import { siteConfig } from "@/lib/site-config";
 import {
   THREAD_BODY_MAX,
   authorLabel,
@@ -50,6 +57,33 @@ const EMPTY_MEMBER =
   "No messages yet. Ask anything about this application — the administrator will answer here.";
 const EMPTY_ADMIN = "No messages yet on this record.";
 
+/**
+ * WHERE A MEMBER GOES WHEN THIS PANEL IS THE THING THAT IS BROKEN.
+ *
+ * Every other read failure in the portal can say "refresh in a moment", because
+ * the member has somewhere else to be. This panel cannot: it IS how they reach
+ * ABCAC about this record, and the failure this repo expects first is migration
+ * 076 being unapplied — under which refreshing never works, and "please try
+ * again" is a loop with a person in it. So a member who cannot be shown their
+ * thread, or whose message could not be stored, is given the two channels that
+ * do not depend on this table at all.
+ *
+ * Composed from `siteConfig.contact` rather than typed out, so the portal
+ * cannot start quoting a number the footer has stopped using.
+ *
+ * Shown to the MEMBER only. The administrator is ABCAC and does not need to be
+ * told how to email it; the staff screens carry their own sentence
+ * (THREAD_LOAD_ERROR_STAFF), which points at the server log instead.
+ */
+const REACH_ABCAC_LOAD =
+  `This is a problem at our end, not with your application. If you need an answer now, `
+  + `email ${siteConfig.contact.email} or call ${siteConfig.contact.phone} and the administrator `
+  + `will pick it up there.`;
+const REACH_ABCAC_POST =
+  `Nothing was stored, so the administrator cannot see it yet. Your text is still in the box — `
+  + `if sending keeps failing, do not retype it here: email ${siteConfig.contact.email} or call `
+  + `${siteConfig.contact.phone} instead.`;
+
 export function ApplicationThread({
   messages,
   side,
@@ -60,6 +94,12 @@ export function ApplicationThread({
   const [body, setBody] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [sent, setSent] = useState(false);
+  // Separate from `error` on purpose. "Write your message first." is a failure
+  // too, and appending "email ABCAC" to it would send somebody to the phone
+  // over an empty textarea. This flag is set ONLY where the store refused a
+  // message that had text in it — the case where the member has done everything
+  // right and the portal still has nothing to show the administrator.
+  const [postFailed, setPostFailed] = useState(false);
   // An explicit flag rather than useTransition: React 18 ends a transition's
   // pending state at the first await, so the button would stop saying "Sending"
   // while the post was still in flight — and a member would press it twice.
@@ -69,6 +109,7 @@ export function ApplicationThread({
     event.preventDefault();
     const text = body.trim();
     setSent(false);
+    setPostFailed(false);
     if (!text) {
       setError("Write your message first.");
       return;
@@ -86,6 +127,7 @@ export function ApplicationThread({
         return;
       }
       setError(result.error);
+      setPostFailed(true);
     } finally {
       setPending(false);
     }
@@ -109,9 +151,10 @@ export function ApplicationThread({
       )}
 
       {loadError ? (
-        <p className="mt-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-          {loadError}
-        </p>
+        <div className="mt-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          <p>{loadError}</p>
+          {side === "member" && <p className="mt-2">{REACH_ABCAC_LOAD}</p>}
+        </div>
       ) : messages.length === 0 ? (
         <p className="mt-4 rounded-lg border border-dashed border-line bg-bg px-4 py-6 text-center text-sm text-muted">
           {side === "member" ? EMPTY_MEMBER : EMPTY_ADMIN}
@@ -177,6 +220,9 @@ export function ApplicationThread({
           className="mt-2 w-full rounded-lg border border-line bg-bg px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
         />
         {error && <p className="mt-2 text-sm font-semibold text-red-600">{error}</p>}
+        {postFailed && side === "member" && (
+          <p className="mt-2 text-sm text-amber-900">{REACH_ABCAC_POST}</p>
+        )}
         {sent && !error && (
           <p className="mt-2 text-sm font-semibold text-success">
             {side === "member"

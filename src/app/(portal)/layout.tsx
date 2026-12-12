@@ -42,18 +42,32 @@ export default async function PortalLayout({ children }: { children: React.React
   let notificationsUnavailable = false;
   let restricted = false;
   let approval: AccountApprovalNotice | null = null;
-  // `undefined` while nobody has offered a count (a signed-out shell, or a
-  // thrown fault below), `null` when the count was attempted and FAILED, a
-  // number otherwise. The sidebar draws those three states differently; see
-  // NavBadge in portal-sidebar.tsx. It is NOT initialised to 0, because 0 is a
-  // claim — "no replies are waiting" — and this layout has not checked yet.
+  // `undefined` while nobody has offered a count (a SIGNED-OUT shell), `null`
+  // when the count was attempted and could not be had, a number otherwise. The
+  // sidebar draws those three states differently; see NavBadge in
+  // portal-sidebar.tsx. It is NOT initialised to 0, because 0 is a claim — "no
+  // replies are waiting" — and this layout has not checked yet.
+  //
+  // `undefined` USED TO COVER A THROWN FAULT TOO, and that was wrong for a
+  // signed-in member: NavBadge draws nothing for `undefined`, so a portal that
+  // could not reach Supabase at all looked exactly like a portal with no
+  // replies waiting — the same false reassurance the resolved-error path was
+  // fixed to stop making. The catch below now reports `null` for a member it
+  // was asked about, so the badge shows a dash either way. `seenMember` is what
+  // tells the two apart; it must NOT be inferred from `userId`, which is read
+  // inside the try and may itself be what threw.
   let applicationThreadUnread: number | null | undefined = undefined;
   let testingThreadUnread: number | null | undefined = undefined;
+  let seenMember = false;
 
   try {
     // The middleware already validated the session; read the id from its header
     // rather than calling getUser() here (avoids a per-request token refresh).
     const userId = optionalUserId();
+    // Recorded BEFORE the client is built, because building it is one of the
+    // things that can throw: the catch has to know it was serving a signed-in
+    // member even when nothing after this line ran.
+    seenMember = Boolean(userId);
     const supabase = createSupabaseServerClient();
 
     if (userId) {
@@ -151,6 +165,13 @@ export default async function PortalLayout({ children }: { children: React.React
     // just as unread, so the chrome says the same thing rather than falling
     // back to an unspoken "approved".
     logAndMask("portal/layout", error, MEMBER_LOAD_ERROR);
+    // A thrown fault left the thread counts unknown, not zero. For a signed-in
+    // member that is a dash; for a signed-out shell there is nothing to count
+    // and nothing to say, so `undefined` stands.
+    if (seenMember) {
+      applicationThreadUnread = applicationThreadUnread ?? null;
+      testingThreadUnread = testingThreadUnread ?? null;
+    }
     const state = accountApprovalState(null, {
       approvalRequired: approvalRequired(process.env.PORTAL_ACCOUNT_APPROVAL_REQUIRED),
       profileReadFailed: true,
