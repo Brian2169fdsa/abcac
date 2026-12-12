@@ -17,7 +17,11 @@ import {
   CERT_EXTENSION_YEARS,
 } from "@/lib/automation/workflows/certificate-issuance";
 import { reciprocityRule } from "@/lib/automation/workflows/reciprocity";
-import { refundVoidRule } from "@/lib/automation/workflows/refund-void";
+import {
+  refundVoidRule,
+  recordRefundVoidIntent,
+  resolveRefundVoidRun,
+} from "@/lib/automation/workflows/refund-void";
 import { REGISTRY } from "@/lib/automation/registry";
 import {
   sweepPaymentReconciliation,
@@ -302,6 +306,45 @@ describe("refundVoidRule", () => {
     expect(r?.tier).toBe("escalate");
     expect(r?.action).toBeUndefined();
     expect(r?.anomalies).toContain("not_found");
+  });
+});
+
+// ── refund_void ad-hoc human-gate records (admin refund console path) ─────────
+describe("refund_void human-gate records", () => {
+  it("records an escalated run with no staged action", async () => {
+    const c = client((t, op) => (t === "automation_runs" && op === "insert" ? { data: { id: "run-9" } } : { data: null }));
+    const runId = await recordRefundVoidIntent(c.client, {
+      entityType: "payment",
+      entityId: "pay-1",
+      memberId: "m1",
+      summary: "Admin refund of 150.00 USD",
+      anomalies: ["partial_refund"],
+    });
+    expect(runId).toBe("run-9");
+    const ins = c.callsFor("automation_runs", "insert")[0];
+    expect(ins.payload).toMatchObject({
+      workflow: "refund_void",
+      entity_type: "payment",
+      entity_id: "pay-1",
+      member_id: "m1",
+      tier: "escalate",
+      rule_version: "refund-1",
+      staged_action: null,
+      anomaly_flags: ["partial_refund"],
+      status: "escalated",
+    });
+  });
+
+  it("closes the run with the approving admin, and no-ops without a run id", async () => {
+    const c = client(() => ({ data: null }));
+    await resolveRefundVoidRun(c.client, "run-9", "admin1", "approved");
+    const upd = c.callsFor("automation_runs", "update")[0];
+    expect(upd.payload).toMatchObject({ status: "approved", resolved_by: "admin1" });
+    expect(upd.filters).toContainEqual({ col: "id", val: "run-9" });
+
+    const c2 = client(() => ({ data: null }));
+    await resolveRefundVoidRun(c2.client, null, "admin1", "failed");
+    expect(c2.calls).toHaveLength(0);
   });
 });
 

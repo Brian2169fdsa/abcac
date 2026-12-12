@@ -19,6 +19,48 @@ const MEMBER_PAGE = (memberId: string) => `/admin/members/${memberId}`;
 const INVOICE_STATUSES = ["paid", "unpaid", "void"] as const;
 type InvoiceStatus = (typeof INVOICE_STATUSES)[number];
 
+/**
+ * Invoice statuses that are closed out and must never be charged or re-priced.
+ * `public.invoices.status` is free-text TEXT (001_initial_schema), so every
+ * spelling the codebase recognises is covered — this control writes "void",
+ * while /account/invoices and the status chip also tolerate
+ * voided/canceled/cancelled, and "refunded" is a documented invoice state
+ * (src/lib/renewals.ts). Mirrors the identical set in
+ * src/app/api/stripe/invoice-checkout/route.ts, which refuses a Checkout
+ * session for the same statuses.
+ */
+const NON_PAYABLE_INVOICE_STATUSES = new Set([
+  "void",
+  "voided",
+  "canceled",
+  "cancelled",
+  "refunded",
+]);
+
+function isNonPayableInvoiceStatus(status: unknown): boolean {
+  return NON_PAYABLE_INVOICE_STATUSES.has(String(status ?? "").trim().toLowerCase());
+}
+
+/**
+ * Read an invoice's current status, scoped by id AND member_id. Returns
+ * `undefined` when the row does not exist for that member.
+ */
+async function readInvoiceStatus(
+  admin: ReturnType<typeof createSupabaseAdminClient>,
+  memberId: string,
+  id: string,
+): Promise<string | null | undefined> {
+  const { data } = await admin
+    .from("invoices")
+    .select("status")
+    .eq("id", id)
+    .eq("member_id", memberId)
+    .maybeSingle();
+  const row = data as { status?: string | null } | null;
+  if (!row) return undefined;
+  return row.status ?? null;
+}
+
 const DOCUMENTS_BUCKET = "member-documents";
 
 /** Re-read the caller from the cookie session. Returns the user id + role. */
@@ -43,6 +85,12 @@ async function requireCaller(): Promise<
  * Set an invoice's status to a MANUAL state (paid | unpaid | void). ADMIN-GATED.
  * Stamps `paid_at` when moving to "paid" and clears it otherwise so the member's
  * billing view stays consistent. Scoped by id AND member_id. No Stripe involved.
+ *
+ * A voided / cancelled / refunded invoice is CLOSED: it can be reopened to
+ * "unpaid" (the recovery path for a mistaken void) but can never be marked
+ * "paid" straight from a closed state — that would record money the office
+ * never took, and it is the same resurrection that the automation registry's
+ * mark_invoice_paid refuses with "state_moved".
  */
 export async function setInvoiceStatus(
   memberId: string,
@@ -59,6 +107,13 @@ export async function setInvoiceStatus(
   if (!isAdminRole(caller.role)) return { ok: false, error: "forbidden" };
 
   const admin = createSupabaseAdminClient();
+
+  const current = await readInvoiceStatus(admin, memberId, id);
+  if (current === undefined) return { ok: false, error: "invoice_not_found" };
+  if (status === "paid" && isNonPayableInvoiceStatus(current)) {
+    return { ok: false, error: "invoice_not_payable" };
+  }
+
   const { error } = await admin
     .from("invoices")
     .update({ status, paid_at: status === "paid" ? new Date().toISOString() : null })
@@ -91,6 +146,9 @@ type InvoiceFields = {
  * Edit an invoice's amount and/or description. ADMIN-GATED. `amount` is dollars
  * and is stored as integer cents. Only provided fields are patched; a non-empty
  * patch is required. Scoped by id AND member_id.
+ *
+ * A voided / cancelled / refunded invoice is closed and cannot be re-priced —
+ * reopen it to "unpaid" first if it really is still owed.
  */
 export async function updateInvoice(
   memberId: string,
@@ -117,6 +175,13 @@ export async function updateInvoice(
   if (!isAdminRole(caller.role)) return { ok: false, error: "forbidden" };
 
   const admin = createSupabaseAdminClient();
+
+  const current = await readInvoiceStatus(admin, memberId, id);
+  if (current === undefined) return { ok: false, error: "invoice_not_found" };
+  if (isNonPayableInvoiceStatus(current)) {
+    return { ok: false, error: "invoice_not_payable" };
+  }
+
   const { error } = await admin
     .from("invoices")
     .update(patch)

@@ -43,20 +43,52 @@ function req(body: unknown): Request {
 
 const PAYMENT_FORM = { firstName: "Jamie", lastName: "Counselor", email: "jamie@example.com", phone: "480-555-1212" };
 
-function fakeAdminClient() {
-  const calls: { table: string; op: string; payload: unknown }[] = [];
+/**
+ * Admin (service-role) client fake.
+ *
+ * `paidLinkedRecordIds` lists linked_record_ids that already have a settled
+ * (status "paid") payment_submissions row, which is what the route's duplicate
+ * guard looks for. The fake keys off the recorded .eq() filters so one test can
+ * have app-old paid while app-new is not.
+ */
+function fakeAdminClient(opts: { paidLinkedRecordIds?: string[] } = {}) {
+  const paid = new Set(opts.paidLinkedRecordIds ?? []);
+  const calls: { table: string; op: string; payload: unknown; filters: Array<{ col: string; val: unknown }> }[] = [];
   return {
     calls,
     from(table: string) {
       const builder: Record<string, unknown> = {};
-      builder.insert = (payload: unknown) => { calls.push({ table, op: "insert", payload }); return builder; };
-      builder.update = (payload: unknown) => { calls.push({ table, op: "update", payload }); return builder; };
-      builder.select = () => builder;
-      builder.eq = () => builder;
+      const filters: Array<{ col: string; val: unknown }> = [];
+      let op = "select";
+      let payload: unknown;
+      let recorded = false;
+      const record = (nextOp: string, nextPayload?: unknown) => {
+        if (!recorded) { op = nextOp; payload = nextPayload; recorded = true; calls.push({ table, op, payload, filters }); }
+        return builder;
+      };
+      builder.insert = (p: unknown) => record("insert", p);
+      builder.update = (p: unknown) => record("update", p);
+      builder.select = (p?: unknown) => record("select", p);
+      builder.eq = (col: string, val: unknown) => { filters.push({ col, val }); return builder; };
       builder.single = async () => ({ data: { id: "ps-1" }, error: null });
+      // Duplicate-payment lookup: .select("id").eq(...).limit(1) -> rows array.
+      builder.limit = async () => {
+        if (table !== "payment_submissions") return { data: [], error: null };
+        const linked = filters.find((f) => f.col === "linked_record_id")?.val;
+        const wantsPaid = filters.some((f) => f.col === "status" && f.val === "paid");
+        return { data: wantsPaid && paid.has(String(linked)) ? [{ id: "ps-settled" }] : [], error: null };
+      };
       return builder;
     },
   };
+}
+
+/** The duplicate-guard lookups the route ran, for scoping assertions. */
+function duplicateLookups(admin: ReturnType<typeof fakeAdminClient>) {
+  return admin.calls.filter(
+    (c) => c.table === "payment_submissions" && c.op === "select"
+      && c.filters.some((f) => f.col === "status" && f.val === "paid"),
+  );
 }
 
 // A chainable supabase builder whose terminal methods resolve to { data }.
@@ -394,6 +426,94 @@ describe("POST /api/stripe/checkout", () => {
     expect(arg.metadata.form_type).toBe("general_payment");
     expect(arg.metadata.member_id).toBe("member-1");
     expect(arg.metadata.note).toBe("keep me");
+  });
+
+  // --- duplicate-payment guard -------------------------------------------
+  // The three workflow flows that settle a single record exactly once must not
+  // produce a second Checkout session once that record is paid.
+
+  it("refuses a second reciprocity transfer fee when the request is already paid", async () => {
+    serverClient = fakeProfileClient({
+      user: { id: "user-1", email: "m@example.com" },
+      profile: { stripe_customer_id: null, first_name: "Morgan", last_name: "Lee", email: "m@example.com", phone: "4805551212" } as any,
+      reciprocityRequest: { id: "rr-9", member_id: "user-1", direction: "out_of_az", credential: "CADAC", destination: "Nevada", status: "submitted", payment_status: "paid" },
+    });
+    const res = await POST(req({ slug: "initial-cert", reciprocityRequestId: "rr-9" }));
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: "already_paid" });
+    expect(sessionsCreate).not.toHaveBeenCalled();
+    expect(adminClient.calls.find((c) => c.table === "payment_submissions" && c.op === "insert")).toBeUndefined();
+  });
+
+  it("refuses a reciprocity transfer fee that already has a settled payment submission", async () => {
+    serverClient = fakeProfileClient({
+      user: { id: "user-1", email: "m@example.com" },
+      profile: { stripe_customer_id: null, first_name: "Morgan", last_name: "Lee", email: "m@example.com", phone: "4805551212" } as any,
+      reciprocityRequest: { id: "rr-9", member_id: "user-1", direction: "out_of_az", credential: "CADAC", destination: "Nevada", status: "submitted", payment_status: "pending" },
+    });
+    adminClient = fakeAdminClient({ paidLinkedRecordIds: ["rr-9"] });
+    const res = await POST(req({ slug: "initial-cert", reciprocityRequestId: "rr-9" }));
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: "already_paid" });
+    expect(sessionsCreate).not.toHaveBeenCalled();
+    const lookup = duplicateLookups(adminClient)[0];
+    expect(lookup.filters).toContainEqual({ col: "linked_record_type", val: "reciprocity_requests" });
+    expect(lookup.filters).toContainEqual({ col: "linked_record_id", val: "rr-9" });
+    expect(lookup.filters).toContainEqual({ col: "member_id", val: "user-1" });
+  });
+
+  it("refuses a second certification-sync purchase for the same sync request", async () => {
+    getProductBySlug.mockReturnValue({ ...PRODUCT, slug: "certification-sync", name: "Certification Sync", category: "Service" });
+    serverClient = fakeProfileClient({
+      user: { id: "member-1", email: "jamie@example.com" },
+      syncApplication: { id: "sync-1", member_id: "member-1", app_type: "cert_sync", cert_type: "Multiple credentials", status: "submitted", member_notes: "{}" },
+    });
+    adminClient = fakeAdminClient({ paidLinkedRecordIds: ["sync-1"] });
+    const res = await POST(req({ slug: "certification-sync", syncApplicationId: "sync-1", quantity: 6 }));
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: "already_paid" });
+    expect(sessionsCreate).not.toHaveBeenCalled();
+    const lookup = duplicateLookups(adminClient)[0];
+    expect(lookup.filters).toContainEqual({ col: "linked_record_type", val: "applications" });
+    expect(lookup.filters).toContainEqual({ col: "linked_record_id", val: "sync-1" });
+  });
+
+  it("refuses a second application-packet fee for the same application", async () => {
+    getProductBySlug.mockReturnValue({ ...PRODUCT, slug: "initial-certification-full-application-exam-fee" });
+    serverClient = fakeProfileClient({
+      user: { id: "member-1", email: "jamie@example.com" },
+      syncApplication: { id: "app-9", app_type: "initial", cert_type: "CAC", status: "submitted" },
+    });
+    adminClient = fakeAdminClient({ paidLinkedRecordIds: ["app-9"] });
+    const res = await POST(req({ slug: "initial-certification-full-application-exam-fee", applicationId: "app-9" }));
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: "already_paid" });
+    expect(sessionsCreate).not.toHaveBeenCalled();
+  });
+
+  it("still allows a packet fee for a NEW application when an older one was paid", async () => {
+    // A renewal filed in a later cycle (or another CEU workshop) is a new
+    // applications row, so the guard must not block it.
+    getProductBySlug.mockReturnValue({ ...PRODUCT, slug: "certification-renewal-2-year-credential-renewal-fee", category: "Renewal" });
+    serverClient = fakeProfileClient({
+      user: { id: "member-1", email: "jamie@example.com" },
+      syncApplication: { id: "app-new", app_type: "renewal", cert_type: "CAC", status: "submitted" },
+    });
+    adminClient = fakeAdminClient({ paidLinkedRecordIds: ["app-old"] });
+    const res = await POST(req({ slug: "certification-renewal-2-year-credential-renewal-fee", applicationId: "app-new" }));
+    expect(res.status).toBe(200);
+    expect(sessionsCreate).toHaveBeenCalled();
+  });
+
+  it("never duplicate-guards a repeatable catalog item with no linked record", async () => {
+    // Printed certificate copies and other ad-hoc purchases must stay buyable
+    // again and again — they carry no linked record, so the guard never runs.
+    getProductBySlug.mockReturnValue({ ...PRODUCT, slug: "printed-certificate-copy", name: "Printed certificate copy", category: "Service" });
+    adminClient = fakeAdminClient({ paidLinkedRecordIds: ["anything"] });
+    const res = await POST(req({ slug: "printed-certificate-copy" }));
+    expect(res.status).toBe(200);
+    expect(sessionsCreate).toHaveBeenCalled();
+    expect(duplicateLookups(adminClient)).toHaveLength(0);
   });
 
   it("returns 500 checkout_failed when Stripe throws", async () => {

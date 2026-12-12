@@ -13,6 +13,7 @@ import { formatCents } from "@/lib/format";
 import type { DispatchInput, RuleResult } from "../types";
 
 export const REFUND_VOID_RULE_VERSION = "refund-1";
+export const REFUND_VOID_WORKFLOW = "refund_void";
 
 interface InvoiceRow {
   id: string;
@@ -59,4 +60,85 @@ export async function refundVoidRule(
       `Refund/void intent on invoice ${num} (${amount}, status ${inv.status ?? "unknown"}${paid}). ` +
       `Refunds and voids are never automated — human decision required.`,
   };
+}
+
+// ── Ad-hoc human-gate records ────────────────────────────────────────────────
+//
+// There is no sweep and no registry executor for this workflow, so a refund is
+// only ever issued by a human in the admin console. These two helpers give that
+// human path the SAME run history and approval semantics the engine uses:
+//
+//   recordRefundVoidIntent()  → an `escalated` run, tier "escalate" (what the
+//                               rule above always returns), written BEFORE the
+//                               money moves, so a crash mid-refund still leaves
+//                               a visible escalation in the console.
+//   resolveRefundVoidRun()    → closes that run "approved" (with resolved_by =
+//                               the admin who signed off) or "failed".
+//
+// They write automation_runs directly — NOT through dispatch() — because this is
+// an ad-hoc, human-initiated record: the workflow's `enabled` kill switch and the
+// global pause exist to stop the engine acting on its own, and must never block
+// or silently swallow a staff member's refund decision.
+
+export interface RefundVoidIntent {
+  entityType: "payment" | "invoice";
+  entityId: string;
+  memberId?: string | null;
+  summary: string;
+  anomalies?: string[];
+}
+
+/**
+ * Record an escalated refund/void run. Best-effort: returns the run id, or null
+ * when the insert fails — the audit record must never block the human decision.
+ */
+export async function recordRefundVoidIntent(
+  admin: SupabaseClient,
+  intent: RefundVoidIntent,
+): Promise<string | null> {
+  try {
+    const { data } = await admin
+      .from("automation_runs")
+      .insert({
+        workflow: REFUND_VOID_WORKFLOW,
+        entity_type: intent.entityType,
+        entity_id: intent.entityId,
+        member_id: intent.memberId ?? null,
+        tier: "escalate",
+        rule_version: REFUND_VOID_RULE_VERSION,
+        staged_action: null, // never an action — no refund executor exists
+        anomaly_flags: intent.anomalies ?? [],
+        summary: intent.summary,
+        status: "escalated",
+      })
+      .select("id")
+      .maybeSingle();
+    return (data as { id?: string } | null)?.id ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Close an escalated refund/void run once the human has acted. Best-effort. */
+export async function resolveRefundVoidRun(
+  admin: SupabaseClient,
+  runId: string | null,
+  resolvedBy: string,
+  outcome: "approved" | "failed",
+  summary?: string,
+): Promise<void> {
+  if (!runId) return;
+  try {
+    await admin
+      .from("automation_runs")
+      .update({
+        status: outcome,
+        resolved_by: resolvedBy,
+        resolved_at: new Date().toISOString(),
+        ...(summary ? { summary } : {}),
+      })
+      .eq("id", runId);
+  } catch {
+    /* best-effort */
+  }
 }

@@ -39,6 +39,49 @@ const RESERVED_METADATA_KEYS = new Set([
   "portal_return_path",
 ]);
 
+/**
+ * Has this member already PAID for this exact workflow record?
+ *
+ * Settled checkouts land in `payment_submissions` with status "paid" (the
+ * Stripe webhook's markPaymentSubmissionPaid), keyed by the
+ * linked_record_type / linked_record_id pair this route writes below. A paid
+ * row for the same pair means a second Checkout session would be a second
+ * charge for the same thing.
+ *
+ * Deliberately keyed on the LINKED RECORD, never on the product slug, so the
+ * legitimately repeatable purchases stay repeatable: printed certificate copies
+ * and other ad-hoc catalog items carry no linked record at all and never reach
+ * this check, while a further CEU workshop endorsement or a renewal in a later
+ * cycle is filed as a NEW applications row, i.e. a new linked_record_id. Only
+ * the three flows that settle one record exactly once — reciprocity transfer,
+ * certification sync, application packet fee — call this.
+ *
+ * Fails OPEN on a query error: a Supabase hiccup must not block a member who
+ * has genuinely not paid yet. The duplicate is a billing annoyance; a hard
+ * block on the happy path is a support ticket.
+ */
+async function hasPaidSubmissionForRecord(
+  admin: ReturnType<typeof createSupabaseAdminClient>,
+  memberId: string,
+  linkedRecordType: string,
+  linkedRecordId: string,
+): Promise<boolean> {
+  try {
+    const { data } = await admin
+      .from("payment_submissions")
+      .select("id")
+      .eq("member_id", memberId)
+      .eq("linked_record_type", linkedRecordType)
+      .eq("linked_record_id", linkedRecordId)
+      .eq("status", "paid")
+      .limit(1);
+    if (Array.isArray(data)) return data.length > 0;
+    return Boolean(data);
+  } catch {
+    return false;
+  }
+}
+
 export async function POST(req: Request) {
   if (!paymentsEnabled) return NextResponse.json({ error: "payments_paused" }, { status: 503 });
   if (!isStripeConfigured) return NextResponse.json({ error: "payments_not_configured" }, { status: 503 });
@@ -113,6 +156,14 @@ export async function POST(req: Request) {
     if (!memberId) return NextResponse.json({ error: "authentication_required" }, { status: 401 });
     const { data } = await supabase.from("reciprocity_requests").select("id,member_id,direction,credential,destination,status,payment_status").eq("id", parsed.reciprocityRequestId).eq("member_id", memberId).maybeSingle();
     if (!data) return NextResponse.json({ error: "reciprocity_request_not_found" }, { status: 404 });
+    // One IC&RC transfer request, one $150 fee. The request's own payment_status
+    // (set by the webhook) and a settled payment_submission both mean paid.
+    if (data.payment_status === "paid") {
+      return NextResponse.json({ error: "already_paid" }, { status: 409 });
+    }
+    if (await hasPaidSubmissionForRecord(admin, memberId, "reciprocity_requests", data.id)) {
+      return NextResponse.json({ error: "already_paid" }, { status: 409 });
+    }
     slug = "icrc-reciprocity-transfer";
     formType = "reciprocity_request";
     linkedRecordType = "reciprocity_requests";
@@ -133,6 +184,11 @@ export async function POST(req: Request) {
       if (!memberId) return NextResponse.json({ error: "authentication_required" }, { status: 401 });
       const { data } = await supabase.from("applications").select("id,member_id,app_type,cert_type,status,member_notes").eq("id", syncApplicationId).eq("member_id", memberId).eq("app_type", "cert_sync").maybeSingle();
       if (!data) return NextResponse.json({ error: "sync_request_not_found" }, { status: 404 });
+      // One cert-sync request, one sync purchase. A member who needs more
+      // months files a new sync request rather than re-paying this one.
+      if (await hasPaidSubmissionForRecord(admin, memberId, "applications", data.id)) {
+        return NextResponse.json({ error: "already_paid" }, { status: 409 });
+      }
       formType = "certification_sync";
       linkedRecordType = "applications";
       linkedRecordId = data.id;
@@ -153,6 +209,12 @@ export async function POST(req: Request) {
       const { data } = await supabase.from("applications").select("id,app_type,cert_type,status")
         .eq("id", parsed.applicationId).eq("member_id", memberId).maybeSingle();
       if (!data) return NextResponse.json({ error: "application_not_found" }, { status: 404 });
+      // One application packet, one packet fee. A renewal in a later cycle or a
+      // further CEU workshop is a NEW applications row, so it is not blocked
+      // here — only re-paying the fee for THIS application is.
+      if (await hasPaidSubmissionForRecord(admin, memberId, "applications", data.id)) {
+        return NextResponse.json({ error: "already_paid" }, { status: 409 });
+      }
       formType = "application_fee";
       linkedRecordType = "applications";
       linkedRecordId = data.id;

@@ -6,6 +6,27 @@ import { createSupabaseServerClient, createSupabaseAdminClient } from "@/lib/sup
 
 export const runtime = "nodejs";
 
+/**
+ * Invoice statuses that staff have closed out — these must NEVER be charged.
+ * `public.invoices.status` is free-text TEXT (001_initial_schema, default
+ * 'unpaid'), so every spelling this codebase recognises is covered: the admin
+ * member-detail control writes "void" (billing-actions.ts), the member-facing
+ * status chip and /account/invoices also tolerate voided/canceled/cancelled,
+ * and "refunded" is a documented invoice state (see src/lib/renewals.ts).
+ */
+const NON_PAYABLE_INVOICE_STATUSES = new Set([
+  "void",
+  "voided",
+  "canceled",
+  "cancelled",
+  "refunded",
+]);
+
+/** True when the invoice is closed out and can never be paid online. */
+function isNonPayableInvoiceStatus(status: unknown): boolean {
+  return NON_PAYABLE_INVOICE_STATUSES.has(String(status ?? "").trim().toLowerCase());
+}
+
 // Creates a Stripe Checkout Session to pay an admin-issued invoice.
 export async function POST(req: Request) {
   if (!paymentsEnabled) return NextResponse.json({ error: "payments_paused" }, { status: 503 });
@@ -32,8 +53,10 @@ export async function POST(req: Request) {
   if (!invoice) return NextResponse.json({ error: "invoice_not_found" }, { status: 404 });
   if (invoice.member_id !== user.id) return NextResponse.json({ error: "forbidden" }, { status: 403 });
   if (invoice.status === "paid") return NextResponse.json({ error: "already_paid" }, { status: 409 });
-  // Voided / cancelled invoices are closed by staff and must never be charged.
-  if (["void", "voided", "canceled", "cancelled"].includes(String(invoice.status ?? ""))) {
+  // A voided / cancelled / refunded invoice has been closed out by staff: it is
+  // not owed (/account/invoices excludes it from "amount due") and must never
+  // produce a working Checkout session.
+  if (isNonPayableInvoiceStatus(invoice.status)) {
     return NextResponse.json({ error: "invoice_not_payable" }, { status: 409 });
   }
 
