@@ -92,6 +92,13 @@ export function makeClient(
     builder.in = vi.fn(addFilter);
     builder.is = vi.fn(addFilter);
     builder.ilike = vi.fn(addFilter);
+    // PostgREST .not(column, operator, value) — three arguments, not two. It is
+    // recorded under the column with the value it compares against, so a test
+    // can assert on the column the caller excluded on. Without it a chain
+    // containing `.not(...)` threw "not is not a function" halfway through,
+    // which is NOT how supabase-js behaves and made the page under test fail
+    // for a reason that had nothing to do with the page.
+    builder.not = vi.fn((col: string, _operator: string, val: unknown) => addFilter(col, val));
     // PostgREST .or("a.is.null,b.gte.x") — recorded as a single { col: "or" }
     // filter so a test can assert on the clause the caller built.
     builder.or = vi.fn((clause: string) => addFilter("or", clause));
