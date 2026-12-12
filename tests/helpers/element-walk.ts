@@ -1,70 +1,70 @@
-// ABCAC — what a page would actually PRINT, collected from the element tree.
+// The one deep element walker this suite renders React trees with.
 //
-// Node environment, no jsdom, no react-testing-library (project rule). Server
-// components are async functions and panels are plain functions, so a test
-// calls them and walks the returned element tree for the strings a reader
-// would see.
+// ── Why this exists ─────────────────────────────────────────────────────────
+// Most of the page-level tests in this suite assert on what a member or an
+// administrator would SEE, by walking the element tree a server component
+// returned and collecting every string in it. Fourteen of them grew their own
+// copy of that walker, and every copy had the same hole: it descended through
+// `element.props` and nothing else. For an element whose `type` is a function —
+// `<MemberProgressPanel requirement={…} />`, `<ReceiptDownload payment={…} />`,
+// any of the cards a page is actually built from — that walks the PROPS and
+// never the component's output, so nothing the component itself prints is ever
+// seen.
 //
-// ── THE TRAP THIS MODULE EXISTS TO CLOSE ────────────────────────────────────
-// Several test files in this suite grew their own `printedStrings` walker, and
-// the shared shape of it stopped at any element with `props`: it walked the
-// PROPS and returned, never calling `element.type(element.props)`. So nothing
-// a CHILD component renders was ever seen. A whole-page
-// `expect(text).not.toContain("…")` written with that walker passes while the
-// page prints the string in full — the assertion proves nothing and looks
-// like it proves everything.
+// That is not a smaller assertion, it is a different one. `expect(text).toContain
+// ("Not yet met")` passes when the page hands the panel a requirement object
+// whose `label` happens to be that string, and fails to notice that the panel
+// prints something else entirely; `expect(text).not.toContain("does not exist")`
+// passes for every page whose leak is one component deeper than the walker
+// reached. A whole-page claim made with a props-only walker is decoration.
 //
-// `deepPrintedStrings` CALLS a function component and walks its output. Client
-// components that use hooks throw when called outside a renderer; those fall
-// back to the props walk, which is exactly what the shallow walker would have
-// done, so this is never weaker than the shallow one.
+// So an element whose `type` is a function is CALLED with its props and its
+// OUTPUT is walked. Lifted from the walker in
+// tests/admin-progress-panel-requirement-truth.test.ts, which has carried this
+// behaviour (and the group that pins it) since that file was written.
 //
-// ── THE SECOND TRAP: PROPS ARE NOT PRINTED TEXT ─────────────────────────────
-// Walking props means a value handed to a component as a prop lands in the
-// output whether or not anything renders it. Never assert that a page "prints"
-// something by matching a value that only ever reaches a component as a prop —
-// assert on a sentence the component itself writes, or render that component.
+// ── What it does with what it cannot render ─────────────────────────────────
+// Client components that use hooks throw when called outside a renderer, and
+// an async server component returns a promise the synchronous walker cannot
+// unwrap. Both degrade to the props walk — which is all the shallow walker ever
+// did — so this walker is never weaker than the one it replaces, and a
+// `<CheckoutForm amountCents={…} />` still contributes its props.
+//
+// `deepPrintedStringsAsync` is the same walk for a caller that can await: it
+// awaits an async component's output and walks that instead of degrading.
 
-/** Depth ceiling, so a cyclic or self-referential tree cannot hang a test. */
-const MAX_DEPTH = 60;
+type Element = { type?: unknown; props?: Record<string, unknown> };
 
 /**
- * The shallow walk: strings reachable through props, children never rendered.
- *
- * Exported only so a test can PROVE the deep walker sees something this one
- * does not. Do not write assertions with it.
+ * Calling a hook-using client component makes React log "Warning: Invalid hook
+ * call …" through `console.error` before it throws. That warning is an artefact
+ * of this walker, not of the page under test, and several files in this suite
+ * assert on exactly what a render logged — so it is dropped while a component
+ * is being invoked, and every other log still goes through to whatever
+ * `console.error` the test installed.
  */
-export function shallowPrintedStrings(node: unknown, out: string[] = [], depth = 0): string[] {
-  if (depth > MAX_DEPTH || node == null || typeof node === "boolean") return out;
-  if (typeof node === "string" || typeof node === "number") {
-    out.push(String(node));
-    return out;
+function invoke(type: (p: unknown) => unknown, props: unknown): unknown {
+  const original = console.error;
+  console.error = (...args: unknown[]) => {
+    if (typeof args[0] === "string" && args[0].includes("Invalid hook call")) return;
+    original(...args);
+  };
+  try {
+    return type(props);
+  } finally {
+    console.error = original;
   }
-  if (Array.isArray(node)) {
-    for (const child of node) shallowPrintedStrings(child, out, depth + 1);
-    return out;
-  }
-  if (typeof node === "object") {
-    const element = node as { props?: Record<string, unknown> };
-    if (element.props) {
-      for (const value of Object.values(element.props)) shallowPrintedStrings(value, out, depth + 1);
-      return out;
-    }
-    for (const value of Object.values(node as Record<string, unknown>)) {
-      if (typeof value !== "function") shallowPrintedStrings(value, out, depth + 1);
-    }
-  }
-  return out;
 }
 
+const isThenable = (value: unknown): value is Promise<unknown> =>
+  typeof value === "object" && value !== null && typeof (value as { then?: unknown }).then === "function";
+
 /**
- * Every string the tree would print, children rendered.
- *
- * An element whose `type` is a function is called and its output walked; a
- * throw (a hook outside a renderer, most often) degrades to the props walk.
+ * Every string the tree would print, child components RENDERED. Props are
+ * walked for anything that cannot be rendered (see the note above).
  */
 export function deepPrintedStrings(node: unknown, out: string[] = [], depth = 0): string[] {
-  if (depth > MAX_DEPTH || node == null || typeof node === "boolean") return out;
+  if (depth > 60 || node == null || typeof node === "boolean") return out;
   if (typeof node === "string" || typeof node === "number") {
     out.push(String(node));
     return out;
@@ -75,15 +75,17 @@ export function deepPrintedStrings(node: unknown, out: string[] = [], depth = 0)
   }
   if (typeof node !== "object") return out;
 
-  const element = node as { type?: unknown; props?: Record<string, unknown> };
+  const element = node as Element;
   if (element.props && typeof element.type === "function") {
     try {
-      const rendered = (element.type as (p: unknown) => unknown)(element.props);
-      return deepPrintedStrings(rendered, out, depth + 1);
+      const rendered = invoke(element.type as (p: unknown) => unknown, element.props);
+      if (!isThenable(rendered)) return deepPrintedStrings(rendered, out, depth + 1);
+      // An async server component: nothing to walk synchronously.
     } catch {
-      for (const value of Object.values(element.props)) deepPrintedStrings(value, out, depth + 1);
-      return out;
+      // Hooks outside a renderer, or anything else.
     }
+    for (const value of Object.values(element.props)) deepPrintedStrings(value, out, depth + 1);
+    return out;
   }
   if (element.props) {
     for (const value of Object.values(element.props)) deepPrintedStrings(value, out, depth + 1);
@@ -95,48 +97,65 @@ export function deepPrintedStrings(node: unknown, out: string[] = [], depth = 0)
   return out;
 }
 
-/** Collapse every run of whitespace, the way a sentence reads on screen. */
-export const normalizeSpace = (value: string) => value.replace(/\s+/g, " ").trim();
+/** `deepPrintedStrings`, awaiting async components instead of degrading. */
+export async function deepPrintedStringsAsync(
+  node: unknown,
+  out: string[] = [],
+  depth = 0,
+): Promise<string[]> {
+  if (depth > 60 || node == null || typeof node === "boolean") return out;
+  if (isThenable(node)) return deepPrintedStringsAsync(await node, out, depth + 1);
+  if (typeof node === "string" || typeof node === "number") {
+    out.push(String(node));
+    return out;
+  }
+  if (Array.isArray(node)) {
+    for (const child of node) await deepPrintedStringsAsync(child, out, depth + 1);
+    return out;
+  }
+  if (typeof node !== "object") return out;
 
-/**
- * The tree's text as one string, adjacent pieces joined.
- *
- * JSX splits a sentence across lines and expressions, so this is what a
- * `toContain` for a sentence has to run against.
- */
-export function deepCollapsed(node: unknown): string {
-  return normalizeSpace(deepPrintedStrings(node).join(""));
+  const element = node as Element;
+  if (element.props && typeof element.type === "function") {
+    try {
+      const rendered = await invoke(element.type as (p: unknown) => unknown, element.props);
+      return await deepPrintedStringsAsync(rendered, out, depth + 1);
+    } catch {
+      for (const value of Object.values(element.props)) {
+        await deepPrintedStringsAsync(value, out, depth + 1);
+      }
+      return out;
+    }
+  }
+  if (element.props) {
+    for (const value of Object.values(element.props)) {
+      await deepPrintedStringsAsync(value, out, depth + 1);
+    }
+    return out;
+  }
+  for (const value of Object.values(node as Record<string, unknown>)) {
+    if (typeof value !== "function") await deepPrintedStringsAsync(value, out, depth + 1);
+  }
+  return out;
 }
 
 /**
- * The same strings, kept APART by a separator.
- *
- * `deepCollapsed` joins with "" and so can manufacture a sentence out of two
- * unrelated neighbours — handy for reading a sentence, useless for proving one
- * is absent. Separator-joined output cannot do that, so an `not.toContain` is
- * safer here.
+ * What a reader SEES: adjacent text nodes concatenated, then every run of
+ * whitespace collapsed to one space. This is the form in which a sentence that
+ * JSX split around an interpolation ("1", " of these ", "2", " row", "s") is
+ * still a sentence.
  */
-export function deepSeparatorJoined(node: unknown, separator = " ␟ "): string {
-  return deepPrintedStrings(node)
-    .map((piece) => normalizeSpace(piece))
-    .filter((piece) => piece.length > 0)
-    .join(separator);
-}
+export const deepCollapsed = (node: unknown): string =>
+  deepPrintedStrings(node).join("").replace(/\s+/g, " ").trim();
 
-/** `deepCollapsed` for an async (server) component's returned tree. */
-export async function deepCollapsedAsync(node: unknown | Promise<unknown>): Promise<string> {
-  return deepCollapsed(await node);
-}
+/** `deepCollapsed`, awaiting async components. */
+export const deepCollapsedAsync = async (node: unknown): Promise<string> =>
+  (await deepPrintedStringsAsync(node)).join("").replace(/\s+/g, " ").trim();
 
-/** `deepSeparatorJoined` for an async (server) component's returned tree. */
-export async function deepSeparatorJoinedAsync(
-  node: unknown | Promise<unknown>,
-  separator = " ␟ ",
-): Promise<string> {
-  return deepSeparatorJoined(await node, separator);
-}
-
-/** `deepPrintedStrings` for an async (server) component's returned tree. */
-export async function deepPrintedStringsAsync(node: unknown | Promise<unknown>): Promise<string[]> {
-  return deepPrintedStrings(await node);
-}
+/**
+ * The strings joined by a separator no rendered text contains, so a match
+ * cannot be an accident of two adjacent nodes running together. Deliberately
+ * blind to a JSX-split sentence — use `deepCollapsed` for those.
+ */
+export const deepSeparatorJoined = (node: unknown): string =>
+  deepPrintedStrings(node).join("\u0000");

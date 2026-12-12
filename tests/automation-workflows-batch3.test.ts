@@ -358,6 +358,14 @@ describe("refund_void human-gate records", () => {
 });
 
 // ── mark_invoice_paid executor ────────────────────────────────────────────────
+//
+// The two session ids below were `"cs_123"` and `"cs_new"`. The executor now
+// re-validates the reference it would stamp against `isRealStripeReference`
+// (lib/figures) — a Checkout Session id is `cs_live_…` or `cs_test_…`, so those
+// two placeholders are refused as `bad_args` along with any other value Stripe
+// could not have issued. They are spelled as real ids here; what each test
+// asserts is unchanged. The refusal itself is pinned in
+// tests/automation-invoice-reference-truth.test.ts.
 describe("mark_invoice_paid executor", () => {
   it("rejects missing id and unknown invoice", async () => {
     expect((await REGISTRY.mark_invoice_paid(client(() => ({ data: null })).client, {})).error).toBe("missing_invoice_id");
@@ -371,10 +379,10 @@ describe("mark_invoice_paid executor", () => {
         return { data: { id: "inv-1", status: "unpaid", paid_at: null, stripe_payment_intent: null } };
       return { data: null };
     });
-    const res = await REGISTRY.mark_invoice_paid(c.client, { invoiceId: "inv-1", memberId: "m1", stripeSessionId: "cs_123" });
+    const res = await REGISTRY.mark_invoice_paid(c.client, { invoiceId: "inv-1", memberId: "m1", stripeSessionId: "cs_test_123" });
     expect(res.ok).toBe(true);
     const upd = c.callsFor("invoices", "update")[0];
-    expect(upd.payload).toMatchObject({ status: "paid", stripe_payment_intent: "cs_123" });
+    expect(upd.payload).toMatchObject({ status: "paid", stripe_payment_intent: "cs_test_123" });
     expect((upd.payload as { paid_at?: string }).paid_at).toBeTruthy();
     // race guard: the update is conditioned on status still being unpaid
     expect(upd.filters).toContainEqual({ col: "status", val: "unpaid" });
@@ -386,7 +394,7 @@ describe("mark_invoice_paid executor", () => {
         return { data: { id: "inv-1", status: "unpaid", paid_at: null, stripe_payment_intent: "pi_original" } };
       return { data: null };
     });
-    const res = await REGISTRY.mark_invoice_paid(c.client, { invoiceId: "inv-1", stripeSessionId: "cs_new" });
+    const res = await REGISTRY.mark_invoice_paid(c.client, { invoiceId: "inv-1", stripeSessionId: "cs_test_new" });
     expect(res.ok).toBe(true);
     const patch = c.callsFor("invoices", "update")[0].payload as Record<string, unknown>;
     expect("stripe_payment_intent" in patch).toBe(false);

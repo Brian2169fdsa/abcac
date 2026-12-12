@@ -80,6 +80,7 @@ import path from "node:path";
 
 import { makeClient, type FakeClient, type Op, type QueryResult } from "./helpers/supabase-fake";
 import { blankComments, extractQueries } from "./helpers/supabase-queries";
+import { deepPrintedStrings } from "./helpers/element-walk";
 
 const VIEWER_ID = "00000000-0000-4000-8000-00000000a001";
 const APP_ID = "00000000-0000-4000-8000-00000000b001";
@@ -180,47 +181,10 @@ function printedStrings(node: unknown, out: string[] = [], depth = 0): string[] 
   return out;
 }
 
-/**
- * `printedStrings`, plus the one thing it cannot do: RENDER a child component.
- *
- * An element whose `type` is a function is CALLED and its output walked. Client
- * components that use hooks throw when called outside a renderer; those degrade
- * to the props walk, which is exactly what the shallow walker would have done,
- * so this is never weaker than the shallow one.
- */
-function deepPrintedStrings(node: unknown, out: string[] = [], depth = 0): string[] {
-  if (depth > 60 || node == null || typeof node === "boolean") return out;
-  if (typeof node === "string" || typeof node === "number") {
-    out.push(String(node));
-    return out;
-  }
-  if (Array.isArray(node)) {
-    for (const child of node) deepPrintedStrings(child, out, depth + 1);
-    return out;
-  }
-  if (typeof node !== "object") return out;
-
-  const element = node as { type?: unknown; props?: Record<string, unknown> };
-  if (element.props && typeof element.type === "function") {
-    try {
-      const rendered = (element.type as (p: unknown) => unknown)(element.props);
-      return deepPrintedStrings(rendered, out, depth + 1);
-    } catch {
-      for (const value of Object.values(element.props)) {
-        deepPrintedStrings(value, out, depth + 1);
-      }
-      return out;
-    }
-  }
-  if (element.props) {
-    for (const value of Object.values(element.props)) deepPrintedStrings(value, out, depth + 1);
-    return out;
-  }
-  for (const value of Object.values(node as Record<string, unknown>)) {
-    if (typeof value !== "function") deepPrintedStrings(value, out, depth + 1);
-  }
-  return out;
-}
+// `deepPrintedStrings` — the walk that RENDERS a child component instead of
+// reading its props — is the shared one in tests/helpers/element-walk.ts. The
+// shallow walker above stays because the group below pins that it is blind to
+// text a component prints and that the deep walk is not.
 
 /** What a reader SEES: adjacent text joined, whitespace collapsed. */
 const norm = (s: string) => s.replace(/\s+/g, " ").trim();

@@ -61,11 +61,36 @@ import path from "node:path";
 
 import { makeClient, type FakeClient, type ResultFor } from "./helpers/supabase-fake";
 import { blankComments } from "./helpers/supabase-queries";
-import {
-  deepCollapsed,
-  deepPrintedStrings,
-  shallowPrintedStrings,
-} from "./helpers/element-walk";
+import { deepCollapsed, deepPrintedStrings } from "./helpers/element-walk";
+
+/**
+ * The shallow walk the suite used to share, kept ONLY to prove the deep one
+ * reaches further. It stops at any element with `props`, walks the props and
+ * returns, so it never calls a child component — which is why a whole-page
+ * `not.toContain` written with it proves nothing. Never assert with it.
+ */
+function shallowPrintedStrings(node: unknown, out: string[] = [], depth = 0): string[] {
+  if (depth > 60 || node == null || typeof node === "boolean") return out;
+  if (typeof node === "string" || typeof node === "number") {
+    out.push(String(node));
+    return out;
+  }
+  if (Array.isArray(node)) {
+    for (const child of node) shallowPrintedStrings(child, out, depth + 1);
+    return out;
+  }
+  if (typeof node === "object") {
+    const element = node as { props?: Record<string, unknown> };
+    if (element.props) {
+      for (const value of Object.values(element.props)) shallowPrintedStrings(value, out, depth + 1);
+      return out;
+    }
+    for (const value of Object.values(node as Record<string, unknown>)) {
+      if (typeof value !== "function") shallowPrintedStrings(value, out, depth + 1);
+    }
+  }
+  return out;
+}
 
 const MEMBER_ID = "00000000-0000-4000-8000-00000000c001";
 const APP_ID = "00000000-0000-4000-8000-00000000b001";
