@@ -532,3 +532,19 @@ export const CREDENTIALS_UNAVAILABLE_NOTE =
 
 /** Short label for a figure or badge that has no readable value. */
 export const REQUIREMENT_UNAVAILABLE_LABEL = "Could not be loaded";
+
+/**
+ * Printed as the "Earn your CEUs" step's detail when the requirement could not
+ * be READ (src/lib/member-plan.ts), in place of the sentence that blames ABCAC
+ * for not publishing one.
+ *
+ * Why this is not REQUIREMENT_UNAVAILABLE_NOTE: that note is scoped to the page
+ * it sits on ("nothing on this page is scored", "refresh in a moment"), and the
+ * plan is read back in two places that have no page to refresh — the
+ * member-facing assistant speaks it aloud (lib/assistant/member-tools.ts) and
+ * the staff console mirrors it (admin/members/[id]). Same refusal, named the
+ * same way, surface-neutral. Still no figure in it: the step prints the
+ * member's OWN approved hours immediately before this, and nothing else.
+ */
+export const REQUIREMENT_UNAVAILABLE_PLAN_NOTE =
+  "ABCAC's renewal requirement for your credential could not be loaded just now, so your hours are recorded but not scored. That is not a statement that ABCAC has published no requirement — try again in a moment.";

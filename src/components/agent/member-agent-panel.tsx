@@ -11,6 +11,7 @@ import {
   InsightCallout,
 } from "@/components/agent/charts";
 import type { ComplianceResult } from "@/lib/ceu-compliance";
+import { REQUIREMENT_UNAVAILABLE_PLAN_NOTE } from "@/lib/ceu-compliance";
 import type { MemberTask } from "@/components/dashboard/member-tasks-card";
 import { formatDate as fmtDue } from "@/lib/format";
 
@@ -104,12 +105,32 @@ export interface MemberAgentPanelProps {
   ceu: ComplianceResult;
   /** Real open admin-assigned tasks (member_tasks rows, status = open). */
   tasks: MemberTask[];
+  /**
+   * False when the `cert_schedules` read FAILED, so `ceu.status === "unknown"`
+   * and `ceu.requiredTotal === null` are the shape of a fault rather than
+   * evidence that ABCAC published nothing. Defaults to true so an existing
+   * caller keeps its meaning.
+   *
+   * Without this the panel printed "ABCAC has not published the renewal
+   * requirement for your credential yet" over an unreadable table — on the
+   * same dashboard where the rail and the banner now say it could not be
+   * loaded. Two answers to one question, a few hundred pixels apart.
+   */
+  requirementReadable?: boolean;
 }
 
-export function MemberAgentPanel({ ceu, tasks }: MemberAgentPanelProps) {
+export function MemberAgentPanel({ ceu, tasks, requirementReadable = true }: MemberAgentPanelProps) {
   // A requirement ABCAC has not published has no bar to draw and no shortfall
   // to name: the panel says so instead of charting an invented target.
-  const requirementUnknown = ceu.status === "unknown" || ceu.requiredTotal === null;
+  //
+  // But an unreadable one has no bar either, and the two are NOT the same
+  // claim. `requirementReadable` is checked first, for the same reason
+  // `requirementClaim()` in @/lib/ceu-compliance puts `readFailed` first: the
+  // status and the total are both derived from the read that failed, so they
+  // are not evidence of anything.
+  const requirementUnreadable = !requirementReadable;
+  const requirementUnknown =
+    requirementReadable && (ceu.status === "unknown" || ceu.requiredTotal === null);
   const requiredTotal = ceu.requiredTotal;
 
   // Approved vs required, from real compliance numbers.
@@ -185,7 +206,12 @@ export function MemberAgentPanel({ ceu, tasks }: MemberAgentPanelProps) {
           />
 
           <InsightCallout>
-            {requirementUnknown ? (
+            {requirementUnreadable ? (
+              <>
+                You have {hoursLabel(ceu.totalApproved)} approved this cycle.{" "}
+                {REQUIREMENT_UNAVAILABLE_PLAN_NOTE}
+              </>
+            ) : requirementUnknown ? (
               <>
                 You have {hoursLabel(ceu.totalApproved)} approved this cycle. ABCAC has not
                 published the renewal requirement for your credential yet, so your progress

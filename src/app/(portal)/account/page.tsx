@@ -390,6 +390,11 @@ export default async function AccountPage() {
     accountStatus: planAccountStatus,
     certifications: planCerts,
     ceuCompliance,
+    // The CEU step's own sentence, same rule as the "CEUs Completed" tile and
+    // the banner above it: a `cert_schedules` read that FAILED is not a
+    // requirement ABCAC has not published. Without this the rail still said so,
+    // under a banner admitting the page could not read it.
+    ceuRequirementReadable: !schedulesUnavailable,
     missingDocuments: openDocRequests,
     outstandingChecklistDocuments: outstandingRequiredDocs,
     formerHolder,
@@ -547,7 +552,11 @@ export default async function AccountPage() {
       {agentWorkspaceEnabled && (
         <Section title="Your Certification Insights" compact>
           <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_320px]">
-            <MemberAgentPanel ceu={ceuCompliance} tasks={openMemberTasks} />
+            <MemberAgentPanel
+              ceu={ceuCompliance}
+              tasks={openMemberTasks}
+              requirementReadable={!schedulesUnavailable}
+            />
             <TaskRail
               tasks={openMemberTasks.map((t) => ({
                 id: t.id,

@@ -77,6 +77,33 @@ async function safeList<T = any>(p: PromiseLike<{ data: T[] | null; error: unkno
   }
 }
 
+/**
+ * `safeList`, plus the one bit it throws away: WHETHER the read failed.
+ *
+ * `safeList` returns [] for both "the table is empty" and "the query errored",
+ * which is fine for a list this page merely renders — an empty table reads as
+ * "No records" either way. It is not fine for `cert_schedules`, because an
+ * empty schedule list is what makes `computeCompliance` report "unknown", and
+ * "unknown" is printed as a sentence about what ABCAC has not published. Use
+ * this wherever the DIFFERENCE between empty and unreadable is stated in
+ * words rather than just left blank.
+ */
+async function safeListWithStatus<T = any>(
+  p: PromiseLike<{ data: T[] | null; error: unknown }>,
+): Promise<{ rows: T[]; readFailed: boolean }> {
+  try {
+    const { data, error } = await p;
+    if (error) {
+      console.error("[admin/members/[id]] safeListWithStatus query failed:", error);
+      return { rows: [], readFailed: true };
+    }
+    return { rows: data ?? [], readFailed: false };
+  } catch (err) {
+    console.error("[admin/members/[id]] safeListWithStatus threw:", err);
+    return { rows: [], readFailed: true };
+  }
+}
+
 async function safeOne<T = any>(p: PromiseLike<{ data: T | null; error: unknown }>): Promise<T | null> {
   try {
     const { data, error } = await p;
@@ -146,7 +173,7 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
     reciprocity,
     messages,
     invoices,
-    schedules,
+    schedulesRead,
     tasks,
   ] = await Promise.all([
     safeList(sb.from("employment_records").select("*").eq("member_id", memberId).order("start_date", { ascending: false })),
@@ -169,8 +196,11 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
     safeList(sb.from("messages").select("*").eq("member_id", memberId).order("created_at", { ascending: false })),
     safeList(sb.from("invoices").select("*").eq("member_id", memberId).order("created_at", { ascending: false })),
     // Per-credential renewal rules (cert_schedules, migration 016). Read-only;
-    // degrades to [] when the table/rows are absent → 40/3/3 default applies.
-    safeList(
+    // degrades to [] when the table/rows are absent → requirement "not set".
+    // Read WITH its failure status: the member's plan below states the
+    // difference between a requirement ABCAC has not published and one this
+    // page could not read, and [] alone cannot tell them apart.
+    safeListWithStatus(
       sb
         .from("cert_schedules")
         .select(CERT_SCHEDULE_SELECT),
@@ -186,6 +216,10 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
         .order("created_at", { ascending: false }),
     ),
   ]);
+
+  const schedules = schedulesRead.rows;
+  /** The requirement table could not be READ — not "ABCAC has not set one". */
+  const schedulesUnavailable = schedulesRead.readFailed;
 
   // CEU denominators come from the member's actual credential. Mirror the member
   // dashboard / CEU page: use the soonest-expiring active credential's schedule
@@ -260,6 +294,10 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
     accountStatus: planAccountStatus,
     certifications: planCerts,
     ceuCompliance: compliance,
+    // Same rule as the member's own dashboard: the step may not tell the
+    // member (or the staff member reading their plan) that ABCAC has not
+    // published a requirement this page failed to read.
+    ceuRequirementReadable: !schedulesUnavailable,
     missingDocuments: openDocRequests,
     // Same checklist the member's own dashboard and Documents page show.
     outstandingChecklistDocuments: countOutstandingRequiredDocuments(

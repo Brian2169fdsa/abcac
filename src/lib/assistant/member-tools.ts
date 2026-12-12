@@ -254,14 +254,32 @@ export function getMemberTools(): AssistantTool[] {
 export function getMemberExecutors(ctx: MemberToolContext): Record<string, ToolExecutor> {
   const { sb, uid } = ctx;
 
-  async function fetchSchedules(): Promise<CertSchedule[]> {
+  /**
+   * The per-credential renewal rules, WITH whether the read failed.
+   *
+   * It used to be `const { data } = await …`, which discards the `error`
+   * supabase-js RESOLVES with — so an unreadable `cert_schedules` came back as
+   * an empty list, indistinguishable from a credential ABCAC has genuinely not
+   * scheduled. `create_my_plan` then had the assistant tell the member, out
+   * loud, that ABCAC had not published their renewal requirement. The error is
+   * bound here so the one caller that states the difference can.
+   */
+  async function fetchSchedules(): Promise<{
+    schedules: CertSchedule[];
+    readFailed: boolean;
+  }> {
     try {
-      const { data } = await sb
+      const { data, error } = await sb
         .from("cert_schedules")
         .select(CERT_SCHEDULE_SELECT);
-      return (data as CertSchedule[]) ?? [];
-    } catch {
-      return [];
+      if (error) {
+        console.error("[assistant/member-tools] cert_schedules read failed:", error);
+        return { schedules: [], readFailed: true };
+      }
+      return { schedules: (data as CertSchedule[]) ?? [], readFailed: false };
+    } catch (err) {
+      console.error("[assistant/member-tools] cert_schedules read threw:", err);
+      return { schedules: [], readFailed: true };
     }
   }
 
@@ -282,7 +300,7 @@ export function getMemberExecutors(ctx: MemberToolContext): Record<string, ToolE
     },
 
     async get_my_ceu_status() {
-      const [{ data: ceus }, { data: certs }, schedules] = await Promise.all([
+      const [{ data: ceus }, { data: certs }, { schedules }] = await Promise.all([
         sb.from("ceu_records").select("hours,category,status").eq("member_id", uid),
         sb
           .from("certifications")
@@ -316,7 +334,7 @@ export function getMemberExecutors(ctx: MemberToolContext): Record<string, ToolE
     },
 
     async get_my_renewals() {
-      const [{ data: certs }, schedules] = await Promise.all([
+      const [{ data: certs }, { schedules }] = await Promise.all([
         sb
           .from("certifications")
           .select("cert_type,cert_number,status,expiration_date")
@@ -418,7 +436,7 @@ export function getMemberExecutors(ctx: MemberToolContext): Record<string, ToolE
         { data: ceus },
         { data: apps },
         { count: openDocCount },
-        schedules,
+        { schedules, readFailed: requirementReadFailed },
       ] = await Promise.all([
         sb
           .from("profiles")
@@ -490,6 +508,11 @@ export function getMemberExecutors(ctx: MemberToolContext): Record<string, ToolE
         accountStatus,
         certifications: planCerts,
         ceuCompliance,
+        // A chatbot saying "ABCAC has not published the renewal requirement for
+        // your credential yet" because a table was unreadable is the same false
+        // statement the pages make, spoken rather than printed — and with no
+        // banner beside it to contradict it.
+        ceuRequirementReadable: !requirementReadFailed,
         missingDocuments: openDocCount ?? 0,
       };
 
