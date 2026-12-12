@@ -7,6 +7,7 @@ import { siteConfig } from "@/lib/site-config";
 import { RECORD_TABLE_BY_FORM_TYPE, isStampableTable } from "@/lib/payment-linkage";
 import { settleWorkflowRecord } from "@/lib/checkout-settle";
 import { releaseCheckoutReservation } from "@/lib/checkout-reservation";
+import { escalateSettlementFailure } from "@/lib/settlement-escalation";
 
 // Stripe requires the raw request body to verify the signature.
 export const runtime = "nodejs";
@@ -456,8 +457,25 @@ async function handleCheckoutCompleted(admin: Admin, event: Stripe.Event): Promi
   await releaseCheckoutReservation(admin, { sessionId: session.id });
 
   // The money is recorded but the record is not settled: ask Stripe to try
-  // again. The retry resumes from here, which is the whole point.
-  if (settlement.failure) throw new RecordSettlementError(settlement.failure);
+  // again. The retry resumes from here, which is the whole point. Tell a human
+  // as well — the redelivery is the repair, but it is not a closed loop.
+  if (settlement.failure) {
+    await escalateSettlementFailure(
+      admin,
+      {
+        memberId,
+        failure: settlement.failure,
+        productName: meta.product_name || "ABCAC payment",
+        amountCents: session.amount_total ?? 0,
+        currency: session.currency ?? "usd",
+        sessionId: session.id,
+        recordType: link.linkedRecordType || null,
+        recordId: link.linkedRecordId || null,
+      },
+      (alert) => sendStaffAlert(alert.subject, alert.heading, alert.rows, alert.linkPath),
+    );
+    throw new RecordSettlementError(settlement.failure);
+  }
 
   return resumed ? "resumed" : "recorded";
 }
