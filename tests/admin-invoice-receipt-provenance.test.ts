@@ -106,6 +106,7 @@ import AdminInvoices from "@/app/(admin)/admin/invoices/page";
 import { ReceiptDownload } from "@/components/receipt-download";
 import { adminInvoiceReceiptRefusal } from "@/lib/admin-payment-provenance";
 import { ADMIN_LOAD_ERROR } from "@/lib/admin-action-error";
+import { deepPrintedStrings } from "./helpers/element-walk";
 
 const ROOT = path.join(__dirname, "..");
 
@@ -169,30 +170,10 @@ function receiptsIn(node: unknown, out: unknown[] = [], depth = 0): unknown[] {
   return out;
 }
 
-/** Every string the tree would print, as continuous prose. */
-function strings(node: unknown, out: string[] = [], depth = 0): string[] {
-  if (depth > 80 || node === null || node === undefined || typeof node === "boolean") return out;
-  if (typeof node === "string" || typeof node === "number") {
-    out.push(String(node));
-    return out;
-  }
-  if (Array.isArray(node)) {
-    for (const child of node) strings(child, out, depth + 1);
-    return out;
-  }
-  if (typeof node !== "object") return out;
-  const element = node as { props?: Record<string, unknown> };
-  if (element.props) {
-    for (const value of Object.values(element.props)) strings(value, out, depth + 1);
-    return out;
-  }
-  for (const value of Object.values(node as Record<string, unknown>)) {
-    if (typeof value !== "function") strings(value, out, depth + 1);
-  }
-  return out;
-}
+// The walk is the shared deep one (tests/helpers/element-walk.ts): a child
+// component in the tree is RENDERED rather than read through its props.
 
-const prose = (node: unknown): string => strings(node).join(" ").replace(/\s+/g, " ").trim();
+const prose = (node: unknown): string => deepPrintedStrings(node).join(" ").replace(/\s+/g, " ").trim();
 
 /** Invoke the page over one set of invoice rows. */
 async function pageOver(rows: unknown[], over: Record<string, FakeResult> = {}) {
