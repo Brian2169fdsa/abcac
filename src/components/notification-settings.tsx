@@ -22,25 +22,25 @@ const TOGGLES: {
     key: "renewal_reminders",
     label: "Renewal reminders",
     help: "Email alerts at 90, 60 and 30 days before your certification expires.",
-    badge: "gates email reminders",
+    badge: "Email",
   },
   {
     key: "ceu_deadline_alerts",
     label: "CEU deadline alerts",
     help: "Email alerts when you are behind on CEU hours within 60 days of renewal.",
-    badge: "gates email reminders",
+    badge: "Email",
   },
   {
     key: "abcac_announcements",
     label: "ABCAC announcements",
     help: "Receive general announcements and news that ABCAC staff broadcast to members. Turn this off to stop receiving these broadcasts (in your Messages inbox and by email).",
-    badge: "gates broadcasts",
+    badge: "Email + Messages",
   },
   {
     key: "icrc_updates",
     label: "IC&RC updates",
     help: "Receive broadcasts about IC&RC reciprocity and credentialing. Turn this off to stop receiving these updates (in your Messages inbox and by email).",
-    badge: "gates broadcasts",
+    badge: "Email + Messages",
   },
 ];
 
@@ -113,7 +113,7 @@ export function NotificationSettings({
       <div className="rounded-xl border border-line bg-surface p-6">
         <h3 className="mb-1">Login credentials</h3>
         <p className="mb-4 text-sm text-muted">
-          Your login email is managed by ABCAC sign-in (Supabase Auth) and cannot be edited here — to change it,
+          Your login email is managed by ABCAC sign-in and cannot be edited here — to change it,
           contact ABCAC staff or use the “Send a message” option on the Messages page. To update your legal name,
           use the <strong>Name Change Request</strong> flow on the Profile page (changes require review and supporting
           documentation — names are not free-edited here).
@@ -157,9 +157,9 @@ export function NotificationSettings({
         </Button>
       </form>
 
-      {/* Danger zone */}
+      {/* Deactivation / help — plain language, not "danger zone". */}
       <div className="rounded-xl border border-red-300 bg-red-50 p-6">
-        <h3 className="mb-1 text-red-700">Danger zone</h3>
+        <h3 className="mb-1 text-red-700">Deactivate your account or get help</h3>
         <p className="mb-4 text-sm text-muted">
           Deactivating your account will not cancel your certifications. For account issues, contact ABCAC at{" "}
           <strong>abcac@abcac.org</strong> or <strong>480-980-1770</strong>. We will confirm the request before any

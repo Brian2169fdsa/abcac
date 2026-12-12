@@ -10,6 +10,7 @@
  */
 import Stripe from "stripe";
 import { loadEnvConfig } from "@next/env";
+import { dedupeCategoryPrefix } from "@/lib/catalog";
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 
@@ -35,6 +36,7 @@ interface RawProduct {
   slug: string;
   name: string;
   price: number;
+  category: string;
   billing?: string;
   short: string;
 }
@@ -59,7 +61,9 @@ async function run() {
     let product = await findProductBySlug(p.slug);
     if (!product) {
       product = await stripe.products.create({
-        name: p.name,
+        // Same de-duplicated title the site and portal show, so a fresh seed
+        // never recreates "Certification Certification-Only Fee ...".
+        name: dedupeCategoryPrefix(p.category, p.name),
         description: p.short.slice(0, 350),
         metadata: { slug: p.slug },
       });
