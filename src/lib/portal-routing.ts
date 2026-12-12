@@ -126,6 +126,48 @@ export function productRequiresHeldCertification(slug: string) {
 }
 
 /**
+ * The annual CEU-provider credential fee — $500 a year, a Stripe SUBSCRIPTION.
+ *
+ * ABCAC collects it from ORGANISATIONS it has already approved as CEU
+ * providers ("Annual credential maintenance fee to remain an approved CEU
+ * provider", src/data/products.json; the approvals themselves are run out of
+ * the admin's "CEU Provider Info" folder — docs/ADMIN-WORKLOAD-AND-AUTOMATION
+ * .md, task 14). It is not a counselor fee at all.
+ *
+ * `isPortalProductVisible` gated it on NOTHING, so /account/payments listed a
+ * $500/yr recurring subscription to all 288 members, with a working checkout
+ * form, under the heading "Provider Fee" (docs/MEMBER-PAYMENT-PATH.md §3.1
+ * records this as an open defect).
+ *
+ * WHAT THIS DOES NOT DO: invent the eligibility rule. Nothing in the schema can
+ * express "this account is an approved CEU provider" — `profiles` carries
+ * `portal_role` (member|staff|admin|superadmin, migrations 026/064) and
+ * `cert_status`, neither of which is about providers, and there is no provider
+ * table, flag or application type anywhere in migrations 001-074. Encoding a
+ * guess ("holds a credential", "has a ceu_workshop application") would gate the
+ * fee on something ABCAC never said, and would be wrong in both directions.
+ *
+ * So the honest minimum: the fee is no longer OFFERED unsolicited. It is
+ * dropped from the generic product list, and the page points a provider at
+ * ABCAC. It stays reachable when it is asked for by name
+ * (`?product=annual-credential-fee-approved-ceu-providers`) — the public
+ * /ceu page's "Submit Annual Provider Fee" button, which an approved provider
+ * arrives on from the page explaining what provider approval is, still works
+ * and nothing that already works is taken away.
+ *
+ * Who actually qualifies is an ABCAC decision for the owner. Implementing it
+ * needs a recorded fact to gate on — the smallest being a boolean on `profiles`
+ * (say `ceu_provider_approved`) set from /admin, added in a migration numbered
+ * 075 or higher — after which this predicate reads that column instead of
+ * falling back to "only when asked for by name".
+ */
+export const CEU_PROVIDER_FEE_SLUG = "annual-credential-fee-approved-ceu-providers";
+
+export function productRequiresProviderEndorsement(slug: string) {
+  return slug === CEU_PROVIDER_FEE_SLUG;
+}
+
+/**
  * Which catalog products the portal Payments page may show.
  *
  * Every gate the page applies lives here, so the decision is unit-testable and
@@ -144,6 +186,8 @@ export function isPortalProductVisible(input: {
 }) {
   if (productRequiresDedicatedWorkflow(input.slug)) return false;
   if (productRequiresHeldCertification(input.slug) && !input.holdsCertification) return false;
+  // Never in the generic list; still payable when named (see above).
+  if (productRequiresProviderEndorsement(input.slug)) return input.slug === input.highlightedSlug;
   if (!productRequiresApplication(input.slug)) return true;
   return input.slug === input.highlightedSlug && input.validLinkedApplication;
 }

@@ -4,6 +4,7 @@ import { PageHero } from "@/components/page-hero";
 import { PayInvoiceButton } from "@/components/pay-invoice-button";
 import { ReceiptDownload } from "@/components/receipt-download";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { logAndMask, MEMBER_LOAD_ERROR } from "@/lib/member-safe-error";
 import { InvoicesStatusChip } from "@/components/account/invoices-status-chip";
 import { isInvoicePayable, isNonPayableInvoiceStatus } from "@/lib/invoice-payability";
 import { formatDate as fmt } from "@/lib/format";
@@ -48,7 +49,11 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: { 
   const __authUserId = await requireUserId();
   const justPaid = searchParams?.paid === "1";
 
-  const [{ data: invData }, { data: payData }, { data: profData }] = await Promise.all([
+  const [
+    { data: invData, error: invError },
+    { data: payData, error: payError },
+    { data: profData, error: profError },
+  ] = await Promise.all([
     supabase.from("invoices").select("*").eq("member_id", __authUserId).order("created_at", { ascending: false }),
     // amount_refunded_cents is selected so "Total paid" can be net of a partial
     // refund (migration 057) rather than showing the member the gross charge.
@@ -64,6 +69,20 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: { 
     supabase.from("payments").select("id,product_name,amount_cents,amount_refunded_cents,status,created_at,mode,stripe_session_id,stripe_payment_intent,stripe_charge_id,stripe_event_id").eq("member_id", __authUserId).order("created_at", { ascending: false }),
     supabase.from("profiles").select("first_name,last_name,email").eq("id", __authUserId).maybeSingle(),
   ]);
+
+  // A failed read must never render as "No invoices yet" or as a $0.00 total:
+  // a member who reads either concludes ABCAC has no record of the money they
+  // sent, and the next thing they do is pay again or email staff. Say the
+  // figures could not be loaded, in one plain sentence, and never show the
+  // Postgres text. Same convention as /account/renewals and /account/documents.
+  const loadError =
+    invError || payError || profError
+      ? logAndMask(
+          "account/invoices:load",
+          invError ?? payError ?? profError,
+          MEMBER_LOAD_ERROR,
+        )
+      : null;
 
   const invoices = (invData as Invoice[]) ?? [];
   // The "Total paid" tile below was already safe (memberTotalPaidCents runs
@@ -95,6 +114,12 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: { 
     <>
       <PageHero eyebrow="Member Portal" title="Invoices & Receipts" intro="View and pay invoices issued by ABCAC, and download receipts for completed payments." />
       <Section compact>
+        {loadError && (
+          <div className="mb-6 rounded-xl border border-amber-300 bg-amber-50 px-5 py-4 text-sm text-amber-900">
+            {loadError} The totals and the lists below are incomplete while that is true — do not
+            treat them as a statement of what you owe or have paid.
+          </div>
+        )}
         {hasSubscription && (
           <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-brand/15 bg-brand/[0.04] p-4">
             <p className="text-sm text-ink">
@@ -133,7 +158,9 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: { 
         <h2 className="mb-3 font-display text-lg font-bold text-ink">Invoices</h2>
         {invoices.length === 0 ? (
           <div className="rounded-xl border border-dashed border-line bg-bg px-5 py-10 text-center text-sm text-muted">
-            No invoices yet. Any charges issued by ABCAC will appear here for payment and receipts.
+            {loadError
+              ? "Your invoices could not be loaded just now, so none are listed here. This is not a statement that you have no invoices."
+              : "No invoices yet. Any charges issued by ABCAC will appear here for payment and receipts."}
           </div>
         ) : (
           <div className="overflow-x-auto rounded-xl border border-line bg-surface shadow-sm">

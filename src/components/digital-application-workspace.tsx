@@ -40,6 +40,7 @@ export function DigitalApplicationWorkspace({
   initialPaperName,
   signerRequests,
   feePaid = false,
+  feeStateUnknown = false,
   reviewNotes = null,
   submittedAt = null,
   canStartNew = false,
@@ -63,6 +64,13 @@ export function DigitalApplicationWorkspace({
   signerRequests: SignerRequest[];
   /** A paid payment_submission is linked to this application. */
   feePaid?: boolean;
+  /**
+   * The payment records could not be READ, so `feePaid` means nothing. Without
+   * this, a failed read looked exactly like "no payment found" and this
+   * workspace showed "Final step: pay your fee" to a member who had already
+   * paid — the one silent failure that can cost them money twice.
+   */
+  feeStateUnknown?: boolean;
   /** Reviewer note from ABCAC (shown once a decision or review is recorded). */
   reviewNotes?: string | null;
   submittedAt?: string | null;
@@ -113,7 +121,10 @@ export function DigitalApplicationWorkspace({
   const locked = status !== null && status !== "draft";
   const inReview = status === "under_review";
   const decided = status === "approved" || status === "rejected";
-  const awaitingFee = locked && !decided && !feePaid && getWorkflowFees(workflowKey).length > 0;
+  const awaitingFee =
+    locked && !decided && !feePaid && !feeStateUnknown && getWorkflowFees(workflowKey).length > 0;
+  /** Submitted, undecided, and we cannot say whether the fee is recorded. */
+  const feeUnreadable = locked && !decided && feeStateUnknown;
   const stageCopy: Record<string, { title: string; body: string }> = {
     submitted: { title: "Submitted — locked for ABCAC review", body: "Your packet is in. Outside signers you invited may still complete their sections." },
     under_review: { title: "ABCAC is reviewing your packet", body: "Your fee is recorded and staff are working through your application. You will be notified here and by email when there is a decision." },
@@ -402,6 +413,16 @@ export function DigitalApplicationWorkspace({
 
       {error && <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm font-semibold text-red-800">{error}</div>}
       {message && <div className="rounded-xl border border-success/20 bg-success/10 p-4 text-sm font-semibold text-success">{message}</div>}
+      {feeUnreadable && (
+        <div className="rounded-2xl border border-amber-300 bg-amber-50 p-5 text-sm text-amber-900">
+          <h3 className="text-base font-bold">We could not check whether your fee has been recorded.</h3>
+          <p className="mt-1">
+            Your packet is submitted and safe. Because the payment records could not be read just
+            now, this page is not asking you to pay — refresh in a moment, and contact ABCAC
+            before paying again if it keeps happening.
+          </p>
+        </div>
+      )}
       {awaitingFee && !paymentsEnabled && <PaymentsPausedNotice />}
       {awaitingFee && paymentsEnabled && (
         <div className="rounded-2xl border border-brand/20 bg-brand/[0.05] p-5 sm:p-6">

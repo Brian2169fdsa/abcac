@@ -8,6 +8,7 @@ import { AddOtherCertForm } from "@/components/portal-forms";
 import { ViewFileButton } from "@/components/view-file-button";
 import { buttonVariants } from "@/components/ui/button";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { logAndMask, MEMBER_LOAD_ERROR } from "@/lib/member-safe-error";
 import { siteConfig } from "@/lib/site-config";
 import { formatDate as fmt } from "@/lib/format";
 
@@ -101,11 +102,29 @@ export default async function CertificationsPage() {
   const supabase = createSupabaseServerClient();
   const __authUserId = await requireUserId();
 
-  const [{ data: profile }, { data: certs }, { data: otherCerts }] = await Promise.all([
+  const [
+    { data: profile, error: profileError },
+    { data: certs, error: certsError },
+    { data: otherCerts, error: otherCertsError },
+  ] = await Promise.all([
     supabase.from("profiles").select("first_name,last_name").eq("id", __authUserId).maybeSingle(),
     supabase.from("certifications").select("*").eq("member_id", __authUserId).order("issued_date", { ascending: false }),
     supabase.from("other_certifications").select("*").eq("member_id", __authUserId).order("issued_date", { ascending: false }),
   ]);
+  // This is the page a member opens to prove they hold a credential. A failed
+  // read rendered as "No certifications issued yet. Once ABCAC approves your
+  // application..." — told to someone holding one of the 260 live
+  // certifications, that is both false and alarming, and it is the exact
+  // confusion PR #199 closed on /account/renewals. Say the record could not be
+  // read instead, and never show the Postgres text.
+  const loadError =
+    certsError || otherCertsError || profileError
+      ? logAndMask(
+          "account/certifications:load",
+          certsError ?? otherCertsError ?? profileError,
+          MEMBER_LOAD_ERROR,
+        )
+      : null;
   const memberName = [profile?.first_name, profile?.last_name].filter(Boolean).join(" ") || "Member";
   const rows = certs ?? [];
   const external = otherCerts ?? [];
@@ -120,14 +139,22 @@ export default async function CertificationsPage() {
   // A REVOKED credential is skipped entirely — no signed URL is minted for it,
   // so the certificate document cannot be fetched from this page at all.
   const previews: Record<string, { url: string; kind: "image" | "pdf" | "file" }> = {};
+  // A credential whose certificate file could not be signed must not read as
+  // "No certificate document on file for this credential" — that is a claim
+  // about what ABCAC holds, made on the strength of a failed storage call.
+  let previewFailures = 0;
   await Promise.all(
     rows
       .filter((c) => !isRevokedCert(c))
       .map((c) => ({ c, path: (c.certificate_url || c.generated_certificate_path) as string | null }))
       .filter((entry): entry is { c: typeof rows[number]; path: string } => typeof entry.path === "string" && entry.path.length > 0)
       .map(async ({ c, path }) => {
-        const { data } = await supabase.storage.from("member-documents").createSignedUrl(path, 3600);
-        if (!data?.signedUrl) return;
+        const { data, error } = await supabase.storage.from("member-documents").createSignedUrl(path, 3600);
+        if (error || !data?.signedUrl) {
+          previewFailures += 1;
+          if (error) logAndMask("account/certifications:sign-certificate", error, MEMBER_LOAD_ERROR);
+          return;
+        }
         const ext = path.split(".").pop()?.toLowerCase() ?? "";
         const kind = ["png", "jpg", "jpeg", "webp", "gif"].includes(ext) ? "image" : ext === "pdf" ? "pdf" : "file";
         previews[c.id] = { url: data.signedUrl, kind };
@@ -143,6 +170,18 @@ export default async function CertificationsPage() {
         intro="Download your official ABCAC certificate and wallet card, and store certifications you hold from other organizations — all in one place."
       />
       <Section compact>
+        {loadError && (
+          <div className="mb-6 rounded-xl border border-amber-300 bg-amber-50 px-5 py-4 text-sm text-amber-900">
+            {loadError} Nothing below is a statement of what ABCAC holds for you until it loads.
+          </div>
+        )}
+        {!loadError && previewFailures > 0 && (
+          <div className="mb-6 rounded-xl border border-amber-300 bg-amber-50 px-5 py-4 text-sm text-amber-900">
+            We could not open {previewFailures === 1 ? "one of your certificate documents" : "some of your certificate documents"} just
+            now. Your credential details below are correct — refresh in a moment to see the
+            document itself, and contact ABCAC if it keeps happening.
+          </div>
+        )}
         {hasActive && (
           <div className="mb-6 flex items-start gap-4 rounded-xl border border-green-200 bg-green-50 px-5 py-4">
             <span className="shrink-0 rounded bg-success px-3 py-1 text-xs font-semibold text-white">Active</span>
@@ -159,8 +198,9 @@ export default async function CertificationsPage() {
           </div>
           {rows.length === 0 ? (
             <p className="px-4 pb-5 pt-2 text-sm text-muted sm:px-5">
-              No certifications issued yet. Once ABCAC approves your application, your credential will appear here with
-              a downloadable PDF certificate and wallet card.
+              {loadError
+                ? "Your credentials could not be loaded just now, so none are listed here. This is not a statement that ABCAC has issued you none — refresh in a moment."
+                : "No certifications issued yet. Once ABCAC approves your application, your credential will appear here with a downloadable PDF certificate and wallet card."}
             </p>
           ) : (
             <ul className="mt-3 divide-y divide-line">
@@ -214,7 +254,11 @@ export default async function CertificationsPage() {
             <AddOtherCertForm />
           </div>
           {external.length === 0 ? (
-            <p className="px-4 pb-5 pt-3 text-sm text-muted">No outside certifications stored yet.</p>
+            <p className="px-4 pb-5 pt-3 text-sm text-muted">
+              {loadError
+                ? "Your stored outside certifications could not be loaded just now, so none are listed here."
+                : "No outside certifications stored yet."}
+            </p>
           ) : (
             <>
             <table className="mt-3 hidden w-full text-sm md:table">

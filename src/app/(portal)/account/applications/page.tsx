@@ -5,6 +5,7 @@ import { PageHero } from "@/components/page-hero";
 import { CtaButton } from "@/components/cta-button";
 import { ApplicationsStatusChip } from "@/components/account/applications-status-chip";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { logAndMask, MEMBER_LOAD_ERROR } from "@/lib/member-safe-error";
 import { paymentOptionsForApplication } from "@/lib/portal-routing";
 import { getWorkflowForApplication } from "@/lib/form-library";
 import { paymentsEnabled } from "@/lib/feature-flags";
@@ -100,25 +101,61 @@ export default async function ApplicationsPage() {
   const __authUserId = await requireUserId();
   const uid = __authUserId;
 
-  const [{ data: apps }, { data: paymentSubmissions }, { count: docCount }] = await Promise.all([
+  const [
+    { data: apps, error: appsError },
+    { data: paymentSubmissions, error: submissionsError },
+    { count: docCount, error: docCountError },
+  ] = await Promise.all([
     supabase.from("applications").select("*").eq("member_id", uid).order("submitted_at", { ascending: false }),
     supabase.from("payment_submissions").select("linked_record_id,status").eq("member_id", uid).eq("linked_record_type", "applications"),
     supabase.from("documents").select("*", { count: "exact", head: true }).eq("member_id", uid),
   ]);
+  // Three distinct lies a dropped error told here:
+  //   * a failed applications read rendered "You haven't submitted an
+  //     application yet" to someone whose packet is in ABCAC's review queue;
+  //   * a failed payment_submissions read marked every fee "Not recorded" and
+  //     offered the pay buttons again, so a member could pay twice;
+  //   * a failed documents count read as "0 documents on file".
+  // One plain sentence instead, and the fee state says "could not check".
+  const loadError =
+    appsError || submissionsError || docCountError
+      ? logAndMask(
+          "account/applications:load",
+          appsError ?? submissionsError ?? docCountError,
+          MEMBER_LOAD_ERROR,
+        )
+      : null;
   const applications = (apps as Application[]) ?? [];
   const submissions = (paymentSubmissions as PaymentSubmission[]) ?? [];
+  /** True when we could not read the payment records at all. */
+  const feeStateUnknown = Boolean(submissionsError);
 
   return (
     <>
       <PageHero eyebrow="Member Portal" title="Application Status" intro="Track where each of your certification and recertification applications stands." />
       <Section compact>
+        {loadError && (
+          <div className="mb-6 rounded-xl border border-amber-300 bg-amber-50 px-5 py-4 text-sm text-amber-900">
+            {loadError} Do not start a new application or pay a fee again on the strength of what
+            this page shows while that is true.
+          </div>
+        )}
         {applications.length === 0 ? (
           <div className="rounded-xl border border-line bg-surface p-8 text-center">
-            <p className="text-muted">You haven&apos;t submitted an application yet.</p>
-            <div className="mt-4 flex justify-center gap-3">
-              <CtaButton href="/account/apply">Apply for Certification</CtaButton>
-              <CtaButton href="/account/certification" variant="outline">Submit Recertification</CtaButton>
-            </div>
+            {loadError ? (
+              <p className="text-muted">
+                Your applications could not be loaded just now, so none are listed here. This is
+                not a statement that you have never applied.
+              </p>
+            ) : (
+              <>
+                <p className="text-muted">You haven&apos;t submitted an application yet.</p>
+                <div className="mt-4 flex justify-center gap-3">
+                  <CtaButton href="/account/apply">Apply for Certification</CtaButton>
+                  <CtaButton href="/account/certification" variant="outline">Submit Recertification</CtaButton>
+                </div>
+              </>
+            )}
           </div>
         ) : (
           <div className="space-y-6">
@@ -142,17 +179,21 @@ export default async function ApplicationsPage() {
                     <div className="text-muted">Fee</div>
                     <div
                       className={`font-semibold ${
-                        feePaid(a.id, submissions)
+                        !feeStateUnknown && feePaid(a.id, submissions)
                           ? "text-success"
                           : "text-amber-600"
                       }`}
                     >
-                      {feePaid(a.id, submissions) ? "Paid" : "Not recorded"}
+                      {feeStateUnknown
+                        ? "Could not check"
+                        : feePaid(a.id, submissions)
+                          ? "Paid"
+                          : "Not recorded"}
                     </div>
                   </div>
                   <div className="rounded-lg border border-line bg-bg p-3 text-sm">
                     <div className="text-muted">Documents on file</div>
-                    <div className="font-semibold text-ink">{docCount ?? 0}</div>
+                    <div className="font-semibold text-ink">{docCountError ? "—" : docCount ?? 0}</div>
                   </div>
                   <div className="rounded-lg border border-line bg-bg p-3 text-sm">
                     <div className="text-muted">Est. completion</div>
@@ -167,10 +208,10 @@ export default async function ApplicationsPage() {
                   </div>
                 )}
 
-                {(a.status === null || a.status === "submitted") && !feePaid(a.id, submissions) && !paymentsEnabled && paymentOptionsForApplication(a.app_type ?? "", a.id).length > 0 && (
+                {(a.status === null || a.status === "submitted") && !feeStateUnknown && !feePaid(a.id, submissions) && !paymentsEnabled && paymentOptionsForApplication(a.app_type ?? "", a.id).length > 0 && (
                   <div className="mt-4"><PaymentsPausedNotice compact /></div>
                 )}
-                {(a.status === null || a.status === "submitted") && !feePaid(a.id, submissions) && paymentsEnabled && (
+                {(a.status === null || a.status === "submitted") && !feeStateUnknown && !feePaid(a.id, submissions) && paymentsEnabled && (
                   <div className="mt-4 rounded-xl border border-brand/15 bg-brand/[0.04] p-4">
                     <p className="text-sm font-semibold text-ink">Complete the payment linked to this application</p>
                     <p className="mt-1 text-sm text-muted">Choose the correct option below. The payment will be recorded against this exact application.</p>

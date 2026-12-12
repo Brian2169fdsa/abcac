@@ -54,13 +54,27 @@ export default async function FormsPage({ searchParams }: { searchParams: { cred
   const application = currentPacket?.row ?? null;
   const details = currentPacket?.details ?? null;
 
-  const [{ data: signers }, { data: paidSubmissions }] = application?.id
+  const [
+    { data: signers, error: signersError },
+    { data: paidSubmissions, error: paidSubmissionsError },
+  ] = application?.id
     ? await Promise.all([
         admin.from("application_signer_requests").select("id,form_key,signer_role,signer_name,signer_email,status,signed_at,annotations").eq("application_id", application.id).order("created_at"),
         admin.from("payment_submissions").select("id").eq("member_id", memberId).eq("linked_record_type", "applications").eq("linked_record_id", application.id).eq("status", "paid").limit(1),
       ])
-    : [{ data: [] }, { data: [] }];
-  const feePaid = (paidSubmissions ?? []).length > 0;
+    : [{ data: [], error: null }, { data: [], error: null }];
+  // `feePaid` is false both when nothing has been paid AND when the payment
+  // records could not be read — and on a submitted packet the workspace turns
+  // that into "Final step: pay your fee". A member who has already paid and
+  // reads that pays twice, so a failed read is reported as unknown instead.
+  if (paidSubmissionsError) {
+    console.error(`[account/forms:load-fee-state] ${describeError(paidSubmissionsError)}`);
+  }
+  if (signersError) {
+    console.error(`[account/forms:load-signers] ${describeError(signersError)}`);
+  }
+  const feeStateUnknown = Boolean(paidSubmissionsError);
+  const feePaid = !feeStateUnknown && (paidSubmissions ?? []).length > 0;
 
   // The member's most recent reading of an uploaded paper packet, so the page
   // comes back showing where it got to (and the lines they still have to
@@ -80,11 +94,17 @@ export default async function FormsPage({ searchParams }: { searchParams: { cred
   let testingRequests: Array<{ id: string; examCode: string; testingMode: string; status: string }> = [];
   let initialTestingRequestId: string | null = null;
   if (workflow.appType === "testing_accommodations") {
-    const { data: memberTestingRequests } = await admin
+    const { data: memberTestingRequests, error: testingRequestsError } = await admin
       .from("testing_requests")
       .select("id,exam_code,testing_mode,status")
       .eq("member_id", memberId)
       .order("created_at", { ascending: false });
+    // The picker lists the member's own exam pre-registrations. An empty list
+    // reads as "you have none", so a failed read is logged rather than passed
+    // off as that.
+    if (testingRequestsError) {
+      console.error(`[account/forms:load-testing-requests] ${describeError(testingRequestsError)}`);
+    }
     testingRequests = (memberTestingRequests ?? []).map((r) => ({ id: r.id, examCode: r.exam_code, testingMode: r.testing_mode, status: r.status }));
     const requestedTestingRequestId = searchParams.testingRequestId ?? "";
     initialTestingRequestId =
@@ -109,6 +129,7 @@ export default async function FormsPage({ searchParams }: { searchParams: { cred
           initialPaperName={details?.paperFileName ?? null}
           signerRequests={signers ?? []}
           feePaid={feePaid}
+          feeStateUnknown={feeStateUnknown}
           reviewNotes={application?.admin_notes ?? null}
           submittedAt={application?.submitted_at ?? null}
           canStartNew={canStartNew}

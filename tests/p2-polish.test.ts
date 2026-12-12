@@ -259,7 +259,17 @@ describe("printed certificate — holders only", () => {
     ).toBe(true);
     // An ordinary service stays buyable.
     expect(isPortalProductVisible({ ...base, slug: "icrc-reciprocity-transfer" })).toBe(false);
-    expect(isPortalProductVisible({ ...base, slug: "annual-credential-fee-approved-ceu-providers" })).toBe(true);
+    expect(isPortalProductVisible({ ...base, slug: PRINT_PRODUCT_SLUG })).toBe(true);
+    // CHANGED, deliberately. This line asserted the $500/yr CEU-provider
+    // subscription was listed for everyone, which is the behaviour
+    // docs/MEMBER-PAYMENT-PATH.md §3.1 records as a defect: the fee keeps an
+    // approved CEU PROVIDER credential current and was being offered to all 288
+    // members. It is no longer in the generic list; tests/member-silent-
+    // failures.test.ts holds the whole rule, including that naming it by slug
+    // still works so the public /ceu button is not broken.
+    expect(
+      isPortalProductVisible({ ...base, slug: "annual-credential-fee-approved-ceu-providers" }),
+    ).toBe(false);
   });
 
   it("the Payments page decides server-side, from the member's own record", () => {

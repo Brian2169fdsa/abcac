@@ -13,6 +13,7 @@ import {
   applicationTypeForProduct,
   isPortalProductVisible,
   productRequiresHeldCertification,
+  productRequiresProviderEndorsement,
 } from "@/lib/portal-routing";
 
 export const metadata = { title: "Payments" };
@@ -26,11 +27,14 @@ export const dynamic = "force-dynamic";
 export default async function PortalPaymentsPage({ searchParams }: { searchParams: { product?: string; application?: string } }) {
   const uid = await requireUserId();
   const supabase = createSupabaseServerClient();
-  const { data: profile } = await supabase
+  const { data: profile, error: profileError } = await supabase
     .from("profiles")
     .select("first_name,last_name,email,phone")
     .eq("id", uid)
     .maybeSingle();
+  // Only the checkout pre-fill: a failure leaves the fields blank for the
+  // member to type, which is honest, but the reason still belongs in the log.
+  if (profileError) logAndMask("account/payments:profile-prefill", profileError);
 
   const prefill = {
     firstName: profile?.first_name,
@@ -44,14 +48,21 @@ export default async function PortalPaymentsPage({ searchParams }: { searchParam
   const applicationId = searchParams.application ?? "";
   const highlightedProduct = products.find((product) => product.slug === highlighted);
   const requiredApplicationType = highlightedProduct ? applicationTypeForProduct(highlightedProduct.slug) : null;
-  const { data: linkedApplication } = requiredApplicationType && applicationId
-    ? await supabase
-        .from("applications")
-        .select("id,app_type,status")
-        .eq("id", applicationId)
-        .eq("member_id", uid)
-        .maybeSingle()
-    : { data: null };
+  const { data: linkedApplication, error: linkedApplicationError } =
+    requiredApplicationType && applicationId
+      ? await supabase
+          .from("applications")
+          .select("id,app_type,status")
+          .eq("id", applicationId)
+          .eq("member_id", uid)
+          .maybeSingle()
+      : { data: null, error: null };
+  // A failed read here used to read as "that application is not valid", so the
+  // page told a member who HAD submitted their packet to go and submit it
+  // before paying — and withheld the fee they came to pay. Say which it is.
+  if (linkedApplicationError) {
+    logAndMask("account/payments:linked-application", linkedApplicationError);
+  }
   const validLinkedApplication = Boolean(
     linkedApplication &&
       linkedApplication.app_type === requiredApplicationType &&
@@ -79,6 +90,15 @@ export default async function PortalPaymentsPage({ searchParams }: { searchParam
     highlightedProduct && productRequiresHeldCertification(highlightedProduct.slug),
   );
   const blockedHolderOnlyProduct = highlightedIsHolderOnly && !holdsCertification;
+
+  // The $500/yr CEU-provider subscription is for organisations ABCAC has
+  // approved as CEU providers, and nothing in the schema records who those are
+  // (see productRequiresProviderEndorsement). It is therefore no longer listed
+  // for everyone; a member who asked for it by name gets it with the note
+  // below, so nobody subscribes to a provider credential by browsing.
+  const highlightedIsProviderFee = Boolean(
+    highlightedProduct && productRequiresProviderEndorsement(highlightedProduct.slug),
+  );
 
   const visibleProducts = products.filter((product) =>
     isPortalProductVisible({
@@ -114,13 +134,31 @@ export default async function PortalPaymentsPage({ searchParams }: { searchParam
         )}
         {paymentsEnabled && invalidApplicationPayment && (
           <div className="mb-8 rounded-xl border border-amber-300 bg-amber-50 p-5 text-sm text-amber-950">
-            <p className="font-bold">Submit the related form before paying this fee.</p>
+            <p className="font-bold">
+              {linkedApplicationError
+                ? "We could not check that application just now."
+                : "Submit the related form before paying this fee."}
+            </p>
             <p className="mt-1 leading-relaxed">
-              Application and endorsement payments become available from a submitted packet so ABCAC can match the
-              payment to the correct credential and documents.
+              {linkedApplicationError
+                ? "This fee is not available on this page until we can confirm which application it belongs to. Nothing is wrong with your application — refresh in a moment, and contact ABCAC if it keeps happening."
+                : "Application and endorsement payments become available from a submitted packet so ABCAC can match the payment to the correct credential and documents."}
             </p>
             <Link href="/account/applications" className={`${buttonVariants({ size: "sm" })} mt-4`}>
               View applications
+            </Link>
+          </div>
+        )}
+        {paymentsEnabled && highlightedIsProviderFee && (
+          <div className="mb-8 rounded-xl border border-amber-300 bg-amber-50 p-5 text-sm text-amber-950">
+            <p className="font-bold">Confirm with ABCAC before paying the annual provider fee.</p>
+            <p className="mt-1 leading-relaxed">
+              This yearly subscription keeps an <strong>approved CEU provider</strong> credential
+              current. It is not a counselor fee, and ABCAC confirms who holds provider approval —
+              contact the office first if you are not certain it applies to you.
+            </p>
+            <Link href="/contact" className={`${buttonVariants({ size: "sm" })} mt-4`}>
+              Contact ABCAC about provider endorsement
             </Link>
           </div>
         )}
@@ -150,6 +188,17 @@ export default async function PortalPaymentsPage({ searchParams }: { searchParam
             </div>
           ))}
         </div>}
+
+        {paymentsEnabled && !highlightedIsProviderFee && (
+          <div className="mt-10 rounded-xl border border-line bg-surface p-5 text-sm text-muted">
+            <span className="font-semibold text-ink">Are you an approved CEU provider?</span> The
+            annual provider credential fee is not listed here, because ABCAC confirms who holds
+            provider approval.{" "}
+            <Link href="/contact" className="font-semibold text-brand">Contact ABCAC</Link> about
+            provider endorsement and staff will tell you whether the fee is due and send you the
+            payment link.
+          </div>
+        )}
 
         <div className="mt-10 rounded-xl border border-line bg-bg p-5 text-sm text-muted">
           Prefer to pay by check or money order? Mail it payable to &ldquo;ABCAC&rdquo; at PO Box 83165, Phoenix, AZ 85071 —

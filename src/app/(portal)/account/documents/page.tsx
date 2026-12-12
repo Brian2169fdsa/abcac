@@ -34,16 +34,28 @@ function badgeClass(s: string | null) {
 export default async function DocumentsPage() {
   const supabase = createSupabaseServerClient();
   const __authUserId = await requireUserId();
-  const [{ data, error: docsError }, { data: latestApp }, { data: openReqData }] = await Promise.all([
+  const [
+    { data, error: docsError },
+    { data: latestApp, error: latestAppError },
+    { data: openReqData, error: openReqError },
+  ] = await Promise.all([
     supabase.from("documents").select("*").eq("member_id", __authUserId).order("uploaded_at", { ascending: false }),
     supabase.from("applications").select("cert_type").eq("member_id", __authUserId).order("submitted_at", { ascending: false }).limit(1).maybeSingle(),
     supabase.from("document_requests").select("id,document_type,note,created_at").eq("member_id", __authUserId).eq("status", "open").order("created_at", { ascending: false }),
   ]);
   // A failed read must not render as "No documents uploaded yet" — a member who
   // believes their uploads vanished re-uploads everything, or emails staff.
-  const loadError = docsError
-    ? logAndMask("account/documents:load", docsError, MEMBER_LOAD_ERROR)
-    : null;
+  // All three, not only the documents read: a failed document_requests read
+  // hid every outstanding staff request, and a failed applications read scored
+  // the checklist against no credential at all.
+  const loadError =
+    docsError || latestAppError || openReqError
+      ? logAndMask(
+          "account/documents:load",
+          docsError ?? latestAppError ?? openReqError,
+          MEMBER_LOAD_ERROR,
+        )
+      : null;
   const docs = (data as Doc[]) ?? [];
   const openRequests = (openReqData as DocumentRequest[]) ?? [];
   const credential: string | null = (latestApp?.cert_type as string | null) ?? null;
