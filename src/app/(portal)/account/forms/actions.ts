@@ -11,6 +11,14 @@ import { appTypeAliases, draftsNewestFirst, packetCandidates } from "@/lib/digit
 import type { DigitalApplicationDetails, DigitalFormDocument, FormAnnotation, SmartFormField } from "@/lib/digital-form-types";
 import { MEMBER_LOAD_ERROR, describeError, logAndMask } from "@/lib/member-safe-error";
 import { getNativeFormSchema } from "@/lib/native-form-schemas";
+import {
+  SIGNER_RESEND_NOT_SENT,
+  SIGNER_REVOKED_MESSAGE,
+  SIGNER_REVOKE_NOT_SAVED,
+  matchedRowCount,
+  signerRequestLookup,
+  signerWriteMiss,
+} from "@/lib/signer-invitation";
 import { getPaperExtractionSchema } from "@/lib/paper-extraction-schema";
 import { paperScanMediaType } from "@/lib/paper-extraction";
 import { applyExtractionToDocuments } from "@/lib/paper-extraction-apply";
@@ -278,38 +286,88 @@ export async function inviteApplicationSigner(input: {
 export async function revokeApplicationSigner(requestId: string): Promise<ActionResult> {
   const memberId = await requireUserId();
   const admin = createSupabaseAdminClient();
-  const { data: request } = await admin
+  // `error` is BOUND: a failed read resolves in supabase-js, so dropping it
+  // told a member whose database was simply unreachable that their invitation
+  // does not exist. Those are two different sentences (@/lib/signer-invitation).
+  const { data: request, error: readError } = await admin
     .from("application_signer_requests")
     .select("id,status")
     .eq("id", requestId)
     .eq("member_id", memberId)
     .maybeSingle();
-  if (!request) return { ok: false, error: "Signer request not found." };
-  if (request.status === "signed") return { ok: false, error: "This signer has already submitted their section." };
-  if (request.status !== "revoked") {
-    const { error } = await admin.from("application_signer_requests").update({ status: "revoked" }).eq("id", requestId);
-    if (error) return { ok: false, error: logAndMask("account/forms:revoke-signer", error, "We could not withdraw that invitation just now. Please try again, and contact ABCAC if it keeps happening.") };
+  const lookup = signerRequestLookup({ readFailed: Boolean(readError), request });
+  if (lookup.kind === "unreadable") {
+    return { ok: false, error: logAndMask("account/forms:revoke-signer:read", readError, lookup.error) };
+  }
+  if (lookup.kind !== "ok") return { ok: false, error: lookup.error };
+
+  // Already withdrawn: there is nothing to write, so no write is attempted and
+  // no row count is read. The skip stays deliberately — a zero-row match on an
+  // already-revoked row is a no-op, not a failure, and reporting one would
+  // refuse a member a second press of a button that has already done its job.
+  if (lookup.status !== "revoked") {
+    const { data: revoked, error } = await admin
+      .from("application_signer_requests")
+      .update({ status: "revoked" })
+      .eq("id", requestId)
+      // Scoped to this member's own row, and never over a signature that
+      // landed in the meantime: status "revoked" on a signed row would hide a
+      // section the signer has already submitted.
+      .eq("member_id", memberId)
+      .neq("status", "signed")
+      .select("id");
+    if (error) {
+      return { ok: false, error: logAndMask("account/forms:revoke-signer", error, SIGNER_REVOKE_NOT_SAVED) };
+    }
+    // No error does NOT mean a row changed: a PostgREST UPDATE that matches
+    // zero rows succeeds. The rows it returned are the only proof.
+    if (matchedRowCount(revoked) === 0) {
+      const { data: current, error: recheckError } = await admin
+        .from("application_signer_requests")
+        .select("status")
+        .eq("id", requestId)
+        .eq("member_id", memberId)
+        .maybeSingle();
+      const miss = signerWriteMiss({ action: "revoke", recheckFailed: Boolean(recheckError), status: current?.status });
+      if (miss.expected) return { ok: false, error: miss.error };
+      return { ok: false, error: logAndMask("account/forms:revoke-signer", recheckError ?? `withdraw matched no row (status=${current?.status ?? "unknown"})`, miss.error) };
+    }
   }
   revalidatePath("/account/forms");
-  return { ok: true, id: requestId, message: "Signer invitation withdrawn." };
+  return { ok: true, id: requestId, message: SIGNER_REVOKED_MESSAGE };
 }
 
 /** Re-invites a signer with a fresh secure link and a reset 30-day expiration, and re-sends the email. */
 export async function resendApplicationSigner(requestId: string): Promise<ActionResult> {
   const memberId = await requireUserId();
   const admin = createSupabaseAdminClient();
-  const { data: request } = await admin
+  // Same bound read as the withdraw path: "we could not look it up" is never
+  // reported as "that invitation does not exist".
+  const { data: request, error: readError } = await admin
     .from("application_signer_requests")
     .select("id,status,signer_name,signer_email,signer_role")
     .eq("id", requestId)
     .eq("member_id", memberId)
     .maybeSingle();
-  if (!request) return { ok: false, error: "Signer request not found." };
-  if (request.status === "signed") return { ok: false, error: "This signer has already submitted their section." };
+  const lookup = signerRequestLookup({ readFailed: Boolean(readError), request });
+  if (lookup.kind === "unreadable") {
+    return { ok: false, error: logAndMask("account/forms:resend-signer:read", readError, lookup.error) };
+  }
+  if (lookup.kind !== "ok") return { ok: false, error: lookup.error };
 
   const token = randomBytes(32).toString("base64url");
   const tokenHash = createHash("sha256").update(token).digest("hex");
-  const { error } = await admin
+  // ORDER MATTERS, and this is the whole point of the chunk. The email below
+  // carries /sign/application/<token>, and that page finds the request ONLY by
+  // sha256(token) = token_hash — so a token whose hash was never stored is a
+  // 404 for the supervisor or employer who clicks it, with nothing they can do
+  // about it, while the member has been told the invitation is live.
+  //
+  // A PostgREST UPDATE that matches no row reports NO error, so `error === null`
+  // is not proof the hash landed; the row this statement returns is. The write
+  // therefore happens first, its row count is checked, and only then does the
+  // email go out. Nothing between these two statements may send anything.
+  const { data: reinvited, error } = await admin
     .from("application_signer_requests")
     .update({
       token_hash: tokenHash,
@@ -318,15 +376,34 @@ export async function resendApplicationSigner(requestId: string): Promise<Action
       expires_at: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
       opened_at: null,
     })
-    .eq("id", requestId);
-  if (error) return { ok: false, error: logAndMask("account/forms:resend-signer", error, "We could not re-send that invitation just now. Please try again, and contact ABCAC if it keeps happening.") };
+    .eq("id", requestId)
+    // The member's own row, and never one that has been signed since the read:
+    // resetting a signed row to "invited" would discard a submitted section.
+    .eq("member_id", memberId)
+    .neq("status", "signed")
+    .select("id");
+  if (error) {
+    return { ok: false, error: logAndMask("account/forms:resend-signer", error, SIGNER_RESEND_NOT_SENT) };
+  }
+  if (matchedRowCount(reinvited) === 0) {
+    const { data: current, error: recheckError } = await admin
+      .from("application_signer_requests")
+      .select("status")
+      .eq("id", requestId)
+      .eq("member_id", memberId)
+      .maybeSingle();
+    const miss = signerWriteMiss({ action: "resend", recheckFailed: Boolean(recheckError), status: current?.status });
+    if (miss.expected) return { ok: false, error: miss.error };
+    return { ok: false, error: logAndMask("account/forms:resend-signer", recheckError ?? `re-send matched no row (status=${current?.status ?? "unknown"})`, miss.error) };
+  }
 
   const origin = (process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000").replace(/\/$/, "");
   const shareUrl = `${origin}/sign/application/${token}`;
+  const signer = lookup.request;
   const sent = await sendEmail({
-    to: request.signer_email,
-    subject: `ABCAC ${request.signer_role} form request`,
-    html: `<p>Hello ${escapeHtml(request.signer_name)},</p><p>An ABCAC applicant has asked you to complete and sign a portion of an application packet as <strong>${escapeHtml(request.signer_role)}</strong>.</p><p><a href="${shareUrl}">Open the secure form request</a></p><p>This private link is intended only for you.</p>`,
+    to: signer.signer_email,
+    subject: `ABCAC ${signer.signer_role} form request`,
+    html: `<p>Hello ${escapeHtml(signer.signer_name)},</p><p>An ABCAC applicant has asked you to complete and sign a portion of an application packet as <strong>${escapeHtml(signer.signer_role)}</strong>.</p><p><a href="${shareUrl}">Open the secure form request</a></p><p>This private link is intended only for you.</p>`,
   });
   revalidatePath("/account/forms");
   return { ok: true, id: requestId, shareUrl, message: sent ? "New invitation emailed." : "New invitation created. Copy the secure link to the signer." };
