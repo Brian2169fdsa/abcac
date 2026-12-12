@@ -422,7 +422,16 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
         description="Everything the owner used to track in ClickUp — this member's standing, what's due, and their documents — all from Supabase."
       >
         <div className="grid gap-6 lg:grid-cols-2">
-          <MemberProgressPanel certs={certs as any[]} compliance={compliance} applications={applications as any[]} />
+          {/* Same read-failure signal the CEU card below consumes. Without it
+              this panel's CEU tile read "0 / not set hrs" under "Requirement
+              not set by ABCAC", contradicting the card's own amber "Could not
+              be loaded" badge a few hundred pixels further down. */}
+          <MemberProgressPanel
+            certs={certs as any[]}
+            compliance={compliance}
+            applications={applications as any[]}
+            requirementReadable={!schedulesUnavailable}
+          />
           <MemberDuePanel
             certs={certs as any[]}
             docRequests={docRequests as any[]}
