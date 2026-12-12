@@ -6,7 +6,7 @@ be, because they are not in the repository and are not visible through the
 PostgREST API with the keys this session holds. They are listed here with the
 exact read-only SQL or the exact settings page to look at.
 
-Nothing on this page changes any data except the three migrations in §5, which
+Nothing on this page changes any data except the four migrations in §5, which
 are yours to run (CLAUDE.md: *"Never apply a migration to the production
 database — the owner runs them."*).
 
@@ -99,12 +99,14 @@ order by indexname;
 select table_name
 from information_schema.tables
 where table_schema = 'public'
-  and table_name in ('checkout_reservations', 'application_messages')
+  and table_name in ('checkout_reservations', 'application_messages',
+                     'testing_request_drafts')
 order by table_name;
 ```
 
 `checkout_reservations` is migration **075**; `application_messages` is migration
-**076**. If a row is missing, that migration has not run.
+**076**; `testing_request_drafts` is migration **077**. If a row is missing, that
+migration has not run.
 
 **What 075's absence costs right now:** `src/lib/checkout-reservation.ts` detects
 the missing table and proceeds deliberately without the one-session guard, so
@@ -115,6 +117,16 @@ Checkout, abandons it, and starts again (defect D3 in the audit).
 built and merged, and every read of it answers PostgREST `PGRST205`. The member
 sees *"We could not load the messages on this application just now"* — correct
 for that state, but the feature does not work until 076 is run.
+
+**What 077's absence costs right now:** nothing visible, deliberately. Exam
+registration drafts are built and merged, and `/account/testing` detects the
+absent table the way `checkout-reservation.ts` detects 075's: it hides the Save
+draft and Discard draft controls, logs one line naming migration 077, and the
+form behaves exactly as it did before that work. **The cost is the feature
+itself** — until 077 is run, a member who fills in the exam registration and
+reloads before submitting still loses everything they typed, which is the
+defect it was written to fix. Nothing is broken by applying it late, and nothing
+is broken by applying it before the deploy either.
 
 ---
 
@@ -143,17 +155,18 @@ because migration 021's `handle_new_user` sets it.
 
 ---
 
-## 5. The three migrations to run, in this order
+## 5. The four migrations to run, in this order
 
 | # | File | Note |
 | --- | --- | --- |
 | 1 | `supabase/migrations/074_guard_duplicate_testing_payments.sql` | **Read its header first.** It builds a UNIQUE index over paid exam-seat rows, so it is the one file that can fail on existing data. Its header carries the `SELECT` that lists any seat paid for twice — run that, clear what it finds, then run the file. |
 | 2 | `supabase/migrations/075_checkout_reservations.sql` | Guarded DDL, safe to re-run. Turns the duplicate-Checkout guard on. |
 | 3 | `supabase/migrations/076_application_threads.sql` | Guarded DDL, safe to re-run. Turns the per-application message thread on. |
+| 4 | `supabase/migrations/077_testing_registration_drafts.sql` | Guarded DDL over a table that does not exist yet, so it cannot fail on existing data and is safe to re-run. Touches nothing that already exists — no column, constraint or policy on `testing_requests`, and no payment table. Turns exam registration drafts on. |
 
-`APPLY-PENDING-MIGRATIONS.sql` in the repository root carries all seventeen
+`APPLY-PENDING-MIGRATIONS.sql` in the repository root carries all eighteen
 migrations from 058 onward in order, each annotated with its measured live
-status, if you would rather paste one script than three files.
+status, if you would rather paste one script than four files.
 
 ---
 
