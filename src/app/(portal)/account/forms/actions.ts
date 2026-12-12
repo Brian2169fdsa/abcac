@@ -34,6 +34,21 @@ import {
 } from "@/lib/paper-extraction-jobs";
 import { createSupabaseAdminClient } from "@/lib/supabase/server";
 
+/**
+ * How many of a member's draft rows for one workflow the save action reads
+ * before deciding whether it already has a packet draft to reuse.
+ *
+ * The page's own read (`/account/forms/page.tsx`) takes 10 rows across every
+ * status. This one is drafts only, so it can afford to be wider, and it needs
+ * to be: the "is this a digital packet" test runs in JavaScript on
+ * `member_notes`, after the database has already truncated, so a legacy
+ * free-text draft that will be discarded still costs a slot. 25 is a bound,
+ * not a measurement: nobody here has counted a member's draft rows in
+ * production, which is exactly why the full-window case is logged instead of
+ * assumed away.
+ */
+const DRAFT_WINDOW = 25;
+
 export type SaveDigitalApplicationInput = {
   id?: string | null;
   workflowKey: string;
@@ -149,6 +164,26 @@ export async function saveDigitalApplication(input: SaveDigitalApplicationInput)
     if (!["draft", "submitted"].includes(existing.status)) return { ok: false, error: "This application is already being reviewed." };
     if (existing.status === "submitted") return { ok: false, error: "This packet has already been submitted. Contact ABCAC if a correction is required." };
   } else {
+    // Which draft to reuse is decided in JavaScript, not by the database: a
+    // row counts as a packet only once `member_notes` parses as one, and the
+    // ordering key (`details.savedAt`) lives inside that same JSON text. So
+    // every row this window drops is a row the decision never sees.
+    //
+    // That is why the window is generous and ORDERED. Two things used to go
+    // wrong with an unordered `.limit(5)`:
+    //
+    //   1. PostgREST does not promise an order without one, so WHICH five
+    //      drafts came back was arbitrary. `draftsNewestFirst` can only sort
+    //      the rows it was handed.
+    //   2. `packetCandidates` drops legacy free-text drafts AFTER the limit,
+    //      so five legacy rows for one workflow filled the window and the
+    //      member's actual packet draft never appeared in it.
+    //
+    // Either one ends the same way: `targetId` stays null, the save INSERTS,
+    // and the member now has two draft rows for one workflow. Both carry
+    // `submitted_at = null` and `applications` has no `created_at`, so the
+    // page cannot tell which one was just typed into — that is the "my saved
+    // draft came back empty" report, manufactured by this read.
     const { data: draftRows, error: draftError } = await admin
       .from("applications")
       .select("id,status,member_notes,submitted_at")
@@ -156,7 +191,8 @@ export async function saveDigitalApplication(input: SaveDigitalApplicationInput)
       .in("app_type", appTypeAliases(workflow.appType))
       .eq("cert_type", workflow.certType)
       .eq("status", "draft")
-      .limit(5);
+      .order("submitted_at", { ascending: false, nullsFirst: true })
+      .limit(DRAFT_WINDOW);
     if (draftError) return { ok: false, error: logAndMask("account/forms:find-draft", draftError) };
     // Only a row that already holds a digital packet is reused — a legacy draft
     // carrying the member's own free-text notes must not be overwritten.
@@ -164,6 +200,18 @@ export async function saveDigitalApplication(input: SaveDigitalApplicationInput)
     if (openDraft) {
       targetId = openDraft.row.id;
       previousStatus = openDraft.row.status;
+    } else if ((draftRows?.length ?? 0) >= DRAFT_WINDOW) {
+      // The window came back FULL and none of it was a packet. Beyond the
+      // window nobody knows whether a packet draft exists, so inserting is a
+      // guess. It is still the right guess: a duplicate draft row is a mess an
+      // admin can clear up, and refusing the save would throw away what the
+      // member just typed. Logged loudly so the mess is traceable to its cause
+      // rather than read as a member mistake.
+      console.error(
+        `[account/forms:find-draft] draft window full (${DRAFT_WINDOW} rows) for member ${memberId} ` +
+          `workflow ${workflow.key} with no digital packet among them — inserting a new draft, ` +
+          `which may duplicate one outside the window`,
+      );
     }
   }
 

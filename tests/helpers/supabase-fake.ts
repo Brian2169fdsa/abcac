@@ -44,6 +44,27 @@ export type RecordedFilter = {
   val: unknown;
 };
 
+/**
+ * One `.order(...)` / `.limit(...)` / `.range(...)` call on a chain.
+ *
+ * These are not filters — they do not change WHICH rows match, they change
+ * which of the matching rows come back and in what sequence. That distinction
+ * matters wherever a decision is made in JavaScript over rows the database has
+ * already truncated: an unordered `.limit(n)` hands the caller an arbitrary n,
+ * and PostgREST promises nothing about which. Recorded separately from
+ * `filterCalls` so a test can prove a bounded read is also an ordered one,
+ * which no test could do while `.order` and `.limit` were silent no-ops.
+ */
+export type RecordedModifier = {
+  table: string;
+  /** `order` | `limit` | `range` — the method that was called. */
+  method: string;
+  /** `.order`: the column. `.limit`: the count. `.range`: the from index. */
+  arg: unknown;
+  /** `.order`: its options object. `.range`: the to index. Otherwise undefined. */
+  options?: unknown;
+};
+
 export type FakeClient = {
   client: {
     auth: { getUser: ReturnType<typeof vi.fn> };
@@ -53,10 +74,14 @@ export type FakeClient = {
   calls: RecordedCall[];
   /** Every filter call, with the method that applied it. */
   filterCalls: RecordedFilter[];
+  /** Every .order/.limit/.range call, with the method that applied it. */
+  modifierCalls: RecordedModifier[];
   /** Convenience: find recorded calls for a table/op. */
   callsFor: (table: string, op?: Op) => RecordedCall[];
   /** Convenience: find filter calls for a table, optionally by method. */
   filtersFor: (table: string, method?: string) => RecordedFilter[];
+  /** Convenience: find .order/.limit/.range calls for a table, optionally by method. */
+  modifiersFor: (table: string, method?: string) => RecordedModifier[];
 };
 
 const DEFAULT: QueryResult = { data: null, error: null };
@@ -72,6 +97,7 @@ export function makeClient(
 ): FakeClient {
   const calls: RecordedCall[] = [];
   const filterCalls: RecordedFilter[] = [];
+  const modifierCalls: RecordedModifier[] = [];
 
   const from = vi.fn((table: string) => {
     // One record per chain; op + payload are filled by the first op method.
@@ -131,9 +157,13 @@ export function makeClient(
     builder.or = vi.fn((clause: string) => addFilter("or")("or", clause));
     builder.maybeSingle = vi.fn(() => Promise.resolve(resolve()));
     builder.single = vi.fn(() => Promise.resolve(resolve()));
-    builder.order = vi.fn(() => builder);
-    builder.limit = vi.fn(() => builder);
-    builder.range = vi.fn(() => builder);
+    const addModifier = (method: string) => (arg: unknown, options?: unknown) => {
+      modifierCalls.push({ table, method, arg, options });
+      return builder;
+    };
+    builder.order = vi.fn(addModifier("order"));
+    builder.limit = vi.fn(addModifier("limit"));
+    builder.range = vi.fn(addModifier("range"));
     // Make the builder awaitable for chains that end without maybeSingle().
     builder.then = (onF: (v: QueryResult) => unknown, onR?: (e: unknown) => unknown) =>
       Promise.resolve(resolve()).then(onF, onR);
@@ -150,10 +180,13 @@ export function makeClient(
     },
     calls,
     filterCalls,
+    modifierCalls,
     callsFor: (table: string, op?: Op) =>
       calls.filter((c) => c.table === table && (op ? c.op === op : true)),
     filtersFor: (table: string, method?: string) =>
       filterCalls.filter((f) => f.table === table && (method ? f.method === method : true)),
+    modifiersFor: (table: string, method?: string) =>
+      modifierCalls.filter((m) => m.table === table && (method ? m.method === method : true)),
   };
 }
 
