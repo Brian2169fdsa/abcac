@@ -12,6 +12,7 @@ import {
   computeDueFromExpiration,
 } from "@/lib/schedules";
 import Link from "next/link";
+import { formatDate as fmt } from "@/lib/format";
 
 export const metadata = { title: "Renewals" };
 export const dynamic = "force-dynamic";
@@ -32,12 +33,6 @@ interface CeuRecord {
   hours: number | null;
   category: string | null;
   status: string | null;
-}
-
-function fmt(d: string | null) {
-  return d
-    ? new Date(d).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" })
-    : "—";
 }
 
 /** Label/value pair used by the stacked mobile card layout. */

@@ -4,15 +4,13 @@ import { useState, useTransition } from "react";
 import { Button } from "@/components/ui/button";
 import { InvoicesStatusChip } from "@/components/account/invoices-status-chip";
 import { setInvoiceStatus, updateInvoice } from "@/app/(admin)/admin/members/[id]/billing-actions";
+import { formatDate as fmt } from "@/lib/format";
 
 const field =
   "h-9 w-full rounded-lg border border-line bg-bg px-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";
 
 type Feedback = { ok: boolean; text: string } | null;
 
-function fmt(d: string | null | undefined) {
-  return d ? new Date(d).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" }) : "—";
-}
 function money(c: number | null | undefined) {
   return "$" + ((c ?? 0) / 100).toFixed(2);
 }

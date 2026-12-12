@@ -39,15 +39,10 @@ import { isSuperadminRole, type PortalRole } from "@/lib/auth/roles";
 import { directoryListingLabel } from "@/lib/directory";
 import { buildActivityFeed } from "@/lib/activity";
 import { ActivityTimeline } from "@/components/activity-timeline";
+import { formatDate as fmt, formatDateTimeWithYear as fmtDT } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
-function fmt(d: string | null | undefined) {
-  return d ? new Date(d).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" }) : "—";
-}
-function fmtDT(d: string | null | undefined) {
-  return d ? new Date(d).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" }) : "—";
-}
 function money(c: number | null | undefined) {
   return "$" + ((c ?? 0) / 100).toFixed(2);
 }

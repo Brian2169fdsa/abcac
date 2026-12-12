@@ -15,7 +15,7 @@ import {
   formatMoneyCompact,
 } from "@/components/agent/charts";
 import type { AdminAnalytics, TrendPoint } from "@/lib/admin-analytics";
-import { formatUsd } from "@/lib/format";
+import { formatUsd, formatDate, formatDateTime } from "@/lib/format";
 
 // ── Real data passed down from the server page ───────────────────────────────
 
@@ -46,14 +46,6 @@ export interface AgentTask {
   dueDate: string | null;
   visibleToMember: boolean;
   createdAt: string;
-}
-
-/** Deterministic date label (UTC) so server and client markup always agree. */
-function formatDate(iso: string | null): string {
-  if (!iso) return "—";
-  const d = new Date(iso.length === 10 ? `${iso}T00:00:00Z` : iso);
-  if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
 }
 
 // ── Real-data series helpers (TrendPoint[] → chart BarDatum[]) ────────────────
@@ -390,9 +382,7 @@ function TrendsPanel({ analytics }: { analytics: AdminAnalytics }): ReactNode {
   const a = analytics;
   const byType = a.certsByType.map((s) => ({ label: s.certType, value: s.count }));
   const attention = attentionRows(a);
-  const generated = new Date(a.generatedAt).toLocaleString("en-US", {
-    month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
-  });
+  const generated = formatDateTime(a.generatedAt);
 
   return (
     <section className="space-y-5 rounded-xl border border-line bg-surface p-5">

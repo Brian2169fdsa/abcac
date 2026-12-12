@@ -7,6 +7,7 @@ import type { FormDefinition } from "@/lib/form-library";
 import { detectSmartFormFields } from "@/lib/pdf-smart-fields";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { formatDateNumeric } from "@/lib/format";
 
 type PdfPage = {
   getViewport: (options: { scale: number }) => {
@@ -143,7 +144,7 @@ export function DigitalPdfEditor({
     if (readOnly || !tool) return;
     if ((event.target as HTMLElement).closest("[data-annotation]")) return;
     const bounds = event.currentTarget.getBoundingClientRect();
-    const value = tool === "check" ? "✓" : tool === "date" ? new Date().toLocaleDateString("en-US") : tool === "signature" ? signatureName.trim() : "";
+    const value = tool === "check" ? "✓" : tool === "date" ? formatDateNumeric(new Date()) : tool === "signature" ? signatureName.trim() : "";
     if (tool === "signature" && !value) return;
     onChange([...annotations, {
       id: crypto.randomUUID(),

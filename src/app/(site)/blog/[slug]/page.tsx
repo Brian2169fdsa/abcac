@@ -7,6 +7,7 @@ import { ArticleContent } from "@/components/blog/article-content";
 import { BlogCard } from "@/components/blog/blog-card";
 import { CtaButton } from "@/components/cta-button";
 import { getKnowledgePosts, getPost, getPostHeadings } from "@/lib/blog";
+import { formatDateLong as formatDate } from "@/lib/format";
 
 const base = process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000";
 
@@ -42,14 +43,6 @@ export function generateMetadata({ params }: { params: { slug: string } }): Meta
       images: [image],
     },
   };
-}
-
-function formatDate(date: string) {
-  return new Date(`${date}T12:00:00`).toLocaleDateString("en-US", {
-    month: "long",
-    day: "numeric",
-    year: "numeric",
-  });
 }
 
 export default function PostPage({ params }: { params: { slug: string } }) {

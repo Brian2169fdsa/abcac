@@ -7,6 +7,7 @@ import { requireUserId } from "@/lib/auth/current-user";
 import { createSupabaseAdminClient } from "@/lib/supabase/server";
 import { ViewFileButton } from "@/components/view-file-button";
 import { MEMBER_TESTING_STAGES, isTestingMode, memberTestingStatus } from "@/lib/testing-requests";
+import { formatDate } from "@/lib/format";
 import { TestingRegistrationForm } from "./testing-registration-form";
 
 export const dynamic = "force-dynamic";
@@ -44,11 +45,11 @@ export default async function TestingRegistrationPage({ searchParams }: { search
       return <div key={request.id} className="flex flex-col gap-3 rounded-2xl border border-line bg-bg p-4 sm:flex-row sm:items-start sm:justify-between">
         <div>
           <p className="font-semibold">{request.exam_code} · {request.testing_mode === "remote" ? "Remote proctored" : "In person"}</p>
-          <p className="mt-1 text-sm text-muted">{request.submitted_at ? `Submitted ${new Date(request.submitted_at).toLocaleDateString()}` : request.created_at ? `Started ${new Date(request.created_at).toLocaleDateString()}` : "Not yet submitted"}{stage.step ? ` · Step ${stage.step} of ${MEMBER_TESTING_STAGES.length}` : ""}</p>
+          <p className="mt-1 text-sm text-muted">{request.submitted_at ? `Submitted ${formatDate(request.submitted_at)}` : request.created_at ? `Started ${formatDate(request.created_at)}` : "Not yet submitted"}{stage.step ? ` · Step ${stage.step} of ${MEMBER_TESTING_STAGES.length}` : ""}</p>
           <p className="mt-1 text-sm text-muted">{stage.detail}</p>
           {request.smt_candidate_id && <p className="mt-1 text-xs text-muted">SMT reference: {request.smt_candidate_id}</p>}
           {request.azbbhe_approved && <p className="mt-1 text-xs text-muted">AZBBHE approval: {request.azbbhe_letter_name ? (request.azbbhe_verified_at ? "letter confirmed by ABCAC" : "letter received, awaiting ABCAC confirmation") : "approval letter not received yet"}</p>}
-          {request.exam_result && <p className="mt-2 rounded-xl bg-surface px-3 py-2 text-sm"><span className="font-semibold">Exam result: {request.exam_result === "pass" ? "Pass" : "Fail"}</span>{request.exam_score ? ` · Score ${request.exam_score}` : ""}{request.exam_date ? ` · Taken ${request.exam_date}` : ""}{request.exam_score_report_path && <span className="ml-2"><ViewFileButton bucket="member-documents" path={request.exam_score_report_path} label="View score report" /></span>}</p>}
+          {request.exam_result && <p className="mt-2 rounded-xl bg-surface px-3 py-2 text-sm"><span className="font-semibold">Exam result: {request.exam_result === "pass" ? "Pass" : "Fail"}</span>{request.exam_score ? ` · Score ${request.exam_score}` : ""}{request.exam_date ? ` · Taken ${formatDate(request.exam_date)}` : ""}{request.exam_score_report_path && <span className="ml-2"><ViewFileButton bucket="member-documents" path={request.exam_score_report_path} label="View score report" /></span>}</p>}
           <p className="mt-1 text-xs">{accommodationsByRequest.has(request.id) ? <span className="text-muted">Accommodations form: {accommodationsByRequest.get(request.id)!.status.replace(/_/g, " ")}</span> : <Link href={`/account/forms?workflow=testing%3Aaccommodations&testingRequestId=${request.id}`} className="font-semibold text-brand hover:underline">File accommodations form for this exam →</Link>}</p>
         </div>
         {request.status === "awaiting_payment"

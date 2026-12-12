@@ -3,6 +3,8 @@
 // Mirrors the schema in supabase/migrations/070_content_engine.sql. Kept free of
 // any Supabase import so the planner stays a pure, unit-testable module.
 
+import { DISPLAY_TIME_ZONE } from "@/lib/format";
+
 export const PLATFORMS = ["blog", "facebook", "linkedin_post", "linkedin_article"] as const;
 export type Platform = (typeof PLATFORMS)[number];
 
@@ -54,7 +56,7 @@ export interface ContentSettings {
 }
 
 export const DEFAULT_SETTINGS: ContentSettings = {
-  timezone: "America/Phoenix",
+  timezone: DISPLAY_TIME_ZONE,
   paused: false,
   autoPublish: false,
   minTopicGapDays: 30,
