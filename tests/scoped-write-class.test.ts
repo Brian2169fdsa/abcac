@@ -117,10 +117,6 @@ const ALLOWED_WITHOUT_ROW_COUNT: Record<string, string> = {
     "PR #207's compare-and-set. The `.is`/`.eq` on status and the `.select(\"id\")` are on the following statements, which this parser does not follow, and the result IS read via rowCount(). Already correct. Do-not-change file.",
 
   // ── other agents' files, to be picked up with that work ──
-  "src/app/(portal)/account/testing/actions.ts:125":
-    "member-side testing_requests write, owned by the exam work. Same defect shape; left for whoever owns that file.",
-  "src/app/(portal)/account/testing/actions.ts:145":
-    "a second member-side testing_requests write in the same file, owned by the exam work. Same defect shape; left for whoever owns that file.",
   "src/components/account/ceu-record-actions.tsx:64":
     "member-side ceu_records edit, owned by the CEU work. Same defect shape; left for whoever owns that file.",
   "src/components/account/ceu-record-actions.tsx:117":
