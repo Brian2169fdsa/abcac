@@ -9,6 +9,7 @@ import { ViewFileButton } from "@/components/view-file-button";
 import { AccountApprovalActions } from "@/components/admin/account-approval-actions";
 import { MemberManage } from "@/components/admin/member-manage";
 import { IssueCertForm } from "@/components/admin/issue-cert-form";
+import { memberPickerOptions } from "@/lib/member-picker";
 import { ReviewActions } from "@/components/admin/review-actions";
 import { countOutstandingRequiredDocuments, type ChecklistDocument } from "@/lib/document-checklist";
 import { RequestReviewActions } from "@/components/admin/request-review-actions";
@@ -270,7 +271,9 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
   const fullName = [profile.first_name, profile.middle_name, profile.last_name].filter(Boolean).join(" ") || "—";
 
   // A single-member option for the preselected scoped forms.
-  const memberOption = [{ id: memberId, label: `${[profile.first_name, profile.last_name].filter(Boolean).join(" ") || "Member"} (${profile.email ?? ""})` }];
+  // Same label rule as the multi-member pickers (@/lib/member-picker), so a
+  // profile with no email reads "(no email on file)" rather than "Name ()".
+  const memberOption = memberPickerOptions([{ ...profile, id: memberId }]);
 
   // Unified, newest-first activity feed across this member's surfaces. Reuses the
   // already-fetched rows (no new queries); mapped to the lib's source keys.

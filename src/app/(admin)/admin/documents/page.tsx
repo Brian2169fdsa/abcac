@@ -1,6 +1,7 @@
 import { ReviewActions } from "@/components/admin/review-actions";
 import { ViewFileButton } from "@/components/view-file-button";
 import { RequestDocumentForm } from "@/components/admin/request-document";
+import { memberPickerOptions } from "@/lib/member-picker";
 import { FulfillRequestButton } from "@/components/admin/fulfill-request-button";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { formatDate as fmt } from "@/lib/format";
@@ -57,10 +58,10 @@ export default async function AdminDocuments() {
   ]);
 
   const rows = (docData as DocumentRow[]) ?? [];
-  const members = ((profileData as ProfileRow[]) ?? []).map((p) => ({
-    id: p.id,
-    label: [p.first_name, p.last_name].filter(Boolean).join(" ") || p.email || "—",
-  }));
+  // One label rule for every admin member picker (@/lib/member-picker). This
+  // picker showed the name alone, which made the two "Brian Reinhart" accounts
+  // a guess.
+  const members = memberPickerOptions(((profileData as ProfileRow[]) ?? []));
   const openRequests = (reqData as DocumentRequestRow[]) ?? [];
 
   return (

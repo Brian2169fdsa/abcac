@@ -6,6 +6,7 @@ import Link from "next/link";
 import { Loader2 } from "lucide-react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
+import { AuthPageHeader } from "@/components/auth-page-header";
 
 const field = "h-11 w-full rounded-lg border border-line bg-bg px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";
 
@@ -69,8 +70,11 @@ function ForgotInner() {
 export default function ForgotPasswordPage() {
   // useSearchParams requires a Suspense boundary for static prerendering.
   return (
-    <Suspense fallback={<div className="px-5 py-20 text-center text-muted">Loading…</div>}>
-      <ForgotInner />
-    </Suspense>
+    <>
+      <AuthPageHeader />
+      <Suspense fallback={<div className="px-5 py-20 text-center text-muted">Loading…</div>}>
+        <ForgotInner />
+      </Suspense>
+    </>
   );
 }

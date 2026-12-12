@@ -1,6 +1,7 @@
 import { SendMessageForm, type MemberOption } from "@/components/admin/send-message-form";
 import { AdminMessaging, type AdminMessage, type ThreadMember } from "@/components/admin/admin-messaging";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { memberPickerOptions } from "@/lib/member-picker";
 
 export const dynamic = "force-dynamic";
 
@@ -12,10 +13,8 @@ export default async function AdminMessagingPage() {
     sb.from("messages").select("*").order("created_at", { ascending: true }),
   ]);
 
-  const memberOptions: MemberOption[] = (profiles ?? []).map((p: any) => ({
-    id: p.id,
-    label: ([p.first_name, p.last_name].filter(Boolean).join(" ") || p.email) + ` (${p.email})`,
-  }));
+  // One label rule for every admin member picker (@/lib/member-picker).
+  const memberOptions: MemberOption[] = memberPickerOptions((profiles ?? []) as any[]);
 
   const threadMembers: ThreadMember[] = (profiles ?? []).map((p: any) => ({
     id: p.id,
