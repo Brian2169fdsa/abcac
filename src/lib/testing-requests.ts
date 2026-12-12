@@ -237,3 +237,149 @@ export function canConfirmAzbbheApproval(request: TestingRequestGateFields): Gat
   }
   return { ok: true };
 }
+
+/* ───────────────────────────────────────────────────────────────────────────
+ * RESUMING PAYMENT ON A SAVED REGISTRATION
+ *
+ * /account/testing/checkout is reached from "Complete payment" on a saved
+ * request. It used to answer every unhappy case with one bare
+ * `redirect("/account/testing")`, which cannot say anything — and a dropped
+ * read error is one of those cases, because supabase-js RESOLVES a failed
+ * query: `const { data } = await …` leaves `data` null and throws nothing. The
+ * member was therefore bounced, with no explanation, onto a page whose main
+ * offer is a NEW pre-registration form. Filling that in is a second
+ * testing_requests row and a second $225-$275 exam fee.
+ *
+ * So the page renders a sentence instead, and these three cases are different
+ * sentences: a read that failed, a reference that is not on the account, and a
+ * registration that is simply not awaiting payment.
+ * ─────────────────────────────────────────────────────────────────────────── */
+
+export type TestingCheckoutState =
+  | { kind: "payable" }
+  | { kind: "unreadable" | "missing" | "not_payable"; heading: string; body: string };
+
+/** What the resume-payment page should show for one read of one request. */
+export function testingCheckoutState(input: {
+  /** True when the testing_requests read returned an error of any kind. */
+  readFailed: boolean;
+  /** The row, or null when the read found nothing. */
+  request: { status?: string | null } | null;
+}): TestingCheckoutState {
+  // Order matters: a failed read also has no row, and "we could not ask" must
+  // never be reported as "you have no such registration".
+  if (input.readFailed) {
+    return {
+      kind: "unreadable",
+      heading: "We could not open this exam registration",
+      body:
+        "Your saved registration could not be read just now, so payment cannot be started from this page. "
+        + "Nothing you saved has been lost. Refresh in a moment and use Complete payment again — "
+        + "do not register again, because a second registration is a second exam fee.",
+    };
+  }
+  if (!input.request) {
+    return {
+      kind: "missing",
+      heading: "That exam registration is not on your account",
+      body:
+        "No saved exam registration with that reference belongs to this account. "
+        + "Open Exam Registration to see the registrations you have saved.",
+    };
+  }
+  if (input.request.status !== "awaiting_payment") {
+    const stage = memberTestingStatus(String(input.request.status ?? ""));
+    return {
+      kind: "not_payable",
+      heading: "This exam registration is not awaiting payment",
+      body: `${stage.detail} There is nothing to pay here, and paying again would charge you a second exam fee.`,
+    };
+  }
+  return { kind: "payable" };
+}
+
+/* ───────────────────────────────────────────────────────────────────────────
+ * ONE EXAM SEAT, ONE SAVED REQUEST
+ *
+ * Every submit of the pre-registration form inserted a row, so a resubmit —
+ * after a Stripe redirect the member backed out of, or after the "your request
+ * was saved" error the form itself prints — left two `awaiting_payment` rows
+ * for one exam, each with its own live "Complete payment" button.
+ * /api/stripe/checkout guards each ROW independently (testing_request_not_payable,
+ * already_paid), so one row can never be paid twice; what it cannot see is that
+ * the two rows are the same seat, and a member who pays both is charged twice
+ * for one exam.
+ *
+ * The guard is therefore deliberately narrow: the same member, the same exam,
+ * the same testing mode, the SAME TESTER, still awaiting payment, and saved
+ * recently. Registering a different exam, a different mode, or a second
+ * candidate (a supervisor paying for two people) matches nothing and is never
+ * refused — and the member is pointed at the saved row rather than told "no".
+ * ─────────────────────────────────────────────────────────────────────────── */
+
+/** How long a saved, unpaid registration stands in for an identical new one. */
+export const DUPLICATE_TESTING_REQUEST_WINDOW_MINUTES = 12 * 60;
+
+export type ExistingTestingRequest = {
+  id: string;
+  exam_code?: string | null;
+  testing_mode?: string | null;
+  tester_email?: string | null;
+  status?: string | null;
+  created_at?: string | null;
+};
+
+/**
+ * The member's own saved, unpaid registration for this exact seat, if there is
+ * one. A row with no usable `created_at` is NOT treated as a duplicate: this
+ * guard exists to stop a second charge, and it must never be the reason a
+ * member cannot register at all.
+ */
+export function findDuplicateTestingRequest(
+  existing: ExistingTestingRequest[] | null | undefined,
+  candidate: { examCode: string; testingMode: string; testerEmail: string },
+  now: Date = new Date(),
+): ExistingTestingRequest | null {
+  const windowMs = DUPLICATE_TESTING_REQUEST_WINDOW_MINUTES * 60 * 1000;
+  const tester = candidate.testerEmail.trim().toLowerCase();
+  // Anything that is not a list of rows is "no duplicate found": this guard
+  // exists to stop a second charge and must never be the reason a member cannot
+  // register at all.
+  for (const row of Array.isArray(existing) ? existing : []) {
+    if (row.status !== "awaiting_payment") continue;
+    if (row.exam_code !== candidate.examCode) continue;
+    if (row.testing_mode !== candidate.testingMode) continue;
+    if ((row.tester_email ?? "").trim().toLowerCase() !== tester) continue;
+    const created = row.created_at ? Date.parse(row.created_at) : NaN;
+    if (!Number.isFinite(created)) continue;
+    const age = now.getTime() - created;
+    if (age < -60 * 1000 || age > windowMs) continue;
+    return row;
+  }
+  return null;
+}
+
+/** What the member reads when their submit matched a saved, unpaid request. */
+export function duplicateTestingRequestMessage(examCode: string, mode: string): string {
+  const modeLabel = mode === "remote" ? "remote-proctored" : "in-person";
+  return (
+    `You already have a saved ${examCode} ${modeLabel} registration for this candidate that is awaiting payment. `
+    + "Resume payment on that one instead of registering again — a second registration is a second exam fee. "
+    + "If this is for a different exam, a different testing mode or a different candidate, change that field and submit again."
+  );
+}
+
+/**
+ * What the member reads when an upload could not be recorded on the request.
+ *
+ * It points at ABCAC rather than at a control, deliberately: the member side of
+ * the portal has no re-attach button on a saved registration (the upload lives
+ * on the registration form), and staff DO have one —
+ * attachAzbbheLetterForStaff exists for exactly this, a letter ABCAC holds
+ * outside the portal or an upload that failed to save. Telling the member to
+ * try again somewhere that does not exist would push them back to the form,
+ * which is a new registration and a second fee.
+ */
+export const TESTING_ATTACHMENT_NOT_SAVED =
+  "Your file was uploaded but could not be attached to this exam registration, so ABCAC cannot see it yet. "
+  + "Do not start a new registration — contact ABCAC and staff will attach it to the registration you already have.";

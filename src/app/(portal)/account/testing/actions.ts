@@ -2,7 +2,14 @@
 
 import { requireUserId } from "@/lib/auth/current-user";
 import { logAndMask } from "@/lib/member-safe-error";
-import { isCredentialLevel, isExamCode, isTestingMode } from "@/lib/testing-requests";
+import {
+  duplicateTestingRequestMessage,
+  findDuplicateTestingRequest,
+  isCredentialLevel,
+  isExamCode,
+  isTestingMode,
+  TESTING_ATTACHMENT_NOT_SAVED,
+} from "@/lib/testing-requests";
 import { createSupabaseAdminClient } from "@/lib/supabase/server";
 
 export type TestingRequestInput = {
@@ -30,7 +37,11 @@ export type TestingRequestInput = {
   accommodationsDetail?: string[];
 };
 
-type Result = { ok: true; id: string } | { ok: false; error: string };
+type Result =
+  | { ok: true; id: string }
+  /** `duplicateId` is set when the submit matched a saved, unpaid registration
+   *  for the same seat, so the form can offer to resume payment on that one. */
+  | { ok: false; error: string; duplicateId?: string };
 type SupportingDocument = { name: string; path: string };
 
 function clean(value: string) {
@@ -82,6 +93,40 @@ export async function createTestingRequest(input: TestingRequestInput): Promise<
   }
 
   const admin = createSupabaseAdminClient();
+
+  // One exam seat, one saved request. A resubmit — after backing out of Stripe,
+  // or after the form's own "your request was saved" error — used to leave two
+  // awaiting_payment rows for one seat, each with its own live Complete payment
+  // button, and paying both is paying twice for one exam. The match is narrow
+  // (same exam, same mode, same tester, saved recently) so a second candidate
+  // or a second exam is never refused, and the member is offered the saved row
+  // rather than told "no". A failed lookup never blocks the registration: it is
+  // logged and the insert goes ahead, and /api/stripe/checkout still refuses to
+  // charge any single row twice.
+  const { data: saved, error: savedError } = await admin
+    .from("testing_requests")
+    .select("id,exam_code,testing_mode,tester_email,status,created_at")
+    .eq("member_id", memberId)
+    .eq("status", "awaiting_payment")
+    .order("created_at", { ascending: false })
+    .limit(20);
+  if (savedError) {
+    logAndMask("createTestingRequest:duplicate-check", savedError);
+  } else {
+    const duplicate = findDuplicateTestingRequest(saved, {
+      examCode: input.examCode,
+      testingMode: input.testingMode,
+      testerEmail: tester.email,
+    });
+    if (duplicate) {
+      return {
+        ok: false,
+        error: duplicateTestingRequestMessage(input.examCode, input.testingMode),
+        duplicateId: duplicate.id,
+      };
+    }
+  }
+
   const { data, error } = await admin.from("testing_requests").insert({
     member_id: memberId,
     purchaser_first_name: purchaser.firstName,
@@ -122,8 +167,29 @@ export async function attachTestingDocuments(id: string, documents: SupportingDo
   if (cleanDocuments.length !== documents.length) return { ok: false, error: "Invalid supporting document." };
 
   const admin = createSupabaseAdminClient();
-  const { error } = await admin.from("testing_requests").update({ supporting_documents: cleanDocuments }).eq("id", id).eq("member_id", memberId);
-  return error ? { ok: false, error: logAndMask("attachTestingDocuments", error) } : { ok: true };
+  // `.select("id")` is the whole point: a PostgREST UPDATE that matches no row
+  // returns no error, so a wrong id, another member's id or a row removed in
+  // the meantime all used to answer { ok: true } — the member was told their
+  // documents were attached and staff never saw them.
+  const { data: updated, error } = await admin
+    .from("testing_requests")
+    .update({ supporting_documents: cleanDocuments })
+    .eq("id", id)
+    .eq("member_id", memberId)
+    .select("id")
+    .maybeSingle();
+  if (error) return { ok: false, error: logAndMask("attachTestingDocuments", error) };
+  if (!updated) {
+    return {
+      ok: false,
+      error: logAndMask(
+        "attachTestingDocuments",
+        "update matched no row — wrong request id, another member's request, or the request is gone",
+        TESTING_ATTACHMENT_NOT_SAVED,
+      ),
+    };
+  }
+  return { ok: true };
 }
 
 /**
@@ -141,10 +207,28 @@ export async function attachAzbbheLetter(id: string, letter: SupportingDocument)
   }
 
   const admin = createSupabaseAdminClient();
-  const { error } = await admin
+  // Returning the row is what makes the answer honest: an UPDATE matching zero
+  // rows is not an error in PostgREST, so this used to report success for a
+  // letter it had written nowhere. The member believed ABCAC held their
+  // approval-to-test letter and the request stalled, unexplained, at exactly
+  // the step they had completed.
+  const { data: updated, error } = await admin
     .from("testing_requests")
     .update({ azbbhe_letter_path: letter.path, azbbhe_letter_name: name })
     .eq("id", id)
-    .eq("member_id", memberId);
-  return error ? { ok: false, error: logAndMask("attachAzbbheLetter", error) } : { ok: true };
+    .eq("member_id", memberId)
+    .select("id")
+    .maybeSingle();
+  if (error) return { ok: false, error: logAndMask("attachAzbbheLetter", error) };
+  if (!updated) {
+    return {
+      ok: false,
+      error: logAndMask(
+        "attachAzbbheLetter",
+        "update matched no row — wrong request id, another member's request, or the request is gone",
+        TESTING_ATTACHMENT_NOT_SAVED,
+      ),
+    };
+  }
+  return { ok: true };
 }
