@@ -1,11 +1,18 @@
 # Certification application flow — code audit and test script
 
 **Audited:** 2026-12-12, against `main` at `ded1ceb`.
-**Corrected:** 2026-12-12, against `main` at `76128ff`. PR #215 merged after this
-was written and fixed the silent-write half of **D1**, which had been the most
-severe finding; D1 now records the fix and what survives it, and **D2 is the
-worst live defect**. #215 changed no file cited by D2–D13, so the rest stands as
-audited — see the note at the head of §2.
+**Corrected:** 2026-12-12, against `main` at `81f42a3`. Two PRs merged after this
+was written:
+
+- **#215** fixed the silent-write half of **D1**, which had been the most severe
+  finding. D1 now records the fix and what survives it, and **D2 is the worst
+  live defect** — see the note at the head of §2.
+- **#243** moved `stageIndex` and the three stage labels into
+  `src/lib/application-stages.ts`, shared them with a new staff "Stage & history"
+  column, and shifted line numbers in both applications pages. Every citation
+  into those two files has been re-checked against `81f42a3`. The member page's
+  rendering is unchanged, and **D4, D5, D9, D10 and D13 are all still live** —
+  D13's false sentence was edited by #243 and kept.
 **Method:** code reading only. Nothing was run against production, no migration was
 applied, no member record was read or written. Where a statement depends on
 production state (an applied migration, a Vercel environment variable) it is
@@ -334,7 +341,7 @@ paying. Then press the same fee button again.
 (`checkout/route.ts:470`; the path itself is chosen at `:454-463`), so you land on
 **Application Status**, not the payments page. The application is still `submitted`, the fee still reads "Not
 recorded", and the three pay buttons are offered again
-(`applications/page.tsx:214-225`).
+(`applications/page.tsx:210-221`).
 **Status:** **BREAKS** — see defect **D3**. With migration 075 unapplied (§0.3),
 pressing a fee button a second time creates a **second** `payment_submissions`
 row and a **second** live Stripe session. Neither carries `expires_at`
@@ -356,17 +363,20 @@ still taken, and the webhook emails staff a refund request
 **Submitted → Under Review → Approved**, then three tiles: Fee, Documents on
 file, Est. completion.
 **Status:** **PASS** for the timeline and the chip.
-`stageIndex` (`applications/page.tsx:30-37`) maps `submitted → 0`,
-`under_review → 1`, `approved → 2`; `draft` renders a dashed "Draft — not yet
-submitted to ABCAC" box instead (`:58-63`) and `rejected` renders a red bar
-(`:67-72`). The chip tones come from `applications-status-chip.tsx:7-13`.
+`stageIndex` maps `submitted → 0`, `under_review → 1`, `approved → 2`. Since
+PR #243 it and the three stage labels live in `src/lib/application-stages.ts:87-97`
+and are shared with the staff console, so the member and the administrator read
+the same ladder; the member page's rendering is unchanged. `draft` renders a
+dashed "Draft — not yet submitted to ABCAC" box instead (`applications/page.tsx:57`)
+and `rejected` renders a red bar (`:66`). The chip tones come from
+`applications-status-chip.tsx:7-13`.
 A null status falls back to stage 0 and the chip label "Submitted", which is
 wrong for a row that was never submitted — but nothing in this flow writes a null
 status, so you should not see it.
 **Two tiles to distrust:** "Documents on file" is the member's **account-wide**
 document count repeated on every card (defect **D9**), and the fee tile reads
 "Could not check" rather than "Not recorded" when the payment read fails
-(`:187-191`) — correct, and worth seeing work.
+(`:181-188`) — correct, and worth seeing work.
 
 ### Step 13 — Admin: find the packet in the review queue
 **URL:** `/admin/applications` (staff/admin account)
@@ -374,9 +384,16 @@ document count repeated on every card (defect **D9**), and the fee tile reads
 Cert / request details with "CAC Initial Certification · Digital · N mark(s)",
 Signed, Fee (**Fee paid** / **Unpaid**), Submitted, and a status dropdown with
 Save.
+**Since PR #243 there is also a "Stage & history" column** showing the same
+three-rung ladder the member sees, plus who moved it and when
+(`admin/applications/page.tsx:205`, `:254-256`;
+`src/components/admin/application-stage-trail.tsx`). It deliberately refuses to
+draw a confident "Submitted" on a status it could not read — worth a look, since
+it is the one place in this flow that renders an unreadable state honestly by
+design.
 **Status:** **PASS**, with two caveats. Drafts are excluded (`.neq("status","draft")`,
-`admin/applications/page.tsx:56`) — correct. The member's name is a link to the
-detail page **only when the packet parses as a digital packet** (`:115`), so a
+`admin/applications/page.tsx:85`) — correct. The member's name is a link to the
+detail page **only when the packet parses as a digital packet** (`:215`), so a
 paper or legacy row has no link. And the Fee column shows "—" for
 `app_type = 'initial_certification'` (defect **D5**).
 
@@ -484,7 +501,7 @@ and now returns `missedWrite(...)` instead of `ok: true`
    (`member-application-review.tsx` → `billing-actions.ts:213`), not from
    `/admin/applications` or `/admin/applications/[id]`. So a reviewer who rejects
    a packet in the queue has no way to attach the note that the member's own page
-   (`applications/page.tsx:70`) and the workspace
+   (`applications/page.tsx:66`) and the workspace
    (`digital-application-workspace.tsx:132`) both tell them to go and read. This
    is still live, and it is what makes step 17's rejected path read as BREAKS.
 2. **`ensureNotification`'s result is still discarded**
@@ -542,7 +559,7 @@ second *settled* intake row after the charge, which is why
 header). No code change.
 
 ### D4 — `under_review` without a payment makes two pages contradict each other and the member
-`src/components/digital-application-workspace.tsx:124-130`, `src/app/(portal)/account/applications/page.tsx:214`
+`src/components/digital-application-workspace.tsx:124-130`, `src/app/(portal)/account/applications/page.tsx:210`
 
 **What the member experiences:** on one page, "ABCAC is reviewing your packet —
 **Your fee is recorded** and staff are working through your application"; on the
@@ -553,7 +570,8 @@ no fee buttons at all.
 only `approved` or `rejected` — so `under_review` with no paid
 `payment_submission` satisfies it, and both the stage copy and the fee panel
 render. Application Status disagrees because its pay block requires
-`status === "submitted"` exactly (`:214`). This happens whenever an admin
+`status === "submitted"` exactly (`:210`, and `:207` for the payments-paused
+variant). This happens whenever an admin
 advances the status by hand, which is the normal path when payments are paused
 (§0.2), or when a fee is waived.
 
@@ -565,7 +583,7 @@ may pay a fee staff had decided to waive.
 two pages agree on which statuses may still show the fee.
 
 ### D5 — A legacy `initial_certification` packet cannot pay its fee, and the message is false
-`src/app/(portal)/account/payments/page.tsx:68`, `src/app/api/stripe/checkout/route.ts:328-330`, `src/app/(admin)/admin/applications/page.tsx:146`
+`src/app/(portal)/account/payments/page.tsx:68`, `src/app/api/stripe/checkout/route.ts:328-330`, `src/app/(admin)/admin/applications/page.tsx:246`
 
 **What the member experiences:** on a packet they have already submitted, the
 payments page says "**Submit the related form before paying this fee.** …
@@ -581,7 +599,7 @@ the codebase a lookup matches both spellings via `appTypeAliases`
 (`digital-packet-rows.ts:25-28`) precisely because imported rows carry
 `initial_certification` — the payment gates are the three places that do not. The
 admin Fee column's allow-list omits it too, while the "Needs certificate" link
-two lines above includes it (`admin/applications/page.tsx:139`).
+five lines above includes it (`admin/applications/page.tsx:241`).
 
 **How likely tomorrow:** low for a packet created by this flow, because
 `saveDigitalApplication` always writes `app_type: workflow.appType` = `"initial"`
@@ -639,7 +657,7 @@ completeness.
 `saveDigitalApplication` for `status === "submitted"`.
 
 ### D9 — "Documents on file" is an account-wide count shown per application
-`src/app/(portal)/account/applications/page.tsx:111`, `:194-197`
+`src/app/(portal)/account/applications/page.tsx:107`, `:191`
 
 **What the member experiences:** with three applications, every card claims the
 same document count — their whole account's — under a heading that reads as "for
@@ -653,7 +671,7 @@ document to an application here.
 **Fix shape:** relabel the tile, or count per application.
 
 ### D10 — A field labelled "Internal review notes" is published to the member
-`src/components/admin/member-application-review.tsx:95`, `src/app/(portal)/account/applications/page.tsx:204-208`
+`src/components/admin/member-application-review.tsx:95`, `src/app/(portal)/account/applications/page.tsx:202`
 
 **What the member experiences:** whatever staff typed as an internal note,
 verbatim, under the heading "**Note from ABCAC**" — on Application Status and in
@@ -703,7 +721,7 @@ rows for one workflow could get a duplicate insert instead of a reuse.
 because it is silent when it happens.
 
 ### D13 — "Members are emailed on changes" is false
-`src/app/(admin)/admin/applications/page.tsx:99`
+`src/app/(admin)/admin/applications/page.tsx:193`
 
 **What staff experience:** they believe the member has been emailed and do not
 follow up. Nothing emails an application status change — `ensureNotification`
@@ -715,6 +733,14 @@ emails in this flow are the signer invitation and the Stripe receipt.
 
 The member-facing copy makes the same promise: "You will be notified here and by
 email when there is a decision" (`digital-application-workspace.tsx:130`).
+
+**Still live, and it survived an edit to its own line.** PR #243 extended this
+exact sentence — it now reads "Update certification and recertification
+application status. Members are emailed on changes. The stage column shows the
+same ordered stages the member sees on their own Application Status page." The
+new clause is true; the middle one is still not. A false sentence that gets
+edited and kept is harder to notice than one nobody has touched, so this is worth
+fixing before it is read as reviewed-and-correct.
 
 **Fix shape:** either send the email or correct both sentences.
 
@@ -819,7 +845,7 @@ And should the limit be visible?
 
 - `npx tsc --noEmit` — clean.
 - `npx vitest run --dir tests` and `npx vitest run` (the whole suite, as CI runs
-  it) — 188 files, 3951 tests, all passing at `main` `76128ff`.
+  it) — 189 files, 4018 tests, all passing at `main` `81f42a3`.
 - `npx next lint` — no warnings or errors.
 - Native field counts per form (`listNativeFields`): initial-general 93,
   initial-cac-supplement 195, initial-cadac-aadc-supplement 195, initial-cprs 114,
