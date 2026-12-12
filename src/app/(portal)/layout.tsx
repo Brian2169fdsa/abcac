@@ -1,6 +1,7 @@
 import { PortalShell } from "@/components/portal/portal-shell";
+import { ChangeRequestWidget } from "@/components/change-request/change-request-widget";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { isAdminRole } from "@/lib/auth/roles";
+import { isAdminRole, isStaffRole } from "@/lib/auth/roles";
 import { optionalUserId } from "@/lib/auth/current-user";
 import { fetchNotifications, fetchUnreadCount, type Notification } from "@/lib/notifications";
 import {
@@ -19,6 +20,11 @@ export default async function PortalLayout({ children }: { children: React.React
   let memberName = "Member";
   let messageCount = 0;
   let isAdmin = false;
+  // The pop-out is for the people running the portal, not for members. A member
+  // who opened it would compose a request and then be refused by the API, which
+  // is a worse experience than never being offered it — so the decision is made
+  // here, where the role is already known, and the API refuses independently.
+  let canRequestChanges = false;
   let notificationCount = 0;
   let notifications: Notification[] = [];
   let restricted = false;
@@ -52,7 +58,9 @@ export default async function PortalLayout({ children }: { children: React.React
       const name = [profile?.first_name, profile?.last_name].filter(Boolean).join(" ");
       if (name) memberName = name;
       messageCount = count ?? 0;
-      isAdmin = isAdminRole((profile as { portal_role?: string | null } | null)?.portal_role);
+      const portalRole = (profile as { portal_role?: string | null } | null)?.portal_role;
+      isAdmin = isAdminRole(portalRole);
+      canRequestChanges = isStaffRole(portalRole);
       // Pending accounts (approval gate on) get a minimal shell: the full sidebar
       // would only bounce them back to onboarding on every click. The same state
       // drives the banner that tells the member where their registration stands —
@@ -81,6 +89,7 @@ export default async function PortalLayout({ children }: { children: React.React
       notifications={notifications}
     >
       {children}
+      {canRequestChanges ? <ChangeRequestWidget /> : null}
     </PortalShell>
   );
 }

@@ -19,6 +19,7 @@ const ITEMS: { label: string; href: string; count?: CountKey }[] = [
   ...(agentWorkspaceEnabled ? [{ label: "AI Agent", href: "/admin/agent" }] : []),
   { label: "Dashboard", href: "/admin" },
   { label: "Inbox", href: "/admin/inbox" },
+  { label: "Change Requests", href: "/admin/change-requests" },
   { label: "Automation", href: "/admin/automation" },
   { label: "Content", href: "/admin/content" },
   { label: "Account Approvals", href: "/admin/approvals", count: "approvals" },

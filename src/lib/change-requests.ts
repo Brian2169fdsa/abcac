@@ -45,6 +45,7 @@ export const CHANGE_REQUEST_LIMITS = {
   pageLabel: 160,
   pageTitle: 300,
   viewport: 32,
+  category: 48,
   decisionNote: 4000,
   message: 8000,
 } as const;
@@ -309,15 +310,27 @@ export function parseTriage(raw: unknown): AiTriage | null {
   const r = raw as Record<string, unknown>;
   const triage: AiTriage = {};
   if (typeof r.summary === "string") triage.summary = r.summary;
-  if (typeof r.category === "string") triage.category = r.category;
+  // `category` lands in a 48-character column. The value is written by a model,
+  // so "the model will keep it short" is not a constraint — clamp it here, at
+  // the one place every surface reads the column through.
+  if (typeof r.category === "string") {
+    const c = r.category.trim().slice(0, CHANGE_REQUEST_LIMITS.category);
+    if (c) triage.category = c;
+  }
   if (typeof r.effort === "string") triage.effort = r.effort;
   if (typeof r.model === "string") triage.model = r.model;
   if (typeof r.at === "string") triage.at = r.at;
+  // Assign only once the filter result is known to be worth having. Writing the
+  // key first made `{ files: [7] }` survive as `{ files: [] }` — a truthy triage
+  // whose only field is an empty list, which the console then draws as a triage
+  // block with nothing in it.
   if (Array.isArray(r.files)) {
-    triage.files = r.files.filter((f): f is string => typeof f === "string").slice(0, 25);
+    const files = r.files.filter((f): f is string => typeof f === "string").slice(0, 25);
+    if (files.length > 0) triage.files = files;
   }
   if (Array.isArray(r.questions)) {
-    triage.questions = r.questions.filter((q): q is string => typeof q === "string").slice(0, 10);
+    const questions = r.questions.filter((q): q is string => typeof q === "string").slice(0, 10);
+    if (questions.length > 0) triage.questions = questions;
   }
   return Object.keys(triage).length > 0 ? triage : null;
 }

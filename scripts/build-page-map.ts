@@ -77,6 +77,12 @@ function labelOf(route: string): string {
   if (segs[0] === "account") {
     return segs.length === 1 ? "My account" : `Account · ${segs.slice(1).map(human).join(" · ")}`;
   }
+  // A bare "[slug]" leaf would otherwise label /blog/[slug], /store/[slug] and
+  // /sign/application/[token] all "Detail", and the pop-out would tell three
+  // different pages they have the same name. Carry the parent segment.
+  if (last.startsWith("[") && segs.length > 1) {
+    return `${human(segs[segs.length - 2])} · Detail`;
+  }
   return human(last);
 }
 
@@ -109,7 +115,13 @@ export interface PageMapEntry {
   route: string;
   /** A readable name for the page. */
   label: string;
-  /** Repository-relative source files, the page file first after sorting. */
+  /**
+   * Repository-relative source files, sorted. NOTE: the page file is NOT
+   * reliably first — plain alphabetical order puts a sibling module ahead of
+   * it for routes like /admin/approvals (approve-account.ts). Read them
+   * through \`pageFiles()\`, which hoists the page file; indexing \`files[0]\`
+   * directly will sometimes give you the wrong file.
+   */
   files: string[];
 }
 

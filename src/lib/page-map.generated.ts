@@ -12,7 +12,13 @@ export interface PageMapEntry {
   route: string;
   /** A readable name for the page. */
   label: string;
-  /** Repository-relative source files, the page file first after sorting. */
+  /**
+   * Repository-relative source files, sorted. NOTE: the page file is NOT
+   * reliably first — plain alphabetical order puts a sibling module ahead of
+   * it for routes like /admin/approvals (approve-account.ts). Read them
+   * through `pageFiles()`, which hoists the page file; indexing `files[0]`
+   * directly will sometimes give you the wrong file.
+   */
   files: string[];
 }
 
@@ -328,6 +334,7 @@ export const PAGE_MAP: readonly PageMapEntry[] = [
       "src/components/section.tsx",
       "src/components/ui/button.tsx",
       "src/lib/auth/current-user.ts",
+      "src/lib/member-safe-error.ts",
       "src/lib/supabase/client.ts",
       "src/lib/supabase/server.ts",
       "src/lib/utils.ts"
@@ -672,6 +679,34 @@ export const PAGE_MAP: readonly PageMapEntry[] = [
       "src/lib/member-safe-error.ts",
       "src/lib/notification-events.ts",
       "src/lib/supabase/client.ts",
+      "src/lib/supabase/server.ts"
+    ]
+  },
+  {
+    "route": "/admin/change-requests",
+    "label": "Admin · Change Requests",
+    "files": [
+      "src/app/(admin)/admin/change-requests/page.tsx",
+      "src/lib/change-request-pages.ts",
+      "src/lib/change-requests-server.ts",
+      "src/lib/change-requests.ts",
+      "src/lib/format.ts",
+      "src/lib/supabase/server.ts"
+    ]
+  },
+  {
+    "route": "/admin/change-requests/[id]",
+    "label": "Admin · Change Requests · Detail",
+    "files": [
+      "src/app/(admin)/admin/change-requests/[id]/page.tsx",
+      "src/app/(admin)/admin/change-requests/actions.ts",
+      "src/components/admin/admin-capabilities.tsx",
+      "src/components/admin/change-request-controls.tsx",
+      "src/components/ui/button.tsx",
+      "src/lib/change-request-pages.ts",
+      "src/lib/change-requests-server.ts",
+      "src/lib/change-requests.ts",
+      "src/lib/format.ts",
       "src/lib/supabase/server.ts"
     ]
   },
@@ -1034,7 +1069,7 @@ export const PAGE_MAP: readonly PageMapEntry[] = [
   },
   {
     "route": "/blog/[slug]",
-    "label": "Detail",
+    "label": "Blog · Detail",
     "files": [
       "src/app/(site)/blog/[slug]/page.tsx",
       "src/components/blog/article-content.tsx",
@@ -1199,6 +1234,8 @@ export const PAGE_MAP: readonly PageMapEntry[] = [
       "src/components/auth-page-header.tsx",
       "src/components/brand-logo.tsx",
       "src/components/ui/button.tsx",
+      "src/lib/auth-feedback.ts",
+      "src/lib/member-safe-error.ts",
       "src/lib/supabase/client.ts",
       "src/lib/utils.ts"
     ]
@@ -1239,6 +1276,8 @@ export const PAGE_MAP: readonly PageMapEntry[] = [
       "src/components/auth-page-header.tsx",
       "src/components/brand-logo.tsx",
       "src/components/ui/button.tsx",
+      "src/lib/auth-feedback.ts",
+      "src/lib/member-safe-error.ts",
       "src/lib/portal-routing.ts",
       "src/lib/site-config.ts",
       "src/lib/supabase/client.ts",
@@ -1307,7 +1346,7 @@ export const PAGE_MAP: readonly PageMapEntry[] = [
   },
   {
     "route": "/sign/application/[token]",
-    "label": "Detail",
+    "label": "Application · Detail",
     "files": [
       "src/app/sign/application/[token]/page.tsx",
       "src/lib/digital-form-types.ts",
@@ -1324,6 +1363,8 @@ export const PAGE_MAP: readonly PageMapEntry[] = [
       "src/components/auth-page-header.tsx",
       "src/components/brand-logo.tsx",
       "src/components/ui/button.tsx",
+      "src/lib/auth-feedback.ts",
+      "src/lib/member-safe-error.ts",
       "src/lib/portal-routing.ts",
       "src/lib/site-config.ts",
       "src/lib/supabase/client.ts",
@@ -1346,7 +1387,7 @@ export const PAGE_MAP: readonly PageMapEntry[] = [
   },
   {
     "route": "/store/[slug]",
-    "label": "Detail",
+    "label": "Store · Detail",
     "files": [
       "src/app/(site)/store/[slug]/page.tsx",
       "src/components/price-tag.tsx",
