@@ -18,9 +18,17 @@
 // Titles below are byte-identical to 048's so the existence check matches the
 // trigger's own row. Admins may insert notifications under the
 // "admin_all_notifications" policy (034).
+//
+// The "look for it, insert only if missing" rule itself is NOT implemented
+// here. It lives once, in src/lib/notification-events.ts (`ensureNotification`,
+// NOTIFICATION_DEDUPE_WINDOW_MS), and this module calls it. It used to have a
+// second copy of that window, which is a bug waiting on a drift: the day the
+// two windows disagree, a member gets the same notification twice — the exact
+// thing the window exists to prevent.
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { describeError } from "@/lib/member-safe-error";
+import { ensureNotification, type MemberNotification } from "@/lib/notification-events";
 
 export type DocumentDecision = "approved" | "rejected" | "pending";
 
@@ -32,16 +40,12 @@ export interface DocumentDecisionTarget {
   file_name?: string | null;
 }
 
-export interface DocumentNotificationRow {
-  member_id: string;
-  category: "documents";
-  title: string;
-  body: string | null;
-  link: string;
-}
-
-/** How long before "now" a notification still counts as this decision's. */
-const DEDUPE_WINDOW_MS = 5 * 60 * 1000;
+/**
+ * The notifications row a decision owes the member. A `MemberNotification`
+ * narrowed to this module's one category, so it is the same shape
+ * `ensureNotification` writes.
+ */
+export type DocumentNotificationRow = MemberNotification & { category: "documents" };
 
 /** Member-facing link for every document notification. */
 export const DOCUMENT_NOTIFICATION_LINK = "/account/documents";
@@ -106,14 +110,14 @@ export interface DecideDocumentResult {
  * The status write is the part that must succeed: if it fails, nothing else is
  * attempted and the error comes back for the caller to show. The notification
  * is best-effort — a member who sees "Approved" on the page is not blocked by a
- * notification that could not be written.
+ * notification that could not be written, which is why `ok` stays true and the
+ * detail goes to the server log rather than into `error`.
  */
 export async function decideDocument(
   supabase: SupabaseClient,
   args: { target: DocumentDecisionTarget; decision: DocumentDecision; reason?: string | null },
 ): Promise<DecideDocumentResult> {
   const { target, decision, reason } = args;
-  const since = new Date(Date.now() - DEDUPE_WINDOW_MS).toISOString();
 
   const { error } = await supabase
     .from("documents")
@@ -121,29 +125,14 @@ export async function decideDocument(
     .eq("id", target.id);
   if (error) return { ok: false, error: describeError(error), notified: false };
 
-  const notification = documentDecisionNotification(decision, target, reason);
-  if (!notification) return { ok: true, notified: false };
-
-  try {
-    // Did migration 048's trigger already write it? Match on the exact title.
-    const { data: existing } = await supabase
-      .from("notifications")
-      .select("id")
-      .eq("member_id", notification.member_id)
-      .eq("title", notification.title)
-      .gte("created_at", since)
-      .limit(1)
-      .maybeSingle();
-    if (existing) return { ok: true, notified: true };
-
-    const { error: insertError } = await supabase.from("notifications").insert(notification);
-    if (insertError) {
-      console.error(`[admin/documents:notify] ${describeError(insertError)}`);
-      return { ok: true, notified: false };
-    }
-    return { ok: true, notified: true };
-  } catch (err) {
-    console.error(`[admin/documents:notify] ${describeError(err)}`);
-    return { ok: true, notified: false };
-  }
+  // One notification, whether or not migration 048's trigger is installed:
+  // ensureNotification looks for the row this decision would have written
+  // (same member, same exact title, inside NOTIFICATION_DEDUPE_WINDOW_MS) and
+  // inserts only when there is none. It never throws.
+  const { notified } = await ensureNotification(
+    supabase,
+    documentDecisionNotification(decision, target, reason),
+    "admin/documents:notify",
+  );
+  return { ok: true, notified };
 }
