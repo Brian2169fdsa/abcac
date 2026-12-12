@@ -10,6 +10,8 @@
  * plain `MemberPlanInput` shape below.
  */
 
+import { REQUIREMENT_UNAVAILABLE_PLAN_NOTE } from "@/lib/ceu-compliance";
+
 export type PlanStatus = "todo" | "in_progress" | "done";
 export type PlanPriority = "high" | "medium" | "low";
 
@@ -36,6 +38,13 @@ export interface PlanCert {
  * The CEU compliance summary (subset of ComplianceResult from ceu-compliance).
  * `remaining` / `requiredTotal` are null when ABCAC has not published this
  * credential's requirement — the plan then says so rather than naming a figure.
+ *
+ * THEY ARE ALSO NULL WHEN THE READ FAILED. supabase-js resolves a failed query
+ * (`{ data: null, error }`, nothing thrown), so an unreadable `cert_schedules`
+ * arrives here as an empty schedule list, `computeCompliance` reports status
+ * "unknown", and these two fields come back null — identically to a credential
+ * ABCAC genuinely has not scheduled. Nothing in this shape can tell the two
+ * apart, which is why `ceuRequirementReadable` is passed in separately.
  */
 export interface PlanCeuCompliance {
   compliant: boolean;
@@ -53,6 +62,19 @@ export interface MemberPlanInput {
   certifications: PlanCert[];
   /** CEU compliance result (only meaningful once an active cert exists). */
   ceuCompliance: PlanCeuCompliance;
+  /**
+   * False when the caller's read of the CEU requirement (`cert_schedules`)
+   * REPORTED AN ERROR. Derived from that error, never from the emptiness of the
+   * data — an empty schedule list is exactly the signal that cannot distinguish
+   * "ABCAC has not published it" from "nobody could read it".
+   *
+   * Defaults to TRUE, so a caller that does not pass it keeps the meaning it
+   * had before: a null requirement is read as unpublished. Every caller that
+   * CAN tell the difference passes it — see the `ceuUnreadable` branch below,
+   * and `requirementClaim()` in lib/ceu-compliance, whose "unavailable"
+   * outranks its other three claims for the same reason this one does.
+   */
+  ceuRequirementReadable?: boolean;
   /** Count of documents ABCAC has requested but not yet received. */
   missingDocuments: number;
   /**
@@ -200,22 +222,50 @@ export function buildMemberPlan(input: MemberPlanInput): PlanStep[] {
   // Only relevant once the member holds an active credential to renew.
   if (active) {
     const ceu = input.ceuCompliance;
-    const ceuDone = ceu.compliant;
+    // THE READ FAILURE OUTRANKS EVERYTHING ELSE THIS STEP COULD SAY.
+    //
+    // `remaining`/`requiredTotal` being null used to mean one thing here, and
+    // this step stated it in ABCAC's own voice: "ABCAC has not published the
+    // renewal requirement for your credential yet". It means two things, and
+    // the other one is a database fault. Said to a member on a failed read,
+    // that sentence reports a job ABCAC has not done for a job the portal
+    // could not do — on the dashboard, in the staff console, and out of the
+    // member-facing assistant's mouth.
+    const ceuUnreadable = input.ceuRequirementReadable === false;
     // A requirement ABCAC has not published cannot be turned into "earn N more
-    // hours". Say that plainly instead of inventing a target.
-    const ceuUnknown = ceu.remaining === null || ceu.requiredTotal === null;
+    // hours". Say that plainly instead of inventing a target. Only reachable
+    // once the requirement was actually READ.
+    const ceuUnknown =
+      !ceuUnreadable && (ceu.remaining === null || ceu.requiredTotal === null);
+    // Not "met" on the strength of a read that failed. `compliant` is already
+    // false for an unknown requirement (lib/ceu-compliance: "Unknown is never
+    // compliant"), so this gate changes no reachable case today — it is here so
+    // that a future `compliant` default cannot turn a fault into "done".
+    const ceuDone = !ceuUnreadable && ceu.compliant;
     steps.push({
       id: "earn-ceus",
-      title: ceuUnknown
+      // "Keep logging your CEU hours" is true whether the requirement is
+      // unpublished or merely unreadable, and it names no target either way.
+      title: ceuUnreadable || ceuUnknown
         ? "Keep logging your CEU hours"
         : ceuDone
           ? "CEU requirement met"
           : `Earn ${ceu.remaining} more CEU hour${ceu.remaining !== 1 ? "s" : ""}`,
-      detail: ceuUnknown
-        ? `You have ${ceu.totalApproved} approved CEU hours on file. ABCAC has not published the renewal requirement for your credential yet, so your hours are recorded but not scored.`
-        : ceuDone
-          ? `You've completed your ${ceu.requiredTotal} required CEU hours.`
-          : `You have ${ceu.totalApproved} of ${ceu.requiredTotal} required CEU hours. Log ${ceu.remaining} more approved hour${ceu.remaining !== 1 ? "s" : ""} to stay compliant.`,
+      detail: ceuUnreadable
+        ? `You have ${ceu.totalApproved} approved CEU hours on file. ${REQUIREMENT_UNAVAILABLE_PLAN_NOTE}`
+        : ceuUnknown
+          ? `You have ${ceu.totalApproved} approved CEU hours on file. ABCAC has not published the renewal requirement for your credential yet, so your hours are recorded but not scored.`
+          : ceuDone
+            ? `You've completed your ${ceu.requiredTotal} required CEU hours.`
+            : `You have ${ceu.totalApproved} of ${ceu.requiredTotal} required CEU hours. Log ${ceu.remaining} more approved hour${ceu.remaining !== 1 ? "s" : ""} to stay compliant.`,
+      // `status` tracks the member's OWN logging, which is the only thing this
+      // step asks of them and the only thing still knowable when the
+      // requirement is not: hours on file → "in progress", none → "to do".
+      // It is never a claim about progress toward a figure — there is no figure
+      // in the title or detail above to progress toward, and the badge the two
+      // renderers print from it reads "In progress" / "To do" with no bar or
+      // percentage (components/dashboard/next-steps.tsx,
+      // components/admin/member-plan-panel.tsx). "Done" is gated above.
       status: ceuDone ? "done" : ceu.totalApproved > 0 ? "in_progress" : "todo",
       href: "/account/ceus",
       priority: ceuDone ? "low" : "medium",

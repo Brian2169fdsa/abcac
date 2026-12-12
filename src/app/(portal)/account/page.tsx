@@ -390,6 +390,11 @@ export default async function AccountPage() {
     accountStatus: planAccountStatus,
     certifications: planCerts,
     ceuCompliance,
+    // The CEU step's own sentence, same rule as the "CEUs Completed" tile and
+    // the banner above it: a `cert_schedules` read that FAILED is not a
+    // requirement ABCAC has not published. Without this the rail still said so,
+    // under a banner admitting the page could not read it.
+    ceuRequirementReadable: !schedulesUnavailable,
     missingDocuments: openDocRequests,
     outstandingChecklistDocuments: outstandingRequiredDocs,
     formerHolder,
