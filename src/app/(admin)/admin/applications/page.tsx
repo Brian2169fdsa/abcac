@@ -1,9 +1,16 @@
 import { AppStatusControl } from "@/components/admin/app-status-control";
 import { ApplyCertSyncButton } from "@/components/admin/apply-cert-sync-button";
 import Link from "next/link";
+import { AdminListPager } from "@/components/admin/admin-list-pager";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { parseStoredCertSyncPlan } from "@/lib/automation/workflows/cert-sync-apply";
 import { formatDate as fmt } from "@/lib/format";
+import {
+  adminListHref,
+  adminListPage,
+  adminListRange,
+  adminListWindow,
+} from "@/lib/admin-list-window";
 
 export const dynamic = "force-dynamic";
 function title(s: string | null) { return (s ?? "").replace(/_/g, " ").replace(/\b\w/g, (l) => l.toUpperCase()); }
@@ -25,10 +32,33 @@ function digitalDetails(notes: string | null) {
   } catch { return null; }
 }
 
-export default async function AdminApplications() {
+export default async function AdminApplications({
+  searchParams,
+}: {
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const sp = (await searchParams) ?? {};
+  const page = adminListPage(sp.page);
+  const { from, to } = adminListRange(page);
+
   const sb = createSupabaseServerClient();
-  const { data } = await sb.from("applications").select("*, profiles(first_name,last_name,email)").neq("status", "draft").order("submitted_at", { ascending: false });
-  const rows = data ?? [];
+  // Bounded, ordered on a total key, counted, and its error bound. This asked
+  // for every non-draft row of `applications` and dropped the error, which made
+  // a truncated list and a refused read look identical: "No applications." —
+  // the page's own way of saying there is nothing to process. `applications`
+  // takes a row per application ever filed and never shrinks, so PostgREST's
+  // row ceiling would eventually answer with a silent prefix of it. The three
+  // lookups below are keyed by the ids of the rows actually rendered, so they
+  // are bounded by this window and need no bound of their own.
+  const result = await sb
+    .from("applications")
+    .select("*, profiles(first_name,last_name,email)", { count: "exact" })
+    .neq("status", "draft")
+    .order("submitted_at", { ascending: false })
+    .order("id", { ascending: false })
+    .range(from, to);
+  const list = adminListWindow<any>(result, { page, context: "admin/applications:list" });
+  const rows = list.rows;
 
   // Fee-paid indicator: paid payment_submissions linked to these applications.
   const paidApplicationIds = new Set<string>();
@@ -77,7 +107,7 @@ export default async function AdminApplications() {
           </thead>
           <tbody>
             {rows.length === 0 ? (
-              <tr><td colSpan={7} className="px-5 py-8 text-center text-muted">No applications.</td></tr>
+              <tr><td colSpan={7} className="px-5 py-8 text-center text-muted">{list.loadError ?? "No applications."}</td></tr>
             ) : rows.map((a: any) => {
               const sync = a.app_type === "cert_sync" ? syncDetails(a.member_notes) : null;
               const digital = digitalDetails(a.member_notes);
@@ -121,6 +151,14 @@ export default async function AdminApplications() {
           </tbody>
         </table>
       </div>
+      {!list.loadError && (
+        <AdminListPager
+          list={list}
+          noun="application"
+          prevHref={page > 1 ? adminListHref("/admin/applications", sp, "page", page - 1) : null}
+          nextHref={page < list.lastPage ? adminListHref("/admin/applications", sp, "page", page + 1) : null}
+        />
+      )}
     </>
   );
 }

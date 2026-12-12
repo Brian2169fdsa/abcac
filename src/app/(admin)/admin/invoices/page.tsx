@@ -2,9 +2,18 @@ import { CreateInvoiceForm } from "@/components/admin/create-invoice-form";
 import { VoidInvoiceButton } from "./void-invoice-button";
 import { ReceiptDownload } from "@/components/receipt-download";
 import type { MemberOption } from "@/components/admin/send-message-form";
+import { AdminListPager } from "@/components/admin/admin-list-pager";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { memberPickerOptions } from "@/lib/member-picker";
 import { formatDate as fmt } from "@/lib/format";
+import { ADMIN_LOAD_ERROR } from "@/lib/admin-action-error";
+import { logAndMask } from "@/lib/member-safe-error";
+import {
+  adminListHref,
+  adminListPage,
+  adminListRange,
+  adminListWindow,
+} from "@/lib/admin-list-window";
 
 export const dynamic = "force-dynamic";
 
@@ -37,33 +46,62 @@ function memberLabel(p: ProfileRow | undefined): string {
 }
 function money(c: number | null) { return "$" + ((c ?? 0) / 100).toFixed(2); }
 
-async function loadData() {
+async function loadData(page: number) {
   const sb = createSupabaseServerClient();
-  const [{ data: profs }, { data: invs }] = await Promise.all([
-    sb.from("profiles").select("id,first_name,last_name,email").order("first_name", { ascending: true }),
-    sb.from("invoices").select("*").order("created_at", { ascending: false }),
+  const { from, to } = adminListRange(page);
+  const [profileResult, invoiceResult] = await Promise.all([
+    // `profiles` is the member picker's own list, and the picker needs every
+    // member to be choosable, so this read is bounded by the roster itself —
+    // 288 rows, two orders of magnitude below any PostgREST ceiling — rather
+    // than by a page. It is ordered, and its error is bound: a failed read used
+    // to leave an empty picker and a "—" in every Member cell with nothing on
+    // the page to say why.
+    sb.from("profiles").select("id,first_name,last_name,email").order("first_name", { ascending: true }).order("id", { ascending: true }),
+    // `invoices` is not roster-sized: it grows by one row per billed item, for
+    // ever. This asked for the whole table, so PostgREST's row ceiling would
+    // have answered with a silent prefix and the oldest invoices would simply
+    // not be here — on the page staff use to find a receipt. Bounded, ordered
+    // with `id` as the tiebreaker so the window is stable between loads, and
+    // counted so the page can say how many invoices there really are.
+    sb.from("invoices").select("*", { count: "exact" }).order("created_at", { ascending: false }).order("id", { ascending: false }).range(from, to),
   ]);
-  const profiles = (profs as ProfileRow[]) ?? [];
-  const invoices = (invs as Invoice[]) ?? [];
+
+  const profiles = (profileResult.data as ProfileRow[] | null) ?? [];
+  const membersError = profileResult.error
+    ? logAndMask("admin/invoices:members", profileResult.error, ADMIN_LOAD_ERROR)
+    : null;
+  const list = adminListWindow<Invoice>(invoiceResult, { page, context: "admin/invoices:list" });
   const byId = new Map(profiles.map((p) => [p.id, p]));
   // One label rule for every admin member picker (@/lib/member-picker): the
   // email always shows, and two same-named accounts never read alike.
   const members: MemberOption[] = memberPickerOptions(profiles);
-  return { invoices, byId, members };
+  return { list, byId, members, membersError };
 }
 
-export default async function AdminInvoices() {
-  const { invoices, byId, members } = await loadData();
+export default async function AdminInvoices({
+  searchParams,
+}: {
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const sp = (await searchParams) ?? {};
+  const page = adminListPage(sp.page);
+  const { list, byId, members, membersError } = await loadData(page);
+  const invoices: Invoice[] = list.rows;
 
   return (
     <>
       <h1 className="text-2xl font-bold">Invoices &amp; Receipts</h1>
       <p className="mb-6 text-muted">Issue an invoice to a member. They can pay it from their portal, and you can download receipts for paid items.</p>
 
+      {membersError && (
+        <p className="mb-4 rounded-xl border border-amber-300 bg-amber-50 px-5 py-4 text-sm text-amber-900">{membersError}</p>
+      )}
       <CreateInvoiceForm members={members} />
 
       <h2 className="mb-3 mt-10 text-xl font-bold">All Invoices</h2>
-      {invoices.length === 0 ? (
+      {list.loadError ? (
+        <p className="rounded-xl border border-amber-300 bg-amber-50 px-5 py-4 text-sm text-amber-900">{list.loadError}</p>
+      ) : invoices.length === 0 ? (
         <p className="text-muted">No invoices yet.</p>
       ) : (
         <div className="overflow-x-auto rounded-xl border border-line bg-surface">
@@ -116,6 +154,14 @@ export default async function AdminInvoices() {
             </tbody>
           </table>
         </div>
+      )}
+      {!list.loadError && (
+        <AdminListPager
+          list={list}
+          noun="invoice"
+          prevHref={page > 1 ? adminListHref("/admin/invoices", sp, "page", page - 1) : null}
+          nextHref={page < list.lastPage ? adminListHref("/admin/invoices", sp, "page", page + 1) : null}
+        />
       )}
     </>
   );
