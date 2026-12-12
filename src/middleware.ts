@@ -1,6 +1,6 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { createServerClient } from "@supabase/ssr";
-import { isAdminRole } from "@/lib/auth/roles";
+import { isStaffRole } from "@/lib/auth/roles";
 import { safeInternalPath } from "@/lib/portal-routing";
 
 // Single source of auth truth for the portal/admin areas.
@@ -72,14 +72,17 @@ export async function middleware(request: NextRequest) {
     return redirectTo("/portal", { next: requestedPath });
   }
 
-  // Gate the admin area to admins (defense-in-depth; the layout also checks).
+  // Gate the admin area to staff and above (defense-in-depth; the layout also
+  // checks). `isStaffRole` lets the limited-staff tier IN; it does not let them
+  // write — every mutating action gates on `isAdminRole`, and the database's
+  // SELECT-only RLS policies for staff are the real enforcement.
   if (user && path.startsWith("/admin")) {
     const { data: profile } = await supabase
       .from("profiles")
       .select("portal_role")
       .eq("id", user.id)
       .maybeSingle();
-    if (!profile || !isAdminRole(profile.portal_role)) return redirectTo("/account");
+    if (!profile || !isStaffRole(profile.portal_role)) return redirectTo("/account");
   }
 
   // Gate unapproved members to the onboarding/approval flow.

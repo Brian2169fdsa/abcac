@@ -1,9 +1,13 @@
 "use client";
 
+import { useCanWrite, ReadOnlyNotice } from "@/components/admin/admin-capabilities";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
+import { logAndMask } from "@/lib/member-safe-error";
+
+const SAVE_FAILED = "That could not be saved. Please try again, and contact ABCAC if it keeps happening.";
 
 const field =
   "h-11 w-full rounded-lg border border-line bg-bg px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";
@@ -80,7 +84,7 @@ function ScheduleEditRow({ row }: { row: ScheduleRow }) {
         .update(patch)
         .eq("id", row.id);
       if (error) {
-        setMsg("Failed: " + error.message);
+        setMsg(logAndMask("admin-schedule-editor", error, SAVE_FAILED));
         setIsError(true);
         return;
       }
@@ -193,7 +197,7 @@ function AddScheduleForm({ existing }: { existing: string[] }) {
         .select("id")
         .single();
       if (error) {
-        setMsg("Failed: " + error.message);
+        setMsg(logAndMask("admin-schedule-editor", error, SAVE_FAILED));
         setIsError(true);
         return;
       }
@@ -273,7 +277,7 @@ function AddScheduleForm({ existing }: { existing: string[] }) {
   );
 }
 
-export function ScheduleEditor({ schedules }: { schedules: ScheduleRow[] }) {
+function ScheduleEditorControl({ schedules }: { schedules: ScheduleRow[] }) {
   const existing = schedules.map((s) => s.credential_type);
   return (
     <div className="space-y-6">
@@ -313,4 +317,17 @@ export function ScheduleEditor({ schedules }: { schedules: ScheduleRow[] }) {
       <AddScheduleForm existing={existing} />
     </div>
   );
+}
+
+/**
+ * Write gate. Calls the one hook unconditionally and then mounts the control or
+ * the notice, so ScheduleEditorControl's own hook order is untouched. The limited-staff
+ * tier holds SELECT-only RLS policies: its writes here would fail, and an
+ * UPDATE would fail SILENTLY (no rows matched, no error), so the control is not
+ * drawn for it at all.
+ */
+export function ScheduleEditor(props: React.ComponentProps<typeof ScheduleEditorControl>) {
+  const canWrite = useCanWrite();
+  if (!canWrite) return <ReadOnlyNotice action="Editing schedules" />;
+  return <ScheduleEditorControl {...props} />;
 }

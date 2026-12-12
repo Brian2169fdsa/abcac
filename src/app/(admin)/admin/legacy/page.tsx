@@ -1,4 +1,6 @@
+import Link from "next/link";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { buildMemberSearchFilter, memberDisplayName, memberHref } from "@/lib/member-search";
 import { formatDate as fmt } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
@@ -21,7 +23,10 @@ export default async function AdminLegacyMembers({ searchParams }: { searchParam
       .select("id,first_name,last_name,email,cert_type,cert_number,expiration_date,status,invited_at,claimed_by,claimed_at,import_batch")
       .order("last_name", { ascending: true })
       .limit(200);
-    if (q) query = query.or(`last_name.ilike.%${q}%,first_name.ilike.%${q}%,email.ilike.%${q}%,cert_number.ilike.%${q}%`);
+    // Shared with the admin search page and the AI Agent: full names match,
+    // and the query is sanitized before it reaches PostgREST's filter grammar.
+    const filter = buildMemberSearchFilter(q, { extraColumns: ["cert_number"] });
+    if (filter) query = query.or(filter);
     const [{ data, error }, totals, activeCount, invitedCount, claimedCount] = await Promise.all([
       query,
       sb.from("legacy_members").select("*", { count: "exact", head: true }),
@@ -85,7 +90,11 @@ export default async function AdminLegacyMembers({ searchParams }: { searchParam
                   <tr><td colSpan={7} className="px-5 py-8 text-center text-muted">{q ? "No records match that search." : "No records imported yet."}</td></tr>
                 ) : rows.map((r) => (
                   <tr key={r.id} className="border-b border-line last:border-0">
-                    <td className="px-5 py-3 font-semibold">{[r.first_name, r.last_name].filter(Boolean).join(" ") || "—"}</td>
+                    {/* A claimed record links to the portal account it created,
+                        so the result is actually followable. */}
+                    <td className="px-5 py-3 font-semibold">{r.claimed_by
+                      ? <Link href={memberHref(r.claimed_by)} className="text-brand hover:underline">{memberDisplayName(r)}</Link>
+                      : memberDisplayName(r)}</td>
                     <td className="px-5 py-3 text-muted">{r.email ?? "—"}</td>
                     <td className="px-5 py-3 text-muted">{[r.cert_type, r.cert_number ? `#${r.cert_number}` : null].filter(Boolean).join(" ") || "—"}</td>
                     <td className="px-5 py-3">{r.status === "active"
@@ -96,7 +105,7 @@ export default async function AdminLegacyMembers({ searchParams }: { searchParam
                     <td className="px-5 py-3 text-muted">{fmt(r.expiration_date)}</td>
                     <td className="px-5 py-3 text-muted">{r.invited_at ? fmt(r.invited_at) : "—"}</td>
                     <td className="px-5 py-3">{r.claimed_by
-                      ? <span className="rounded-full bg-success/10 px-2.5 py-1 text-xs font-semibold text-success">Created</span>
+                      ? <Link href={memberHref(r.claimed_by)} className="rounded-full bg-success/10 px-2.5 py-1 text-xs font-semibold text-success hover:underline">Created</Link>
                       : <span className="rounded-full bg-bg px-2.5 py-1 text-xs font-semibold text-muted">None</span>}</td>
                   </tr>
                 ))}

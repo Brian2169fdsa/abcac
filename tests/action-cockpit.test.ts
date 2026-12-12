@@ -179,7 +179,7 @@ describe("changeMemberRole", () => {
     });
     adminRef.current = makeClient({ id: "s1" }, () => ({ data: null }));
 
-    const res = await changeMemberRole("m1", "admin");
+    const res = await changeMemberRole("m1", "admin", { confirmEscalation: true });
     expect(res).toEqual({ ok: true });
 
     // The privileged role write goes through the SERVER (session) client, NOT
@@ -212,6 +212,111 @@ describe("changeMemberRole", () => {
       return { data: null };
     });
     adminRef.current = makeClient({ id: "s1" }, () => ({ data: null }));
-    expect(await changeMemberRole("m1", "admin")).toEqual({ ok: false, error: "guard denied" });
+    expect(
+      await changeMemberRole("m1", "admin", { confirmEscalation: true }),
+    ).toEqual({ ok: false, error: "guard denied" });
+  });
+
+  // ── Confirmation before granting write access (workstream O) ───────────────
+  //
+  // The confirmation is enforced in the ACTION, not just in the dialog: a
+  // mis-wired component, a double-submit, or a hand-made request cannot mint an
+  // admin without someone having said yes.
+
+  /** Superadmin caller `s1`; target `m1` currently holds `targetRole`. */
+  function setupRoleChange(targetRole: string | null) {
+    let sel = 0;
+    serverRef.current = makeClient({ id: "s1" }, (table, op) => {
+      if (table === "profiles" && op === "select") {
+        sel += 1;
+        return sel === 1
+          ? { data: { portal_role: "superadmin" } }
+          : { data: { portal_role: targetRole } };
+      }
+      return { data: null };
+    });
+    adminRef.current = makeClient({ id: "s1" }, () => ({ data: null }));
+  }
+
+  it("refuses to grant admin without an explicit confirmation", async () => {
+    setupRoleChange("member");
+    expect(await changeMemberRole("m1", "admin")).toEqual({
+      ok: false,
+      error: "confirmation_required",
+    });
+    expect(serverRef.current!.callsFor("profiles", "update")).toHaveLength(0);
+  });
+
+  it("refuses to grant admin when the confirmation is not literally true", async () => {
+    setupRoleChange("member");
+    expect(
+      await changeMemberRole("m1", "admin", { confirmEscalation: false }),
+    ).toEqual({ ok: false, error: "confirmation_required" });
+    expect(serverRef.current!.callsFor("profiles", "update")).toHaveLength(0);
+  });
+
+  it("refuses to grant superadmin without a confirmation, even from admin", async () => {
+    setupRoleChange("admin");
+    expect(await changeMemberRole("m1", "superadmin")).toEqual({
+      ok: false,
+      error: "confirmation_required",
+    });
+    expect(serverRef.current!.callsFor("profiles", "update")).toHaveLength(0);
+  });
+
+  it("promotes a limited-staff account to admin only with a confirmation", async () => {
+    setupRoleChange("staff");
+    expect(await changeMemberRole("m1", "admin")).toEqual({
+      ok: false,
+      error: "confirmation_required",
+    });
+    setupRoleChange("staff");
+    expect(
+      await changeMemberRole("m1", "admin", { confirmEscalation: true }),
+    ).toEqual({ ok: true });
+  });
+
+  it("needs NO confirmation to assign the limited staff role", async () => {
+    setupRoleChange("member");
+    expect(await changeMemberRole("m1", "staff")).toEqual({ ok: true });
+    const upd = serverRef.current!.callsFor("profiles", "update")[0];
+    expect(upd.payload).toEqual({ portal_role: "staff" });
+  });
+
+  it("needs NO confirmation to demote — removing access is never slowed down", async () => {
+    setupRoleChange("admin");
+    expect(await changeMemberRole("m1", "member")).toEqual({ ok: true });
+    expect(serverRef.current!.callsFor("profiles", "update")[0].payload).toEqual({
+      portal_role: "member",
+    });
+
+    setupRoleChange("superadmin");
+    expect(await changeMemberRole("m1", "staff")).toEqual({ ok: true });
+    expect(serverRef.current!.callsFor("profiles", "update")[0].payload).toEqual({
+      portal_role: "staff",
+    });
+  });
+
+  it("decides on the REAL current role, not the one the client believed", async () => {
+    // Target is already an admin: moving them to admin is a no-op, not an
+    // escalation, so it must not demand a confirmation.
+    setupRoleChange("admin");
+    expect(await changeMemberRole("m1", "admin")).toEqual({ ok: true });
+    expect(serverRef.current!.callsFor("profiles", "update")).toHaveLength(0);
+  });
+
+  it("records whether the change was an escalation in the audit entry", async () => {
+    setupRoleChange("member");
+    await changeMemberRole("m1", "admin", { confirmEscalation: true });
+    expect(adminRef.current!.callsFor("admin_audit_log", "insert")[0].payload).toMatchObject({
+      action: "role_changed",
+      details: { old_role: "member", new_role: "admin", escalation: true },
+    });
+
+    setupRoleChange("admin");
+    await changeMemberRole("m1", "staff");
+    expect(adminRef.current!.callsFor("admin_audit_log", "insert")[0].payload).toMatchObject({
+      details: { old_role: "admin", new_role: "staff", escalation: false },
+    });
   });
 });

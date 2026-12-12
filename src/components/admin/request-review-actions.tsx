@@ -1,11 +1,15 @@
 "use client";
 
+import { useCanWrite, ReadOnlyNotice } from "@/components/admin/admin-capabilities";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
 import { decideVerification } from "@/app/(admin)/admin/requests/decide-verification";
 import { decideRequest } from "@/app/(admin)/admin/requests/decide-request";
+import { logAndMask } from "@/lib/member-safe-error";
+
+const UPDATE_FAILED = "That change could not be saved. Please try again, and contact ABCAC if it keeps happening.";
 
 // Approve/deny a member request (name change, verification, reciprocity).
 //
@@ -22,7 +26,7 @@ import { decideRequest } from "@/app/(admin)/admin/requests/decide-request";
 // Props are backward-compatible: existing callers pass only { table, id, status }.
 const SERVER_DECISION = new Set(["name_change_requests", "reciprocity_requests"]);
 
-export function RequestReviewActions({ table, id, status }: { table: string; id: string; status: string | null }) {
+function RequestReviewActionsControl({ table, id, status }: { table: string; id: string; status: string | null }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
 
@@ -75,7 +79,7 @@ export function RequestReviewActions({ table, id, status }: { table: string; id:
           .from("verification_requests")
           .update({ status: "pending", completed_at: null, verification_result: null, verified_at: null })
           .eq("id", id);
-        if (error) { alert("Update failed: " + error.message); return; }
+        if (error) { alert(logAndMask("admin-request-review", error, UPDATE_FAILED)); return; }
         router.refresh();
       } finally {
         setBusy(false);
@@ -102,7 +106,7 @@ export function RequestReviewActions({ table, id, status }: { table: string; id:
       // All non-verification request tables track the review time via reviewed_at.
       patch.reviewed_at = next === "pending" ? null : new Date().toISOString();
       const { error } = await supabase.from(table).update(patch).eq("id", id);
-      if (error) { alert("Update failed: " + error.message); return; }
+      if (error) { alert(logAndMask("admin-request-review", error, UPDATE_FAILED)); return; }
       try {
         const { data: { user } } = await supabase.auth.getUser();
         await supabase.from("admin_audit_log").insert({
@@ -128,4 +132,17 @@ export function RequestReviewActions({ table, id, status }: { table: string; id:
     );
   }
   return <Button size="sm" variant="ghost" onClick={() => set("pending")} disabled={busy}>Reopen</Button>;
+}
+
+/**
+ * Write gate. Calls the one hook unconditionally and then mounts the control or
+ * the notice, so RequestReviewActionsControl's own hook order is untouched. The limited-staff
+ * tier holds SELECT-only RLS policies: its writes here would fail, and an
+ * UPDATE would fail SILENTLY (no rows matched, no error), so the control is not
+ * drawn for it at all.
+ */
+export function RequestReviewActions(props: React.ComponentProps<typeof RequestReviewActionsControl>) {
+  const canWrite = useCanWrite();
+  if (!canWrite) return <ReadOnlyNotice action="Deciding requests" />;
+  return <RequestReviewActionsControl {...props} />;
 }
