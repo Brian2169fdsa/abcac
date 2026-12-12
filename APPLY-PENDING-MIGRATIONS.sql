@@ -1,5 +1,6 @@
 -- ===========================================================================
--- ABCAC — every migration not yet applied to production, in order.
+-- ABCAC — the migration catalogue, with each file's LIVE status measured
+-- against production, in dependency order.
 --
 -- Generated 2026-12-12 from main at fe7a920.
 --
@@ -11,14 +12,63 @@
 -- written to be safe to re-run — or skip to BEGIN 073 and run from there.
 --
 -- WHAT THIS IS
---   The sixteen migration files below are everything on main that production
---   has not had yet. Nothing built this week works live until these run:
---   exam registration, the paper-application upload, document request links,
---   certification revocation, board-application attachments, the limited
---   staff role, member notifications and renewal reminders, per-credential
---   CEU requirements, Stripe session linkage, the content engine, member
---   change requests, the duplicate-exam-payment guard and checkout
---   reservations.
+--   The sixteen migration files below are every migration on main from 058
+--   onward. The earlier version of this file asserted that production had
+--   had NONE of them. That was an inference from the file headers, and it was
+--   wrong — see the measured status below.
+--
+-- MEASURED, NOT INFERRED  (2026-12-12, against the live project, read-only)
+--   Each file below was checked by asking production's own REST schema for a
+--   table or column that file adds. The method was calibrated first: a column
+--   that does not exist answers 400 (42703), a table that does not exist
+--   answers 404 (PGRST205), and a real one answers 200.
+--
+--   ALREADY APPLIED — running these again does nothing:
+--     055 invoices.invoice_number                     200
+--     057 payment_events, payments.amount_refunded_cents  200
+--     058 documents.request_id                        200   (column only; see below)
+--     059 testing_requests.azbbhe_reference, .exam_result   200
+--     060 paper_extraction_jobs                       200
+--     061 documents.request_id                        200
+--     062 certifications.revoked_at, directory_credentials  200
+--     063 contact_messages.attachments                200
+--     064 profiles.portal_role                        200
+--     065 reminder_log.mode                           200
+--     066 all three CEU columns, and the whole        200
+--         CERT_SCHEDULE_SELECT the app asks for
+--     068 applications.stripe_session_id,             200
+--         invoices.stripe_session_id
+--     070 content_items, content_settings, abcac_facts,     200
+--         content_topics, content_images
+--     071 content_cadence                             200
+--     073 change_requests, change_request_messages    200
+--
+--   NOT APPLIED — this is the one real gap:
+--     075 checkout_reservations                       404
+--
+--   COULD NOT BE CHECKED THIS WAY, so treat as unknown:
+--     056 and 074 add INDEXES, which the REST schema does not expose.
+--     058's CHECK CONSTRAINTS likewise (only its one column was visible).
+--     071 and 072 SEED ROWS: cert_schedules and the content tables are
+--         readable only to the `authenticated` role, and the check was made
+--         with the public anon key, so every table answered with zero rows.
+--         Zero rows here means "not visible to anon", NOT "empty".
+--
+-- WHAT THIS MEANS FOR YOU
+--   You very likely need 075 only, plus 074 after running the duplicate-seat
+--   SELECT in its own header. Everything else is already in place.
+--
+--   What 075's absence costs today: src/lib/checkout-reservation.ts detects
+--   the missing table, logs "migration 075 unapplied", and proceeds WITHOUT
+--   the one-session guard — deliberately, so a member who has not paid is
+--   never blocked by it. Nothing is broken; the protection against opening two
+--   Checkout sessions for the same record is simply switched off, so one
+--   record can be paid for twice. 074 is the database-level half of that same
+--   protection and could not be checked from here.
+--
+--   Running the whole file is still safe if you would rather be certain: every
+--   statement in it is written to be re-runnable, so the files production
+--   already has are no-ops. The ONE thing to do first is 074's check.
 --
 -- HOW TO RUN IT
 --   Paste the whole file into the Supabase SQL editor and run it once. It is
@@ -62,23 +112,23 @@
 --                      runs deliver nothing to anybody and only record what
 --                      they would have sent. See PR #191 for the four steps.
 --
--- ORDER (do not reorder)
---   058  check constraints + invoice numbers    — fixes 5 live failures
---   059  exam registration, AZBBHE, exam results
---   060  paper-extraction jobs
---   061  documents linked to staff requests
---   062  certification revocation               — rebuilds the directory view
---   063  board-application attachments          — creates a private bucket
---   064  limited staff role                     — adds a 4th portal_role tier
---   065  notifications, reminders, request rules — contains the one delete
---   066  per-credential CEU requirements        — rebuilds a view + an RPC
---   068  Stripe checkout session linkage
---   070  content engine schema
---   071  content engine seed
---   072  ABCAC facts seed
---   073  member change requests
---   074  duplicate exam-payment guard       — READ ITS HEADER FIRST
---   075  checkout reservations
+-- ORDER (do not reorder), with each file's measured live status
+--   058  check constraints + invoice numbers    — column APPLIED; constraints unknown
+--   059  exam registration, AZBBHE, exam results — APPLIED
+--   060  paper-extraction jobs                  — APPLIED
+--   061  documents linked to staff requests     — APPLIED
+--   062  certification revocation               — APPLIED (view present)
+--   063  board-application attachments          — APPLIED
+--   064  limited staff role                     — APPLIED
+--   065  notifications, reminders, request rules — APPLIED (contains the one delete)
+--   066  per-credential CEU requirements        — APPLIED
+--   068  Stripe checkout session linkage        — APPLIED
+--   070  content engine schema                  — APPLIED
+--   071  content engine seed                    — tables APPLIED; rows unknown
+--   072  ABCAC facts seed                       — table APPLIED; rows unknown
+--   073  member change requests                 — APPLIED
+--   074  duplicate exam-payment guard           — UNKNOWN (index). READ ITS HEADER FIRST
+--   075  checkout reservations                  — ** NOT APPLIED. This is the gap. **
 --
 --   The gaps are real: 067 and 069 were reserved by streams that needed no
 --   database change, and were never used.
