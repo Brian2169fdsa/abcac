@@ -157,6 +157,35 @@ CREATE TRIGGER change_request_messages_touch_parent
 -- gets no UPDATE grant at all. They add to the thread instead, which is what
 -- the pop-out offers them.
 -- ─────────────────────────────────────────────────────────────────────────────
+-- The two predicates below come from earlier migrations: is_admin() from 025
+-- and is_staff() from 064. Both of those are APPLIED BY HAND, and 064 is still
+-- in the pending pile alongside this file, so "run them in order" is a rule
+-- nothing enforces. Running 073 first would fail on every policy that mentions
+-- is_staff(), and in the Supabase SQL editor one failed statement aborts the
+-- whole paste. So create either predicate if it is not already there, with the
+-- exact body its own migration uses. CREATE is conditional rather than CREATE
+-- OR REPLACE: if 064 has already run, its definition is the one that stands and
+-- this file does not touch it.
+DO $guard$
+BEGIN
+  IF to_regprocedure('public.is_admin()') IS NULL THEN
+    EXECUTE $fn$
+      CREATE FUNCTION public.is_admin()
+      RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public
+      AS 'SELECT EXISTS (SELECT 1 FROM public.profiles WHERE id = auth.uid() AND portal_role IN (''admin'', ''superadmin''))';
+    $fn$;
+  END IF;
+
+  IF to_regprocedure('public.is_staff()') IS NULL THEN
+    EXECUTE $fn$
+      CREATE FUNCTION public.is_staff()
+      RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public
+      AS 'SELECT EXISTS (SELECT 1 FROM public.profiles WHERE id = auth.uid() AND portal_role IN (''staff'', ''admin'', ''superadmin''))';
+    $fn$;
+  END IF;
+END
+$guard$;
+
 ALTER TABLE public.change_requests          ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.change_request_messages  ENABLE ROW LEVEL SECURITY;
 
