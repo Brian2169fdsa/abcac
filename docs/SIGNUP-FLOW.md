@@ -20,7 +20,7 @@ own.
 | 2 | Fills the form: first/last name, email, phone, "I am…" (applying / active holder / reciprocity transfer), certification number(s) if a holder, password ×2, ethics+terms checkbox | `src/app/signup/page.tsx` | — |
 | 3 | Submits | `supabase.auth.signUp()` with the names, phone, `cert_status` and `cert_numbers` in `options.data`, and `emailRedirectTo` = `<origin>/auth/callback?next=<next>` | one of four outcomes — see §2 |
 | 4 | The `auth.users` row appears | **Trigger `on_auth_user_created` → `public.handle_new_user()`** (`supabase/migrations/001_initial_schema.sql`, current body in `021_signup_cert_numbers.sql`) | a `public.profiles` row with the signup metadata and `account_status = 'pending'`, plus a `notification_preferences` row |
-| 5 | Opens the confirmation email | `src/app/auth/callback/route.ts` — `exchangeCodeForSession(code)` for a PKCE `?code=`, `verifyOtp()` for a `?token_hash=&type=` link | session cookies set, redirected to `next` (default `/account`) |
+| 5 | Opens the confirmation email | `src/app/auth/callback/route.ts` — `exchangeCodeForSession(code)` for a PKCE `?code=`, `verifyOtp()` for a `?token_hash=&type=` link | session cookies set, redirected to `next` (default `/account`) — except a `recovery` or `invite` link, which always lands on `/reset-password` whatever `next` said, because its owner has no password yet |
 | 6 | Lands on `/account` | `src/middleware.ts` — the approval gate reads `profiles.account_status`; it is `pending`, and `/account` is not exempt | redirected to **`/account/onboarding`** |
 | 7 | Sees "Complete your registration" | `src/app/(portal)/account/onboarding/page.tsx` + `src/components/onboarding-flow.tsx`. The portal shell shows the restricted sidebar (one item: *Your Registration*) and the "Finish your registration" banner, from `describeAccountApproval()` | — |
 | 8 | Fills name / DOB / address / credentials and submits | `UPDATE profiles SET … account_status='pending', account_submitted_at=now()`. The column guard (`036_guard_profile_member_columns.sql`) permits exactly this: a member may move their own status to `pending` and nothing else | state becomes `under_review`; the page swaps the form for "Your account is under review" |
@@ -61,12 +61,15 @@ its data; §3 covers how that is now recoverable.
 
 ---
 
-## 2. The four things `signUp()` can mean — and the 312-person trap
+## 2. The four things `signUp()` can mean — and the roster trap
 
 This was the worst defect found, and the likeliest way a demo goes wrong.
 
 `scripts/invite-legacy-members.ts --create-only` created an `auth.users` row for
-**312 people on the legacy roster** — real addresses, `email_confirm: true`, no
+**every person on the legacy roster who had an email address** — 283 of them as
+of the import report of 2026-07-20 (`docs/MEMBER-DATA-REPORT.md`; the figure of
+312 quoted elsewhere is from a later count and nothing in the code depends on
+which is right) — real addresses, `email_confirm: true`, no
 password, pre-approved profiles, and *no email was ever sent to them*
 (`docs/LEGACY-IMPORT-RUNBOOK.md`). They do not know they have an account. The
 obvious thing for one of them to do on abcac.org is click **Create an account**.
@@ -87,23 +90,41 @@ never sent. Silent, total dead end, for the single largest group of real users.
 With Confirm email OFF they got the raw string "User already registered", which
 is both a CLAUDE.md violation and useless advice.
 
-**Now:** `classifySignUp()` in `src/lib/auth-feedback.ts` reads both shapes and
-`/signup` renders a dedicated panel — *"You already have an ABCAC account … do
-not create a second one"* — with a **Set my password** button to
-`/forgot?email=<their address>`, which arrives pre-filled and explains why they
-are there. From there: reset link → `/reset-password` → `/account`, and because
-the legacy import pre-approved those profiles, **they go straight into the full
-portal, not into onboarding.** A sign-in link and a Contact ABCAC link are on
-the panel for the two people this will not fit (knows the password; no longer
-has the mailbox).
+**Now:** `classifySignUp()` in `src/lib/auth-feedback.ts` reads both shapes, and
+`/signup` renders **one screen for `account_exists` and `confirm_email` alike**:
+"Check your email", then *"if that address is new to ABCAC, a confirmation link
+is on its way"* and *"if ABCAC already holds a record for that address, no new
+account was created and no email was sent … do not create a second account: set
+a password instead"*, with a **Set a password instead** button to
+`/forgot?email=<the address they typed>` and a sign-in link.
+
+**Why one screen and not two** (changed December 12, 2026, second pass): a
+screen that appears only for an address that already has an account is an
+email-enumeration oracle — anyone could type addresses at `/signup` and read
+back which of them hold an ABCAC credential. Supabase obfuscates the duplicate
+signup for exactly that reason; `classifySignUp()` has to see through the
+obfuscation to avoid promising an email that was never sent, but what it learns
+must not be rendered, logged in the browser, or hinted at by a heading. So the
+copy names both possibilities and confirms neither, both halves are always
+shown, and both actions are offered. The same rule now applies on `/forgot`
+(which used to print "ABCAC already has an account for *&lt;the address in the
+query string&gt;*" — a sentence it had no business asserting, and which a
+stranger could put any address into) and on `/login`, which now carries the
+roster note under the form **for every visitor**. See the header comment of
+`src/lib/auth-feedback.ts`.
+
+From there: reset link → `/reset-password` → `/account`, and because the legacy
+import pre-approved those profiles, **they go straight into the full portal, not
+into onboarding.** Contact ABCAC is on every one of these screens for the people
+this will not fit (no longer has the mailbox).
 
 The four outcomes `classifySignUp()` distinguishes:
 
 | Outcome | When | What the member gets |
 |---|---|---|
-| `account_exists` | either shape above | the "you already have an account" panel → password reset |
+| `account_exists` | either shape above | the one post-submit screen (below) → **Set a password instead** |
 | `signed_in` | `signUp()` returned a session, i.e. **Confirm email is OFF** | sent straight to `next` — previously they were told to check an inbox nothing was sent to |
-| `confirm_email` | a real identity was created, no session | "Check your email", plus a line pointing at password reset / Contact if it does not arrive |
+| `confirm_email` | a real identity was created, no session | the same one post-submit screen, byte for byte — "Check your email", the roster possibility, password reset, Contact |
 | `error` | anything else | one plain sentence; the provider's text goes to the console via `logAndMask` |
 
 ---
@@ -145,12 +166,50 @@ The four outcomes `classifySignUp()` distinguishes:
    the signed-in member's own row. Combined with the fail-open gate in §1, an
    account that somehow has no profile can now fix itself instead of being stuck.
 
+### Second pass, December 12, 2026 — the rest of the entry path
+
+7. **`/reset-password` was NOT sound** (this document said it was). It did
+   `setError(error.message)`, so a member read Supabase's own text — *"Auth
+   session missing!"*, *"New password should be different from the old
+   password"* — which is the same CLAUDE.md violation item 2 above fixed on the
+   other pages. It now logs through `logAndMask` and shows
+   `authErrorMessage(…, RESET_GENERIC_ERROR)`.
+8. **`/reset-password` read `getUser()` without binding its error** — the
+   silent-failure pattern of #206/#211. supabase-js resolves a failed call, and
+   reports "no session" as an *error* (`AuthSessionMissingError`, status 400),
+   so `const { data } = …` collapsed three outcomes into two: a request that
+   merely failed (offline, 5xx) was shown as **"This reset link is invalid or
+   has expired"**, which is false and sends the member to `/forgot` for another
+   link that fails the same way. `recoverySessionState()` now separates *no
+   session* from *could not ask*, and the second says so and offers a retry.
+9. **`/auth/callback` forwarded a link carrying no `code` and no `token_hash`
+   to `next`** — a gated page, with no session, so the member was bounced on by
+   the middleware having been told nothing. It now redirects to
+   `/login?error=link_incomplete` (or `/forgot` for a recovery link).
+10. **A verified `recovery` or `invite` link went wherever `next` pointed.**
+    The email templates are edited in the Supabase dashboard, not here: a
+    template without our `?next=` leaves `next` at `/account`, so the link
+    signed the member in and dropped them on their dashboard **without ever
+    asking for a password**. For a pre-created roster account that is a trap —
+    no password is ever set, so the next visit is another lock-out. Those two
+    link types now always land on `/reset-password`, and their failures go to
+    `/forgot` rather than a `/login` form they cannot use.
+11. **Accessibility and double-submit on all four forms** — the error region of
+    each form is now a `role="alert"` region containing the message (so it is
+    announced), the submit button carries `aria-busy`, each handler returns
+    early if a submit is already in flight, and `/reset-password` finally has
+    the masthead the other three have had since PR #202 (those five routes sit
+    outside every route group, so the way back to the site has to be on the
+    page).
+
 **Deliberately not changed:** the `handle_new_user` trigger (it exists, it is on
 `auth.users`, it copies every metadata key the form sends, it sets
 `account_status='pending'`, and `ON CONFLICT … DO NOTHING` makes it
 re-entrant — it is correct, so there is **no migration to run for this work**);
-the gate's fail-open (§1); the exempt-path list; the restricted sidebar; the
-`/portal` gateway; `/reset-password`, which is sound.
+the gate's fail-open (§1, and the middleware is out of scope for the second
+pass); the exempt-path list; the restricted sidebar; the `/portal` gateway. The
+first pass also listed `/reset-password` here as "sound" — it was not; see items
+7 and 8.
 
 ---
 
@@ -185,12 +244,15 @@ on their own.
    (which is a fine thing to show, if it is the thing you meant to show). Set it
    to `false` only for a demo where a new account must reach the full portal by
    itself.
-4. **Tell the 312.** They have accounts they have never been told about. Until
-   the password-setup campaign goes out (their rows have an account but no
-   `invited_at`), every one of them who tries to register will meet the "you
-   already have an ABCAC account" page. That page is now a correct, working path
-   forward, but it is a surprise — and anyone whose roster email is an address
-   they no longer read cannot self-serve at all and must be handled by staff.
+4. **Tell the roster.** They have accounts they have never been told about.
+   Until the password-setup campaign goes out (their rows have an account but no
+   `invited_at`), every one of them who tries to register meets the
+   "Check your email — or set a password instead" screen, which is a correct,
+   working path forward but still a surprise. Anyone whose roster email is an
+   address they no longer read cannot self-serve at all and must be handled by
+   staff. If the campaign uses **invite mode** rather than a reset link, note
+   that the invite link now lands on `/reset-password` as it should (§3.10) —
+   previously it dropped the member on `/account` with no password set.
 5. **No migration is pending from this work.** Do not apply anything for the
    sign-up path.
 
@@ -209,6 +271,21 @@ on their own.
 | A member whose roster email is dead | staff | cannot self-serve; `/signup` and the reset page both offer Contact ABCAC |
 
 ## 6. Tests
+
+`tests/auth-entry-flows.test.ts` (24 tests, node env, no DOM) covers the second
+pass: `recoverySessionState()` over the five shapes `getUser()` actually
+returns including the retryable-fetch one, that the "we could not check" copy
+does not claim the link is dead, `linkNeedsPassword()` /
+`verifiedLinkDestination()` for recovery, invite, signup and email links, that
+every reason string `/auth/callback` hands to `failure()` has member-facing copy
+(reading both arms of each ternary, which the older scan did not), that
+`/signup` has one post-submit screen holding both halves of the copy and logs
+nothing about which outcome it was, that the copy on all three surfaces names
+the roster possibility without confirming it for a given address, and that each
+of the four forms has an announced error region, a pending state, a
+double-submit guard, the masthead, no `alert()` and no `toLocaleDateString`.
+Every one of those behaviours was re-broken individually and the suite was
+re-run to confirm the test that covers it fails.
 
 `tests/signup-flow.test.ts` (30 tests, node env, no DOM) covers the decisions
 rather than the markup: both duplicate-email shapes and the copy that results,

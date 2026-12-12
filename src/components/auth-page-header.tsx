@@ -3,7 +3,8 @@ import { ArrowLeft } from "lucide-react";
 import { BrandLogo } from "@/components/brand-logo";
 
 /**
- * Masthead for the three standalone auth pages (/login, /signup, /forgot).
+ * Masthead for the four standalone auth pages (/login, /signup, /forgot,
+ * /reset-password).
  *
  * Those pages render outside the (site) layout, so they carried no logo and no
  * way back: a member who opened a sign-in link and decided not to sign in had

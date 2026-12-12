@@ -2,9 +2,11 @@ import { NextResponse } from "next/server";
 import type { EmailOtpType } from "@supabase/supabase-js";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { safeInternalPath } from "@/lib/portal-routing";
+import { linkNeedsPassword, verifiedLinkDestination } from "@/lib/auth-feedback";
 
-// Handles Supabase email-confirmation and password-recovery links: exchanges
-// the one-time code for a cookie session, then forwards to `next`.
+// Handles Supabase email-confirmation, invite and password-recovery links:
+// exchanges the one-time code for a cookie session, then forwards the member to
+// wherever that kind of link should land.
 //
 // Two link shapes arrive here:
 //   • PKCE  — `?code=…` (the browser that requested the link holds the verifier
@@ -20,7 +22,22 @@ export async function GET(req: Request) {
   const tokenHash = searchParams.get("token_hash");
   const type = searchParams.get("type");
   const next = safeInternalPath(searchParams.get("next"));
-  const isRecovery = next.startsWith("/reset-password");
+  // Whoever followed a `recovery` or an `invite` link has no usable password:
+  // one asked to reset it, the other has never had one
+  // (scripts/invite-legacy-members.ts invite mode). Both must reach the
+  // password form, and both belong on /forgot if the link will not verify —
+  // /login is no use to someone with no password.
+  //
+  // The `type` test matters because the email templates are edited in the
+  // Supabase dashboard, not here: a template that links to /auth/callback
+  // without our `?next=` leaves `next` at its /account default, and this route
+  // used to treat those links as an ordinary sign-in. A SUCCESSFUL reset or
+  // invite link then signed the member in and dropped them on their dashboard
+  // without ever asking for a password — which for a pre-created roster
+  // account is a trap: no password is ever set, so the next visit is another
+  // lock-out, with nothing having explained why.
+  const isRecovery = linkNeedsPassword(type) || next.startsWith("/reset-password");
+  const destination = verifiedLinkDestination({ isRecovery, next });
 
   const failure = (reason: string) => {
     // Recovery links go back to /forgot so the member can request a fresh one;
@@ -41,7 +58,14 @@ export async function GET(req: Request) {
     return failure(isRecovery ? "reset_link_invalid" : expired ? "link_expired" : "link_invalid");
   }
 
-  if (!code && !tokenHash) return NextResponse.redirect(`${origin}${next}`);
+  // No code and no token_hash at all: a truncated or rewritten link, or a bare
+  // visit to this URL. This used to redirect to `next` regardless — a gated
+  // page, with no session — so the member was bounced on by the middleware and
+  // never told that their link was the problem.
+  if (!code && !tokenHash) {
+    console.warn("auth callback: link carried neither a code nor a token_hash");
+    return failure(isRecovery ? "reset_link_invalid" : "link_incomplete");
+  }
 
   try {
     const supabase = createSupabaseServerClient();
@@ -64,5 +88,5 @@ export async function GET(req: Request) {
     console.error("auth callback error:", err);
     return failure(isRecovery ? "reset_link_invalid" : "auth");
   }
-  return NextResponse.redirect(`${origin}${next}`);
+  return NextResponse.redirect(`${origin}${destination}`);
 }
