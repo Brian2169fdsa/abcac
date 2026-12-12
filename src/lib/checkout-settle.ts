@@ -271,14 +271,45 @@ export async function settleWorkflowRecord(
           // re-open it as paid.
           note("invoice", `invoice ${recordId} is closed out (${String(status)}) — not marking it paid`);
         } else {
+          // `String(target.paymentIntent ?? "")` wrote the EMPTY STRING into
+          // `stripe_payment_intent` whenever the session carried no payment
+          // intent — a zero-amount Checkout session, or a subscription-mode
+          // one where the charge hangs off an invoice rather than an intent.
+          // An empty string is not a Stripe reference and is not "unknown"
+          // either; it is a fabricated value in the column that is supposed to
+          // name the payment. Absent is the truthful record, so the column is
+          // only written when there is something to write.
+          //
+          // MEASURED, so nobody re-escalates this: it is data hygiene, not a
+          // live defect. Provenance survived the empty string because this
+          // same update stamps `stripe_session_id` with a real session id, and
+          // `invoiceSettledThroughStripe` (lib/figures) is an OR over the two
+          // columns — so the invoice still read as settled through Stripe, and
+          // no receipt or revenue figure was ever wrong because of this. The
+          // one reader of the column alone, /admin/invoices' reference cell,
+          // uses `||` and so skipped the empty string too. The fix matters for
+          // what comes next: the column cannot be made authoritative on its
+          // own while a settled invoice may carry "" in it.
+          //
+          // NOT validated through `isRealStripeReference`, unlike the staged
+          // reference in `mark_invoice_paid`. The difference is the source:
+          // this value comes straight back from the Stripe API in the session
+          // object, so it is real by construction, and a grammar check here
+          // would only refuse a prefix Stripe introduces later. The registry's
+          // value arrives on a staged action that a dispatcher executes later
+          // without re-running the rule that staged it, which is why that one
+          // is re-checked.
+          const invoicePatch: Record<string, unknown> = {
+            status: "paid",
+            paid_at: new Date().toISOString(),
+            stripe_session_id: target.sessionId,
+          };
+          const settledIntent =
+            typeof target.paymentIntent === "string" ? target.paymentIntent.trim() : "";
+          if (settledIntent) invoicePatch.stripe_payment_intent = settledIntent;
           let update = admin
             .from("invoices")
-            .update({
-              status: "paid",
-              paid_at: new Date().toISOString(),
-              stripe_payment_intent: String(target.paymentIntent ?? ""),
-              stripe_session_id: target.sessionId,
-            })
+            .update(invoicePatch)
             .eq("id", recordId)
             .eq("member_id", memberId);
           // CAS on what we just read. `.is` for null, because PostgREST
