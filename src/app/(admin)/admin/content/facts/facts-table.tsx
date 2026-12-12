@@ -11,6 +11,7 @@ import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { updateFactValue, unverifyFact, verifyFact } from "../actions";
+import { ReadOnlyFieldset } from "@/components/admin/admin-capabilities";
 
 export interface FactRow {
   key: string;
@@ -148,72 +149,77 @@ export function FactsTable({ rows }: { rows: FactRow[] }) {
         </label>
       </div>
 
-      <div className="overflow-x-auto rounded-xl border border-line bg-surface">
-        <table className="w-full min-w-[52rem] text-sm">
-          <thead className="border-b border-line bg-bg/60 text-left">
-            <tr>
-              <th className="px-4 py-2.5 font-semibold">Fact</th>
-              <th className="px-4 py-2.5 font-semibold">Value</th>
-              <th className="px-4 py-2.5 font-semibold">Type</th>
-              <th className="px-4 py-2.5 font-semibold">Confirmed</th>
-            </tr>
-          </thead>
-          <tbody>
-            {shown.length === 0 ? (
+      {/* Write gate — branch 2 (admin-capabilities.tsx). The table IS the
+          record, and the "show only unconfirmed" filter above is a read, so
+          the fieldset goes round the table and nothing else. */}
+      <ReadOnlyFieldset action="Confirming and correcting facts">
+        <div className="overflow-x-auto rounded-xl border border-line bg-surface">
+          <table className="w-full min-w-[52rem] text-sm">
+            <thead className="border-b border-line bg-bg/60 text-left">
               <tr>
-                <td colSpan={4} className="px-4 py-8 text-center text-muted">
-                  {rows.length === 0
-                    ? "No facts yet. They are seeded by migration 072."
-                    : "Everything here is confirmed."}
-                </td>
+                <th className="px-4 py-2.5 font-semibold">Fact</th>
+                <th className="px-4 py-2.5 font-semibold">Value</th>
+                <th className="px-4 py-2.5 font-semibold">Type</th>
+                <th className="px-4 py-2.5 font-semibold">Confirmed</th>
               </tr>
-            ) : (
-              shown.map((fact) => (
-                <tr key={fact.key} className="border-b border-line/60 align-top last:border-0">
-                  <td className="px-4 py-3">
-                    <span className="block font-semibold text-ink">{fact.label ?? fact.key}</span>
-                    <span className="mt-0.5 block font-mono text-[11px] text-muted">{fact.key}</span>
-                    {fact.source_url ? (
-                      <a
-                        href={fact.source_url}
-                        className="mt-0.5 block text-xs font-semibold text-brand hover:underline"
-                      >
-                        {fact.source_url}
-                      </a>
-                    ) : null}
-                    {fact.notes ? (
-                      <span className="mt-1 block max-w-[24rem] text-xs text-accent">
-                        {fact.notes}
-                      </span>
-                    ) : null}
-                  </td>
-                  <td className="px-4 py-3">
-                    <FactValue fact={fact} onError={setError} />
-                  </td>
-                  <td className="whitespace-nowrap px-4 py-3 text-muted">
-                    {TYPE_LABEL[fact.fact_type] ?? fact.fact_type}
-                  </td>
-                  <td className="whitespace-nowrap px-4 py-3">
-                    <button
-                      type="button"
-                      disabled={pending}
-                      onClick={() => flip(fact.key, !fact.verified)}
-                      className={
-                        "rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors disabled:opacity-50 " +
-                        (fact.verified
-                          ? "border-emerald-300 bg-emerald-50 text-emerald-800 hover:border-accent hover:text-accent"
-                          : "border-line bg-bg text-muted hover:border-brand hover:text-brand")
-                      }
-                    >
-                      {fact.verified ? "Confirmed" : "Confirm"}
-                    </button>
+            </thead>
+            <tbody>
+              {shown.length === 0 ? (
+                <tr>
+                  <td colSpan={4} className="px-4 py-8 text-center text-muted">
+                    {rows.length === 0
+                      ? "No facts yet. They are seeded by migration 072."
+                      : "Everything here is confirmed."}
                   </td>
                 </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-      </div>
+              ) : (
+                shown.map((fact) => (
+                  <tr key={fact.key} className="border-b border-line/60 align-top last:border-0">
+                    <td className="px-4 py-3">
+                      <span className="block font-semibold text-ink">{fact.label ?? fact.key}</span>
+                      <span className="mt-0.5 block font-mono text-[11px] text-muted">{fact.key}</span>
+                      {fact.source_url ? (
+                        <a
+                          href={fact.source_url}
+                          className="mt-0.5 block text-xs font-semibold text-brand hover:underline"
+                        >
+                          {fact.source_url}
+                        </a>
+                      ) : null}
+                      {fact.notes ? (
+                        <span className="mt-1 block max-w-[24rem] text-xs text-accent">
+                          {fact.notes}
+                        </span>
+                      ) : null}
+                    </td>
+                    <td className="px-4 py-3">
+                      <FactValue fact={fact} onError={setError} />
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3 text-muted">
+                      {TYPE_LABEL[fact.fact_type] ?? fact.fact_type}
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3">
+                      <button
+                        type="button"
+                        disabled={pending}
+                        onClick={() => flip(fact.key, !fact.verified)}
+                        className={
+                          "rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors disabled:opacity-50 " +
+                          (fact.verified
+                            ? "border-emerald-300 bg-emerald-50 text-emerald-800 hover:border-accent hover:text-accent"
+                            : "border-line bg-bg text-muted hover:border-brand hover:text-brand")
+                        }
+                      >
+                        {fact.verified ? "Confirmed" : "Confirm"}
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </ReadOnlyFieldset>
     </div>
   );
 }

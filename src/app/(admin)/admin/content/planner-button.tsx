@@ -7,8 +7,9 @@ import { useState, useTransition } from "react";
 import { Button } from "@/components/ui/button";
 import { runPlannerNow } from "./actions";
 import type { PlanRunResult } from "@/lib/content/plan-runner";
+import { ReadOnlyNotice, useCanWrite } from "@/components/admin/admin-capabilities";
 
-export function PlannerButton() {
+function PlannerButtonControl() {
   const [pending, startTransition] = useTransition();
   const [result, setResult] = useState<PlanRunResult | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -69,4 +70,11 @@ export function PlannerButton() {
       ) : null}
     </div>
   );
+}
+
+/** Write gate — branch 1 (a bare action button; see admin-capabilities.tsx). */
+export function PlannerButton() {
+  const canWrite = useCanWrite();
+  if (!canWrite) return <ReadOnlyNotice action="Filling the calendar" />;
+  return <PlannerButtonControl />;
 }

@@ -2,6 +2,7 @@
 
 import { useState, useTransition } from "react";
 import { Button } from "@/components/ui/button";
+import { ReadOnlyFieldset } from "@/components/admin/admin-capabilities";
 import { setApplicationReview } from "@/app/(admin)/admin/members/[id]/billing-actions";
 
 const field =
@@ -36,17 +37,21 @@ export function MemberApplicationReview({
         <h3 className="text-sm font-semibold text-ink">Application review</h3>
         <span className="text-xs text-muted">{applications.length} total</span>
       </div>
-      {applications.length === 0 ? (
-        <p className="rounded-lg border border-dashed border-line bg-bg px-4 py-6 text-center text-sm text-muted">
-          No applications for this member yet.
-        </p>
-      ) : (
-        <ul className="divide-y divide-line">
-          {applications.map((app) => (
-            <ApplicationRow key={app.id} memberId={memberId} application={app} />
-          ))}
-        </ul>
-      )}
+      {/* Write gate — branch 2 (admin-capabilities.tsx): each row IS the
+          application record, so the list stays readable and goes dead. */}
+      <ReadOnlyFieldset action="Reviewing applications">
+        {applications.length === 0 ? (
+          <p className="rounded-lg border border-dashed border-line bg-bg px-4 py-6 text-center text-sm text-muted">
+            No applications for this member yet.
+          </p>
+        ) : (
+          <ul className="divide-y divide-line">
+            {applications.map((app) => (
+              <ApplicationRow key={app.id} memberId={memberId} application={app} />
+            ))}
+          </ul>
+        )}
+      </ReadOnlyFieldset>
     </div>
   );
 }

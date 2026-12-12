@@ -3,6 +3,7 @@
 import { useState, useTransition } from "react";
 import { Button } from "@/components/ui/button";
 import { sendMemberMessage, requestMemberDocument } from "@/app/(admin)/admin/members/[id]/cockpit-actions";
+import { ReadOnlyNotice, useCanWrite } from "@/components/admin/admin-capabilities";
 
 const field =
   "h-11 w-full rounded-lg border border-line bg-bg px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";
@@ -16,7 +17,7 @@ type Feedback = { ok: boolean; text: string } | null;
  * request server actions (which re-check admin rights server-side) with small
  * inline forms and pending/disabled states. Replaces the old ClickUp hop.
  */
-export function CockpitQuickActions({ memberId }: { memberId: string }) {
+function CockpitQuickActionsControl({ memberId }: { memberId: string }) {
   return (
     <div className="grid gap-4 md:grid-cols-2">
       <MessageCard memberId={memberId} />
@@ -114,4 +115,15 @@ function DocumentCard({ memberId }: { memberId: string }) {
       </Button>
     </form>
   );
+}
+
+/**
+ * Write gate — branch 1 of the rule in admin-capabilities.tsx. Both cards are
+ * EMPTY compose forms: they hold no record data, so nothing is hidden by not
+ * drawing them, and a notice says what the bar would have offered.
+ */
+export function CockpitQuickActions(props: { memberId: string }) {
+  const canWrite = useCanWrite();
+  if (!canWrite) return <ReadOnlyNotice action="Messaging a member and requesting documents" />;
+  return <CockpitQuickActionsControl {...props} />;
 }

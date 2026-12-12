@@ -2,6 +2,7 @@
 
 import { useMemo, useState, useTransition } from "react";
 import { Button } from "@/components/ui/button";
+import { ReadOnlyFieldset } from "@/components/admin/admin-capabilities";
 import {
   upsertAuthorization,
   deleteAuthorization,
@@ -89,20 +90,25 @@ export function MemberAuthorizationManage({
   );
 
   return (
-    <div className="space-y-4">
-      <AddAuthForm memberId={memberId} />
-      {sorted.length === 0 ? (
-        <div className="rounded-xl border border-line bg-surface px-5 py-6 text-center text-sm text-muted">
-          No supervision authorizations.
-        </div>
-      ) : (
-        <ul className="space-y-3">
-          {sorted.map((auth) => (
-            <AuthRow key={auth.id} memberId={memberId} auth={auth} />
-          ))}
-        </ul>
-      )}
-    </div>
+    // Write gate — branch 2 (admin-capabilities.tsx): each row IS the
+    // authorization record, so the list stays readable for a limited-staff
+    // viewer.
+    <ReadOnlyFieldset action="Editing supervision authorizations">
+      <div className="space-y-4">
+        <AddAuthForm memberId={memberId} />
+        {sorted.length === 0 ? (
+          <div className="rounded-xl border border-line bg-surface px-5 py-6 text-center text-sm text-muted">
+            No supervision authorizations.
+          </div>
+        ) : (
+          <ul className="space-y-3">
+            {sorted.map((auth) => (
+              <AuthRow key={auth.id} memberId={memberId} auth={auth} />
+            ))}
+          </ul>
+        )}
+      </div>
+    </ReadOnlyFieldset>
   );
 }
 

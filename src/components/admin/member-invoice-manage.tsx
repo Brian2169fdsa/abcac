@@ -2,6 +2,7 @@
 
 import { useState, useTransition } from "react";
 import { Button } from "@/components/ui/button";
+import { ReadOnlyFieldset } from "@/components/admin/admin-capabilities";
 import { InvoicesStatusChip } from "@/components/account/invoices-status-chip";
 import { setInvoiceStatus, updateInvoice } from "@/app/(admin)/admin/members/[id]/billing-actions";
 import { formatDate as fmt } from "@/lib/format";
@@ -34,17 +35,21 @@ export function MemberInvoiceManage({
         <h3 className="text-sm font-semibold text-ink">Manage invoices</h3>
         <span className="text-xs text-muted">{invoices.length} total</span>
       </div>
-      {invoices.length === 0 ? (
-        <p className="rounded-lg border border-dashed border-line bg-bg px-4 py-6 text-center text-sm text-muted">
-          No invoices for this member yet.
-        </p>
-      ) : (
-        <ul className="divide-y divide-line">
-          {invoices.map((inv) => (
-            <InvoiceRow key={inv.id} memberId={memberId} invoice={inv} />
-          ))}
-        </ul>
-      )}
+      {/* Write gate — branch 2 (admin-capabilities.tsx): each row carries the
+          invoice's number, amount and status, so the list stays readable. */}
+      <ReadOnlyFieldset action="Editing invoices">
+        {invoices.length === 0 ? (
+          <p className="rounded-lg border border-dashed border-line bg-bg px-4 py-6 text-center text-sm text-muted">
+            No invoices for this member yet.
+          </p>
+        ) : (
+          <ul className="divide-y divide-line">
+            {invoices.map((inv) => (
+              <InvoiceRow key={inv.id} memberId={memberId} invoice={inv} />
+            ))}
+          </ul>
+        )}
+      </ReadOnlyFieldset>
     </div>
   );
 }

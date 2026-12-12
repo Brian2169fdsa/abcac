@@ -2,6 +2,7 @@
 
 import { useState, useTransition } from "react";
 import { Button } from "@/components/ui/button";
+import { ReadOnlyFieldset } from "@/components/admin/admin-capabilities";
 import { RoleBadge } from "@/components/admin/role-badge";
 import {
   roleLabel,
@@ -134,31 +135,37 @@ export function RoleManager({
         <span className="text-sm font-semibold text-ink">Portal role</span>
         <RoleBadge role={currentRole} />
       </div>
-      <label className="block">
-        <span className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-muted">
-          Change role
-        </span>
-        <select
-          name="role"
-          className={field}
-          value={selected}
-          onChange={(e) => setSelected(e.target.value as PortalRole)}
-          disabled={pending}
-        >
-          {ASSIGNABLE_ROLES.map((r) => (
-            <option key={r} value={r}>
-              {roleLabel(r)}
-            </option>
-          ))}
-        </select>
-      </label>
-      <p className="text-xs leading-5 text-muted">{ROLE_SUMMARY[selected]}</p>
-      {feedback && (
-        <p className={`text-sm ${feedback.ok ? "text-success" : "text-red-600"}`}>{feedback.text}</p>
-      )}
-      <Button type="submit" size="sm" disabled={pending || selected === currentRole}>
-        {pending ? "Updating…" : "Update role"}
-      </Button>
+      {/* Write gate — branch 2 (admin-capabilities.tsx). The RoleBadge above the
+          fieldset keeps showing the role the account actually holds. In practice
+          the page only mounts this for a superadmin, who can always write, so
+          this is belt-and-braces rather than a live case. */}
+      <ReadOnlyFieldset action="Changing a portal role">
+        <label className="block">
+          <span className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-muted">
+            Change role
+          </span>
+          <select
+            name="role"
+            className={field}
+            value={selected}
+            onChange={(e) => setSelected(e.target.value as PortalRole)}
+            disabled={pending}
+          >
+            {ASSIGNABLE_ROLES.map((r) => (
+              <option key={r} value={r}>
+                {roleLabel(r)}
+              </option>
+            ))}
+          </select>
+        </label>
+        <p className="text-xs leading-5 text-muted">{ROLE_SUMMARY[selected]}</p>
+        {feedback && (
+          <p className={`text-sm ${feedback.ok ? "text-success" : "text-red-600"}`}>{feedback.text}</p>
+        )}
+        <Button type="submit" size="sm" disabled={pending || selected === currentRole}>
+          {pending ? "Updating…" : "Update role"}
+        </Button>
+      </ReadOnlyFieldset>
     </form>
   );
 }

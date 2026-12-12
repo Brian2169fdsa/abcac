@@ -2,6 +2,7 @@
 
 import { useMemo, useState, useTransition } from "react";
 import { Button } from "@/components/ui/button";
+import { ReadOnlyFieldset } from "@/components/admin/admin-capabilities";
 import {
   createMemberTask,
   setMemberTaskStatus,
@@ -105,20 +106,25 @@ export function MemberTasksPanel({ memberId, tasks }: { memberId: string; tasks:
   const sorted = useMemo(() => sortTasks(tasks), [tasks]);
 
   return (
-    <div className="space-y-4">
-      <AddTaskForm memberId={memberId} />
-      {sorted.length === 0 ? (
-        <div className="rounded-xl border border-line bg-surface px-5 py-6 text-center text-sm text-muted">
-          No tasks yet.
-        </div>
-      ) : (
-        <ul className="space-y-3">
-          {sorted.map((task) => (
-            <TaskRow key={task.id} task={task} />
-          ))}
-        </ul>
-      )}
-    </div>
+    // Write gate — branch 2 (admin-capabilities.tsx): each row IS the task
+    // (title, due date, priority, status), so the list stays readable for a
+    // limited-staff viewer.
+    <ReadOnlyFieldset action="Editing tasks">
+      <div className="space-y-4">
+        <AddTaskForm memberId={memberId} />
+        {sorted.length === 0 ? (
+          <div className="rounded-xl border border-line bg-surface px-5 py-6 text-center text-sm text-muted">
+            No tasks yet.
+          </div>
+        ) : (
+          <ul className="space-y-3">
+            {sorted.map((task) => (
+              <TaskRow key={task.id} task={task} />
+            ))}
+          </ul>
+        )}
+      </div>
+    </ReadOnlyFieldset>
   );
 }
 

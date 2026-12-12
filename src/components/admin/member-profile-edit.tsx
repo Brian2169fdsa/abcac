@@ -2,6 +2,7 @@
 
 import { useState, useTransition } from "react";
 import { Button } from "@/components/ui/button";
+import { ReadOnlyFieldset } from "@/components/admin/admin-capabilities";
 import {
   updateMemberProfile,
   type ProfileFields,
@@ -94,34 +95,39 @@ export function MemberProfileEdit({ memberId, profile }: MemberProfileEditProps)
       </button>
 
       {open && (
-        <form onSubmit={onSubmit} className="mt-4 flex flex-col gap-4">
-          <div className="grid gap-3 sm:grid-cols-2">
-            {FIELDS.map((f) => (
-              <label key={f.name} className={label}>
-                {f.label}
-                <input
-                  name={f.name}
-                  type={f.type ?? "text"}
-                  defaultValue={profile[f.name] ?? ""}
-                  placeholder={f.placeholder}
-                  maxLength={f.maxLength}
-                  className={field}
-                  disabled={pending}
-                />
-              </label>
-            ))}
-          </div>
-          {feedback && (
-            <p className={`text-sm ${feedback.ok ? "text-success" : "text-red-600"}`}>
-              {feedback.text}
-            </p>
-          )}
-          <div className="flex justify-end">
-            <Button type="submit" size="sm" disabled={pending}>
-              {pending ? "Saving…" : "Save changes"}
-            </Button>
-          </div>
-        </form>
+        // Write gate — branch 2 (admin-capabilities.tsx). The fieldset goes round
+        // the FORM only: the expand/collapse button above is a read, and
+        // disabling it would stop a limited-staff reader seeing these values.
+        <ReadOnlyFieldset action="Editing personal info">
+          <form onSubmit={onSubmit} className="mt-4 flex flex-col gap-4">
+            <div className="grid gap-3 sm:grid-cols-2">
+              {FIELDS.map((f) => (
+                <label key={f.name} className={label}>
+                  {f.label}
+                  <input
+                    name={f.name}
+                    type={f.type ?? "text"}
+                    defaultValue={profile[f.name] ?? ""}
+                    placeholder={f.placeholder}
+                    maxLength={f.maxLength}
+                    className={field}
+                    disabled={pending}
+                  />
+                </label>
+              ))}
+            </div>
+            {feedback && (
+              <p className={`text-sm ${feedback.ok ? "text-success" : "text-red-600"}`}>
+                {feedback.text}
+              </p>
+            )}
+            <div className="flex justify-end">
+              <Button type="submit" size="sm" disabled={pending}>
+                {pending ? "Saving…" : "Save changes"}
+              </Button>
+            </div>
+          </form>
+        </ReadOnlyFieldset>
       )}
     </div>
   );

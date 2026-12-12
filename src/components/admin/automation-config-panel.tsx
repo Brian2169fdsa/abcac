@@ -3,6 +3,7 @@
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
+import { ReadOnlyFieldset } from "@/components/admin/admin-capabilities";
 import type { WorkflowConfigRow } from "@/app/(admin)/admin/automation/config/page";
 import {
   setWorkflowEnabled,
@@ -209,32 +210,37 @@ export function AutomationConfigPanel({
 }) {
   return (
     <div>
-      <GlobalPause paused={paused} canPause={canPause} />
+      {/* Write gate — branch 2 (admin-capabilities.tsx): the pause state and each
+          workflow's kill switch and thresholds ARE the configuration, so the
+          whole panel stays readable and every control in it goes dead. */}
+      <ReadOnlyFieldset action="Changing the automation configuration">
+        <GlobalPause paused={paused} canPause={canPause} />
 
-      <div className="overflow-x-auto rounded-xl border border-line bg-surface">
-        <table className="w-full text-sm">
-          <thead>
-            <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-muted">
-              <th className="px-5 py-3">Workflow</th>
-              <th className="px-5 py-3">Enabled</th>
-              <th className="px-5 py-3">Auto threshold</th>
-              <th className="px-5 py-3">Propose threshold</th>
-              <th className="px-5 py-3" />
-            </tr>
-          </thead>
-          <tbody>
-            {rows.length === 0 ? (
-              <tr>
-                <td colSpan={5} className="px-5 py-8 text-center text-muted">
-                  No automation workflows configured.
-                </td>
+        <div className="overflow-x-auto rounded-xl border border-line bg-surface">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-muted">
+                <th className="px-5 py-3">Workflow</th>
+                <th className="px-5 py-3">Enabled</th>
+                <th className="px-5 py-3">Auto threshold</th>
+                <th className="px-5 py-3">Propose threshold</th>
+                <th className="px-5 py-3" />
               </tr>
-            ) : (
-              rows.map((row) => <WorkflowRow key={row.workflow} row={row} />)
-            )}
-          </tbody>
-        </table>
-      </div>
+            </thead>
+            <tbody>
+              {rows.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="px-5 py-8 text-center text-muted">
+                    No automation workflows configured.
+                  </td>
+                </tr>
+              ) : (
+                rows.map((row) => <WorkflowRow key={row.workflow} row={row} />)
+              )}
+            </tbody>
+          </table>
+        </div>
+      </ReadOnlyFieldset>
     </div>
   );
 }

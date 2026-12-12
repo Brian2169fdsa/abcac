@@ -3,6 +3,7 @@
 import { useState, useTransition } from "react";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
+import { ReadOnlyFieldset } from "@/components/admin/admin-capabilities";
 import { formatDateTime } from "@/lib/format";
 import { approveAutomationRun, rejectAutomationRun } from "@/app/(admin)/admin/automation/actions";
 
@@ -92,20 +93,25 @@ function PendingCard({ run }: { run: PendingRun }) {
           {done === "approved" ? "Approved and executed." : "Rejected."}
         </p>
       ) : (
-        <div className="mt-4 flex flex-wrap items-center gap-2">
-          <Button
-            size="sm"
-            variant="primary"
-            disabled={pending || !run.handler}
-            onClick={() => act("approved")}
-          >
-            {pending ? "Working…" : `Approve & run ${run.handler ?? ""}`.trim()}
-          </Button>
-          <Button size="sm" variant="outline" disabled={pending} onClick={() => act("rejected")}>
-            Reject
-          </Button>
-          {error ? <span className="text-sm font-semibold text-accent">Error: {error}</span> : null}
-        </div>
+        // Write gate — branch 2 (admin-capabilities.tsx): the proposal, its
+        // confidence and its staged action are the record above, so only the
+        // two decision buttons go dead.
+        <ReadOnlyFieldset action="Approving and rejecting proposals">
+          <div className="mt-4 flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={pending || !run.handler}
+              onClick={() => act("approved")}
+            >
+              {pending ? "Working…" : `Approve & run ${run.handler ?? ""}`.trim()}
+            </Button>
+            <Button size="sm" variant="outline" disabled={pending} onClick={() => act("rejected")}>
+              Reject
+            </Button>
+            {error ? <span className="text-sm font-semibold text-accent">Error: {error}</span> : null}
+          </div>
+        </ReadOnlyFieldset>
       )}
     </div>
   );

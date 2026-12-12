@@ -2,6 +2,7 @@
 
 import { useState, useTransition } from "react";
 import { Button } from "@/components/ui/button";
+import { ReadOnlyFieldset } from "@/components/admin/admin-capabilities";
 import {
   setMemberNotificationPrefs,
   type NotificationPrefsInput,
@@ -134,42 +135,46 @@ export function MemberNotifyPrefs({
         saves on the member&rsquo;s behalf.
       </p>
 
-      <div>
-        {TOGGLES.map((t) => (
-          <label
-            key={t.key}
-            className="flex items-start justify-between gap-4 border-b border-line py-3 last:border-0"
-          >
-            <span className="flex-1">
-              <span className="block text-sm font-semibold text-ink">
-                {t.label}
-                {t.badge && (
-                  <span className="ml-2 rounded-full bg-brand/10 px-2 py-0.5 text-[11px] font-semibold text-brand">
-                    {t.badge}
-                  </span>
-                )}
+      {/* Write gate — branch 2 (admin-capabilities.tsx): the checkboxes ARE the
+          member's current opt-ins, so they stay visible and go dead. */}
+      <ReadOnlyFieldset action="Overriding notification preferences">
+        <div>
+          {TOGGLES.map((t) => (
+            <label
+              key={t.key}
+              className="flex items-start justify-between gap-4 border-b border-line py-3 last:border-0"
+            >
+              <span className="flex-1">
+                <span className="block text-sm font-semibold text-ink">
+                  {t.label}
+                  {t.badge && (
+                    <span className="ml-2 rounded-full bg-brand/10 px-2 py-0.5 text-[11px] font-semibold text-brand">
+                      {t.badge}
+                    </span>
+                  )}
+                </span>
+                <span className="mt-0.5 block text-xs text-muted">{t.help}</span>
               </span>
-              <span className="mt-0.5 block text-xs text-muted">{t.help}</span>
-            </span>
-            <input
-              type="checkbox"
-              name={t.key}
-              checked={values[t.key]}
-              onChange={() => toggle(t.key)}
-              disabled={pending}
-              className="mt-1 h-4 w-4 flex-shrink-0 rounded border-line"
-            />
-          </label>
-        ))}
-      </div>
+              <input
+                type="checkbox"
+                name={t.key}
+                checked={values[t.key]}
+                onChange={() => toggle(t.key)}
+                disabled={pending}
+                className="mt-1 h-4 w-4 flex-shrink-0 rounded border-line"
+              />
+            </label>
+          ))}
+        </div>
 
-      {feedback && (
-        <p className={`text-sm ${feedback.ok ? "text-success" : "text-red-600"}`}>{feedback.text}</p>
-      )}
+        {feedback && (
+          <p className={`text-sm ${feedback.ok ? "text-success" : "text-red-600"}`}>{feedback.text}</p>
+        )}
 
-      <Button type="submit" size="sm" disabled={pending}>
-        {pending ? "Saving…" : "Save preferences"}
-      </Button>
+        <Button type="submit" size="sm" disabled={pending}>
+          {pending ? "Saving…" : "Save preferences"}
+        </Button>
+      </ReadOnlyFieldset>
     </form>
   );
 }

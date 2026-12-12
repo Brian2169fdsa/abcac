@@ -7,6 +7,7 @@ import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { updateCadence, type CadenceInput } from "../actions";
+import { ReadOnlyFieldset } from "@/components/admin/admin-capabilities";
 import { platformLabel } from "@/lib/content/display";
 
 const DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -197,10 +198,14 @@ export function CadenceForm({ rows }: { rows: CadenceInput[] }) {
     );
   }
   return (
-    <div className="rounded-xl border border-line bg-surface px-5">
-      {rows.map((row) => (
-        <CadenceRow key={row.platform} initial={row} />
-      ))}
-    </div>
+    // Write gate — branch 2 (admin-capabilities.tsx): each row shows the
+    // cadence actually stored for that platform, so the rows stay.
+    <ReadOnlyFieldset action="Changing the cadence">
+      <div className="rounded-xl border border-line bg-surface px-5">
+        {rows.map((row) => (
+          <CadenceRow key={row.platform} initial={row} />
+        ))}
+      </div>
+    </ReadOnlyFieldset>
   );
 }

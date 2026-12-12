@@ -2,6 +2,7 @@
 
 import { useState, useTransition } from "react";
 import { voidInvoice } from "./invoice-actions";
+import { ReadOnlyNotice, useCanWrite } from "@/components/admin/admin-capabilities";
 
 // Staff-facing void control on Admin → Invoices & Receipts.
 //
@@ -20,7 +21,7 @@ const ERROR_TEXT: Record<string, string> = {
   invoice_already_closed: "This invoice is already closed out.",
 };
 
-export function VoidInvoiceButton({ invoiceId }: { invoiceId: string }) {
+function VoidInvoiceButtonControl({ invoiceId }: { invoiceId: string }) {
   const [armed, setArmed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState(false);
@@ -75,4 +76,11 @@ export function VoidInvoiceButton({ invoiceId }: { invoiceId: string }) {
       {error ? <span className="text-xs font-semibold text-accent">{error}</span> : null}
     </span>
   );
+}
+
+/** Write gate — branch 1 (a bare action button; see admin-capabilities.tsx). */
+export function VoidInvoiceButton(props: { invoiceId: string }) {
+  const canWrite = useCanWrite();
+  if (!canWrite) return <ReadOnlyNotice action="Voiding an invoice" />;
+  return <VoidInvoiceButtonControl {...props} />;
 }
