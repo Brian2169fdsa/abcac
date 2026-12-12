@@ -7,6 +7,7 @@ import { applyCertSyncPlan } from "@/lib/automation/workflows/cert-sync-apply";
 import { REVOKE_REASON_MAX } from "@/lib/cert-revocation";
 import { logAndMask } from "@/lib/member-safe-error";
 import { ADMIN_ACTION_FAILED } from "@/lib/admin-action-error";
+import { missedWrite, writeLanded } from "@/lib/scoped-write";
 
 // Certification lifecycle actions for the member-detail page. Closes parity gap
 // B5: admins can ISSUE a cert (issue-cert-form) but previously could not
@@ -94,12 +95,19 @@ export async function updateCertification(
   if (!isAdminRole(caller.role)) return { ok: false, error: "forbidden" };
 
   const admin = createSupabaseAdminClient();
-  const { error } = await admin
+  const { data: changed, error } = await admin
     .from("certifications")
     .update(patch)
     .eq("id", id)
-    .eq("member_id", memberId);
+    .eq("member_id", memberId)
+    .select("id");
   if (error) return { ok: false, error: logAndMask("admin/member:certification", error, ADMIN_ACTION_FAILED) };
+  // No row matched: the id is stale, or it does not belong to this member. Say
+  // so and audit NOTHING — a log line claiming a certification changed when it
+  // did not is the one thing worse than no log line at all.
+  if (!writeLanded(changed)) {
+    return { ok: false, error: missedWrite("admin/member:certification", `cert=${id} member=${memberId}`) };
+  }
 
   try {
     await admin.from("admin_audit_log").insert({
@@ -147,12 +155,16 @@ export async function setCertStatus(
   if (!isAdminRole(caller.role)) return { ok: false, error: "forbidden" };
 
   const admin = createSupabaseAdminClient();
-  const { error } = await admin
+  const { data: changed, error } = await admin
     .from("certifications")
     .update({ status })
     .eq("id", id)
-    .eq("member_id", memberId);
+    .eq("member_id", memberId)
+    .select("id");
   if (error) return { ok: false, error: logAndMask("admin/member:certification", error, ADMIN_ACTION_FAILED) };
+  if (!writeLanded(changed)) {
+    return { ok: false, error: missedWrite("admin/member:certification", `cert=${id} member=${memberId}`) };
+  }
 
   // Clearing the revocation stamp is a SECOND write on purpose. The three
   // columns arrive with migration 062, and PostgREST rejects a whole statement
@@ -224,7 +236,7 @@ export async function revokeCertification(
 
   const admin = createSupabaseAdminClient();
   const revokedAt = new Date().toISOString();
-  const { error } = await admin
+  const { data: changed, error } = await admin
     .from("certifications")
     .update({
       status: "revoked",
@@ -233,8 +245,14 @@ export async function revokeCertification(
       revoked_by: caller.userId,
     })
     .eq("id", id)
-    .eq("member_id", memberId);
+    .eq("member_id", memberId)
+    .select("id");
   if (error) return { ok: false, error: logAndMask("admin/member:certification", error, ADMIN_ACTION_FAILED) };
+  // A revocation that did not land must never be recorded as one: the stamp is
+  // what the public /verify page and the dispute trail both read.
+  if (!writeLanded(changed)) {
+    return { ok: false, error: missedWrite("admin/member:certification", `cert=${id} member=${memberId}`) };
+  }
 
   try {
     await admin.from("admin_audit_log").insert({
@@ -268,12 +286,16 @@ export async function toggleCertSync(
   if (!isAdminRole(caller.role)) return { ok: false, error: "forbidden" };
 
   const admin = createSupabaseAdminClient();
-  const { error } = await admin
+  const { data: changed, error } = await admin
     .from("certifications")
     .update({ sync_enabled: enabled })
     .eq("id", id)
-    .eq("member_id", memberId);
+    .eq("member_id", memberId)
+    .select("id");
   if (error) return { ok: false, error: logAndMask("admin/member:certification", error, ADMIN_ACTION_FAILED) };
+  if (!writeLanded(changed)) {
+    return { ok: false, error: missedWrite("admin/member:certification", `cert=${id} member=${memberId}`) };
+  }
 
   try {
     await admin.from("admin_audit_log").insert({

@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { logAndMask } from "@/lib/member-safe-error";
+import { MEMBER_WRITE_MISSED, writeLanded } from "@/lib/scoped-write";
 import { Button } from "@/components/ui/button";
 
 // The sentences a member reads when a write fails. Module constants so the copy
@@ -43,8 +44,12 @@ export function EditDocumentTypeForm({ id, currentType }: { id: string; currentT
       const supabase = createSupabaseBrowserClient();
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) { setError(SESSION_EXPIRED); return; }
-      const { error: updErr } = await supabase.from("documents").update({ document_type: value.trim() }).eq("id", id).eq("member_id", user.id);
+      const { data: changed, error: updErr } = await supabase.from("documents").update({ document_type: value.trim() }).eq("id", id).eq("member_id", user.id).select("id");
       if (updErr) throw updErr;
+      // Migration 053's guard trigger raises, so a reviewed document arrives
+      // here as `updErr`. An RLS refusal does not: it matches zero rows with no
+      // error, and the form closed and the old type came back on refresh.
+      if (!writeLanded(changed)) { setError(MEMBER_WRITE_MISSED); return; }
       setOpen(false);
       router.refresh();
     } catch (err) {
@@ -79,11 +84,14 @@ export function DeleteDocumentButton({ id, filePath }: { id: string; filePath: s
       const supabase = createSupabaseBrowserClient();
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) { setNotice(SESSION_EXPIRED); return; }
-      const { error } = await supabase.from("documents").delete().eq("id", id).eq("member_id", user.id);
+      const { data: removed, error } = await supabase.from("documents").delete().eq("id", id).eq("member_id", user.id).select("id");
       // Migration 053's guard rejects a delete once ABCAC has reviewed the
       // document. The member reads DELETE_FAILED; the constraint name goes to
       // the console where staff and this repo's tests can still see it.
       if (error) { setNotice(logAndMask("account/documents:delete", error, DELETE_FAILED)); return; }
+      // A zero-row delete MUST stop before the storage removal below, or the
+      // surviving row is left pointing at a file that no longer exists.
+      if (!writeLanded(removed)) { setNotice(MEMBER_WRITE_MISSED); return; }
       if (filePath) await supabase.storage.from("member-documents").remove([filePath]);
       router.refresh();
     } finally {

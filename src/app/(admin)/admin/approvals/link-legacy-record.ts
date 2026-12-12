@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { createSupabaseServerClient, createSupabaseAdminClient } from "@/lib/supabase/server";
 import { isAdminRole } from "@/lib/auth/roles";
 import { describeError } from "@/lib/member-safe-error";
+import { writeLanded } from "@/lib/scoped-write";
 
 // ADMIN-GATED: tie a pending signup to the legacy roster record it matches, by
 // stamping legacy_members.claimed_by / claimed_at.
@@ -57,15 +58,24 @@ export async function linkLegacyRecord(memberId: string, legacyRecordId: string)
   if (record.claimed_by === memberId) return { ok: true };
 
   // 3. Link it.
-  const { error: updateError } = await admin
+  const { data: linked, error: updateError } = await admin
     .from("legacy_members")
     .update({ claimed_by: memberId, claimed_at: new Date().toISOString() })
     .eq("id", legacyRecordId)
-    .is("claimed_by", null);
+    .is("claimed_by", null)
+    .select("id");
   if (updateError) {
     console.error(`[admin/approvals:link-legacy:update] ${describeError(updateError)}`);
     return { ok: false, error: "link_failed" };
   }
+  // `.is("claimed_by", null)` is the guard that stops this from unclaiming
+  // somebody else's credential, and it is the step between the read above and
+  // this write that it protects. Losing that race matches ZERO rows and is not
+  // a database error, so without this branch the record went to a different
+  // account while staff were told it went to this one — and an audit row said
+  // so too. The second claimant reads already_claimed, same as if the read had
+  // caught it.
+  if (!writeLanded(linked)) return { ok: false, error: "already_claimed" };
 
   // 4. Audit trail. Ids only — a member's email never goes into a log line.
   try {

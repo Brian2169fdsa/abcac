@@ -25,6 +25,25 @@ export type RecordedCall = {
   filters: Array<{ col: string; val: unknown }>;
 };
 
+/**
+ * One filter call, keeping WHICH method applied it.
+ *
+ * `RecordedCall.filters` deliberately flattens every filter method to
+ * `{ col, val }`, and dozens of tests assert on that exact shape. But `.eq` and
+ * `.is` are not interchangeable: PostgREST cannot compare a null with `eq`, so
+ * `.eq("status", null)` matches NOTHING where `.is("status", null)` matches the
+ * rows whose status is unset. A test that only sees `{ col: "status", val: null }`
+ * cannot tell a working compare-and-set from a broken one, so the method is
+ * recorded separately rather than folded into that shape.
+ */
+export type RecordedFilter = {
+  table: string;
+  /** `eq` | `is` | `in` | `neq` | … — the method that applied it. */
+  method: string;
+  col: string;
+  val: unknown;
+};
+
 export type FakeClient = {
   client: {
     auth: { getUser: ReturnType<typeof vi.fn> };
@@ -32,8 +51,12 @@ export type FakeClient = {
   };
   /** All terminal ops recorded across every chain on this client. */
   calls: RecordedCall[];
+  /** Every filter call, with the method that applied it. */
+  filterCalls: RecordedFilter[];
   /** Convenience: find recorded calls for a table/op. */
   callsFor: (table: string, op?: Op) => RecordedCall[];
+  /** Convenience: find filter calls for a table, optionally by method. */
+  filtersFor: (table: string, method?: string) => RecordedFilter[];
 };
 
 const DEFAULT: QueryResult = { data: null, error: null };
@@ -48,6 +71,7 @@ export function makeClient(
   resultFor: ResultFor = () => DEFAULT,
 ): FakeClient {
   const calls: RecordedCall[] = [];
+  const filterCalls: RecordedFilter[] = [];
 
   const from = vi.fn((table: string) => {
     // One record per chain; op + payload are filled by the first op method.
@@ -79,22 +103,23 @@ export function makeClient(
     builder.insert = vi.fn((payload: unknown) => startOp("insert", payload));
     builder.update = vi.fn((payload: unknown) => startOp("update", payload));
     builder.delete = vi.fn(() => startOp("delete"));
-    const addFilter = (col: string, val: unknown) => {
+    const addFilter = (method: string) => (col: string, val: unknown) => {
       record.filters.push({ col, val });
+      filterCalls.push({ table, method, col, val });
       return builder;
     };
-    builder.eq = vi.fn(addFilter);
-    builder.neq = vi.fn(addFilter);
-    builder.lt = vi.fn(addFilter);
-    builder.lte = vi.fn(addFilter);
-    builder.gt = vi.fn(addFilter);
-    builder.gte = vi.fn(addFilter);
-    builder.in = vi.fn(addFilter);
-    builder.is = vi.fn(addFilter);
-    builder.ilike = vi.fn(addFilter);
+    builder.eq = vi.fn(addFilter("eq"));
+    builder.neq = vi.fn(addFilter("neq"));
+    builder.lt = vi.fn(addFilter("lt"));
+    builder.lte = vi.fn(addFilter("lte"));
+    builder.gt = vi.fn(addFilter("gt"));
+    builder.gte = vi.fn(addFilter("gte"));
+    builder.in = vi.fn(addFilter("in"));
+    builder.is = vi.fn(addFilter("is"));
+    builder.ilike = vi.fn(addFilter("ilike"));
     // PostgREST .or("a.is.null,b.gte.x") — recorded as a single { col: "or" }
     // filter so a test can assert on the clause the caller built.
-    builder.or = vi.fn((clause: string) => addFilter("or", clause));
+    builder.or = vi.fn((clause: string) => addFilter("or")("or", clause));
     builder.maybeSingle = vi.fn(() => Promise.resolve(resolve()));
     builder.single = vi.fn(() => Promise.resolve(resolve()));
     builder.order = vi.fn(() => builder);
@@ -115,7 +140,41 @@ export function makeClient(
       from,
     },
     calls,
+    filterCalls,
     callsFor: (table: string, op?: Op) =>
       calls.filter((c) => c.table === table && (op ? c.op === op : true)),
+    filtersFor: (table: string, method?: string) =>
+      filterCalls.filter((f) => f.table === table && (method ? f.method === method : true)),
+  };
+}
+
+// ── Writes that actually matched a row ──────────────────────────────────────
+//
+// A PostgREST UPDATE/DELETE that matched nothing resolves to `{ data: [], … }`
+// with NO error, and the callers in src/lib/scoped-write.ts now read that row
+// count rather than reporting success from `!error` alone. The resolver default
+// above is `{ data: null }`, which is the "matched nothing" shape — correct as a
+// default for a SELECT, and the wrong thing for the many tests whose subject is
+// a write that went through. `writesLand` says that explicitly: a test that
+// means "the row was there" wraps its resolver, and a test about the zero-row
+// branch answers `{ data: [] }` for that table itself and is left alone.
+
+/** One affected row, as `.select("id")` on a write returns it. */
+export const ONE_ROW: QueryResult = { data: [{ id: "row-1" }] };
+
+/** No row matched — the defect shape. A write, not an error. */
+export const NO_ROWS: QueryResult = { data: [] };
+
+/**
+ * Wrap a resolver so any UPDATE/DELETE it does not answer for itself reports
+ * one affected row. Anything the inner resolver supplies — including an
+ * explicit `{ data: [] }` for the zero-row branch — is passed through untouched.
+ */
+export function writesLand(inner: ResultFor = () => ({})): ResultFor {
+  return (table, op) => {
+    const r = inner(table, op);
+    const unanswered = r.data === undefined || r.data === null;
+    if ((op === "update" || op === "delete") && unanswered && r.error == null) return ONE_ROW;
+    return r;
   };
 }

@@ -16,6 +16,7 @@
 // closed rather than guessing.
 
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { writeLanded } from "@/lib/scoped-write";
 
 export interface StoredCertSyncPlan {
   targetExpiration: string;
@@ -90,23 +91,36 @@ export async function applyCertSyncPlan(
     return { ok: false, error: "certifications_changed" };
   }
 
-  const { error: certErr } = await admin
+  const { data: synced, error: certErr } = await admin
     .from("certifications")
     .update({ expiration_date: plan.targetExpiration, sync_enabled: true })
     .eq("member_id", application.member_id)
-    .in("id", validIds);
+    .in("id", validIds)
+    .select("id");
   if (certErr) return { ok: false, error: certErr.message };
+  // `appliedCertIds` goes into admin_audit_log.details.synced_cert_ids, so it
+  // has to be the certifications this write actually touched, not the ones it
+  // was asked to touch. The ids were read and checked a moment ago, but the
+  // scope is member_id + id: a cert deleted or reassigned in between drops out
+  // of the match without erroring, and the audit row claimed it anyway.
+  const appliedCertIds = ((synced as { id: string }[] | null) ?? []).map((row) => row.id);
+  if (appliedCertIds.length < 2) return { ok: false, error: "certifications_changed" };
 
-  const { error: appErr } = await admin
+  const { data: approvedApp, error: appErr } = await admin
     .from("applications")
     .update({ status: "approved", reviewed_at: new Date().toISOString() })
     .eq("id", application.id)
-    .eq("status", application.status); // guard: lose the race rather than re-decide
+    .eq("status", application.status) // guard: lose the race rather than re-decide
+    .select("id");
   if (appErr) {
     // Certification dates may already be written (idempotent on retry) but the
     // application update failed — surface it distinctly so a human reconciles.
     return { ok: false, error: `application_update_failed:${appErr.message}` };
   }
 
-  return { ok: true, appliedCertIds: validIds, targetExpiration: plan.targetExpiration };
+  // Lost the race on the application itself: another admin (or the automation
+  // executor) approved it first, and the sync it applied is the one that stands.
+  if (!writeLanded(approvedApp)) return { ok: false, error: "state_moved" };
+
+  return { ok: true, appliedCertIds, targetExpiration: plan.targetExpiration };
 }
