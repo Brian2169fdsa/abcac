@@ -145,18 +145,31 @@ export async function setCertStatus(
   if (!caller.ok) return caller;
   if (!isAdminRole(caller.role)) return { ok: false, error: "forbidden" };
 
-  const patch: Record<string, string | null> =
-    status === "active"
-      ? { status, revoked_at: null, revoked_reason: null, revoked_by: null }
-      : { status };
-
   const admin = createSupabaseAdminClient();
   const { error } = await admin
     .from("certifications")
-    .update(patch)
+    .update({ status })
     .eq("id", id)
     .eq("member_id", memberId);
   if (error) return { ok: false, error: error.message };
+
+  // Clearing the revocation stamp is a SECOND write on purpose. The three
+  // columns arrive with migration 059, and PostgREST rejects a whole statement
+  // that names a column the deployed database does not have yet — so folding
+  // them into the status update above would break this long-standing control
+  // on a database where 059 has not been applied. Separated and ignored on
+  // failure, the status flip always lands and the stamp is cleared as soon as
+  // the migration is in place.
+  if (status === "active") {
+    const { error: clearErr } = await admin
+      .from("certifications")
+      .update({ revoked_at: null, revoked_reason: null, revoked_by: null })
+      .eq("id", id)
+      .eq("member_id", memberId);
+    if (clearErr) {
+      console.error(`[cert-actions.reinstate] could not clear the revocation stamp: ${clearErr.message}`);
+    }
+  }
 
   try {
     await admin.from("admin_audit_log").insert({

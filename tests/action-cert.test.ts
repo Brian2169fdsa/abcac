@@ -144,13 +144,19 @@ describe("setCertStatus", () => {
   it("admin: reinstating to active clears the revocation stamp", async () => {
     setup({ user: { id: "admin1" }, callerRole: "admin" });
     expect(await setCertStatus("m1", "c1", "active")).toEqual({ ok: true });
-    const upd = adminRef.current!.callsFor("certifications", "update")[0];
-    expect(upd.payload).toEqual({
-      status: "active",
+    const updates = adminRef.current!.callsFor("certifications", "update");
+    // Two writes: the status flip, then the stamp clear. They are separate so
+    // the flip still works on a database where migration 059 is not applied.
+    expect(updates[0].payload).toEqual({ status: "active" });
+    expect(updates[1].payload).toEqual({
       revoked_at: null,
       revoked_reason: null,
       revoked_by: null,
     });
+    for (const upd of updates) {
+      expect(upd.filters).toContainEqual({ col: "id", val: "c1" });
+      expect(upd.filters).toContainEqual({ col: "member_id", val: "m1" });
+    }
     const audit = adminRef.current!.callsFor("admin_audit_log", "insert")[0];
     expect(audit.payload).toMatchObject({
       action: "certification_status_changed",
