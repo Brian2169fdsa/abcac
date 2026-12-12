@@ -55,6 +55,7 @@ import path from "node:path";
 
 import { makeClient, type FakeClient, type Op, type QueryResult } from "./helpers/supabase-fake";
 import { blankComments } from "./helpers/supabase-queries";
+import { REVIEWED_IN_SUCCESS_TRUTH } from "./helpers/cert-sync-copy-split";
 
 const ROOT = path.join(__dirname, "..");
 const read = (rel: string) => readFileSync(path.join(ROOT, rel), "utf8");
@@ -102,6 +103,15 @@ const EXPECTED_COPY = {
   CERT_SYNC_SELECT_TWO: "Select at least two of your active certifications to synchronize.",
   CERT_SYNC_REQUEST_NOT_FOUND: "Certification Sync request not found.",
 } as const;
+
+// REVIEWED_IN_SUCCESS_TRUTH names the copy module's SUCCESS exports, which are
+// reviewed sentence by sentence, and in both directions, in
+// tests/cert-sync-success-truth.test.ts rather than here. #235 had only
+// refusals to review, and every loop in this file is built on `ok: false`: a
+// sentence a SUCCESSFUL save prints cannot be proved by a scenario in
+// SCENARIOS, and pretending otherwise would have meant loosening them. The
+// cross-check below is the UNION of the two fixtures, so this module still
+// cannot grow an export that nobody has read.
 
 /** buildCertSyncPlan's own refusals (src/lib/cert-sync.ts) — not this module's. */
 const PLAN_REFUSES_ONE =
@@ -331,11 +341,12 @@ describe("the sentences the save path may produce", () => {
     }
   });
 
-  it("the module exports nothing this fixture has not reviewed", () => {
+  it("the module exports nothing either fixture has reviewed", () => {
     expect(
       Object.keys(copyModule).sort(),
-      "a new member-facing sentence was added without being reviewed here",
-    ).toEqual(Object.keys(EXPECTED_COPY).sort());
+      "a new member-facing sentence was added without being reviewed in this file or in "
+        + "tests/cert-sync-success-truth.test.ts",
+    ).toEqual([...Object.keys(EXPECTED_COPY), ...REVIEWED_IN_SUCCESS_TRUTH].sort());
   });
 
   it("the fixture is the size it was reviewed at", () => {
@@ -343,6 +354,9 @@ describe("the sentences the save path may produce", () => {
     // fails, rather than quietly shortening every loop above.
     expect(Object.keys(EXPECTED_COPY)).toHaveLength(4);
     expect(SCENARIOS).toHaveLength(12);
+    // Pinned from this side too: moving a sentence into the sibling file's
+    // remit is a decision, not a way of shortening the union above.
+    expect(REVIEWED_IN_SUCCESS_TRUTH).toHaveLength(4);
   });
 
   it("every fixture sentence is actually proved by a scenario", () => {
@@ -435,15 +449,33 @@ describe("the save path still does its job", () => {
   });
 
   it("a DRAFT is not refused by either read failure, and is not flagged a fault", async () => {
+    // CHANGED DELIBERATELY. What this test pinned — `ok: true` with a null
+    // plan — is still right, and #235 was right to leave the draft path
+    // un-refused: refusing would throw away the name, phone and mode too. What
+    // was wrong is what it did NOT pin. `ok: true` and `plan: null` is also
+    // exactly what a draft with nothing ticked looks like, so the form printed
+    // the same sentence for both: "Draft saved. You can safely leave and
+    // return later." — over a draft whose only record of the member's ticks
+    // was the plan that could not be computed. The boxes came back clear. The
+    // two assertions added below are the ones that make that sentence true and
+    // keep it from being printed when it is not; the original comment here
+    // listed name, phone and mode as what survives and did not notice that the
+    // selection was not among them.
     const draft = await run(
       submission({ status: "draft" }),
       except((table) => (table === "certifications" ? { error: dbError() } : {})),
     );
     expect(draft.ok, "a draft save must never be refused for an unreadable read").toBe(true);
     if (!draft.ok) return;
-    // The plan could not be computed, so none is claimed — but the member's
-    // name, phone and mode are still saved rather than lost.
     expect(draft.plan).toBeNull();
+    // The member is told what did and did not land, instead of being promised
+    // the whole page is safe to leave.
+    expect(draft.incomplete).toBe(copyModule.CERT_SYNC_DRAFT_SAVED_WITHOUT_PLAN);
+    // And the ticks themselves really are in the row, which is what that
+    // sentence opens by claiming.
+    const written = active.callsFor("applications", "insert").at(-1);
+    const details = JSON.parse((written?.payload as { member_notes: string }).member_notes);
+    expect(details.selectedCertificationIds).toEqual(THREE_SELECTED);
   });
 
   it("a valid paper submission saves", async () => {
@@ -475,7 +507,12 @@ describe("the save path's reads, at the source", () => {
   it("every destructured await in it binds its own error", () => {
     const destructures = source.match(/const \{[^}]*\} = await [^;]+;/g) ?? [];
     // Pinned: a read added here has to be checked against this rule by hand.
-    expect(destructures, destructures.join("\n")).toHaveLength(3);
+    // 3 until the member_tasks insert was made the fourth. It is a WRITE, and
+    // it bound nothing at all: `await admin.from("member_tasks").insert(...)`
+    // resolves for a failure exactly as it does for a success, so the staff
+    // review task for a submitted request could simply not exist and no log,
+    // no page and no person would ever say so.
+    expect(destructures, destructures.join("\n")).toHaveLength(4);
     for (const statement of destructures) {
       expect(statement, statement.replace(/\s+/g, " ")).toMatch(/\berror\b/);
     }
