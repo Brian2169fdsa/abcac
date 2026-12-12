@@ -1,11 +1,29 @@
 # Certification application flow — code audit and test script
 
 **Audited:** 2026-12-12, against `main` at `ded1ceb`.
-**Corrected:** 2026-12-12, against `main` at `76128ff`. PR #215 merged after this
-was written and fixed the silent-write half of **D1**, which had been the most
-severe finding; D1 now records the fix and what survives it, and **D2 is the
-worst live defect**. #215 changed no file cited by D2–D13, so the rest stands as
-audited — see the note at the head of §2.
+**Corrected:** 2026-12-12, against `main` at `d1bb07b`. Five PRs merged after
+this was written:
+
+- **#215** fixed the silent-write half of **D1**, which had been the most severe
+  finding. D1 now records the fix and what survives it, and **D2 is the worst
+  live defect** — see the note at the head of §2.
+- **#243** moved `stageIndex` and the three stage labels into
+  `src/lib/application-stages.ts`, shared them with a new staff "Stage & history"
+  column, and shifted line numbers in both applications pages. Every citation
+  into those two files has been re-checked. The member page's rendering is
+  unchanged, so **D4, D5 and D9 are still live**.
+- **#249** fixed **D10** and **D13**, the two copy defects. The admin notes
+  field is now labelled for what it is and shows the member's view of it live,
+  and nothing in this flow promises an email any more. Both findings below are
+  struck through and record what the code says now.
+- **#244** and **#250** added a per-application message thread — the member's
+  end and ABCAC's end. That is the answer to the question §3 asks about D13:
+  with no email on a status change, a member who needs to ask about their
+  application now has somewhere to ask that is tied to the application itself
+  (`src/app/(portal)/account/applications/[id]/page.tsx`), and staff answer it
+  on the page they review it on. #250 also shifted the two citations into
+  `admin/applications/[id]/page.tsx`, both re-checked below.
+
 **Method:** code reading only. Nothing was run against production, no migration was
 applied, no member record was read or written. Where a statement depends on
 production state (an applied migration, a Vercel environment variable) it is
@@ -22,6 +40,13 @@ could not settle.
 These four facts decide whether the walkthrough in §1 is possible at all. Three
 of them depend on production state the repository cannot confirm; check them
 first, because each one turns a different part of the script into a dead end.
+
+> **The owner's side of these checks now has its own document.**
+> `docs/OWNER-PRE-TEST-CHECKLIST.md` (#247) carries the read-only SQL for each
+> fact below — catalog tables only, no member data — plus the three migrations to
+> run and the order to run them in. Its §1 is the same two-minute Save draft
+> probe described in §0.4 here, and needs no SQL. Work from that document if you
+> have database access; work from this section if you only have the portal.
 
 ### 0.1 The test account must be `account_status = 'approved'`
 
@@ -334,7 +359,7 @@ paying. Then press the same fee button again.
 (`checkout/route.ts:470`; the path itself is chosen at `:454-463`), so you land on
 **Application Status**, not the payments page. The application is still `submitted`, the fee still reads "Not
 recorded", and the three pay buttons are offered again
-(`applications/page.tsx:214-225`).
+(`applications/page.tsx:210-221`).
 **Status:** **BREAKS** — see defect **D3**. With migration 075 unapplied (§0.3),
 pressing a fee button a second time creates a **second** `payment_submissions`
 row and a **second** live Stripe session. Neither carries `expires_at`
@@ -356,17 +381,20 @@ still taken, and the webhook emails staff a refund request
 **Submitted → Under Review → Approved**, then three tiles: Fee, Documents on
 file, Est. completion.
 **Status:** **PASS** for the timeline and the chip.
-`stageIndex` (`applications/page.tsx:30-37`) maps `submitted → 0`,
-`under_review → 1`, `approved → 2`; `draft` renders a dashed "Draft — not yet
-submitted to ABCAC" box instead (`:58-63`) and `rejected` renders a red bar
-(`:67-72`). The chip tones come from `applications-status-chip.tsx:7-13`.
+`stageIndex` maps `submitted → 0`, `under_review → 1`, `approved → 2`. Since
+PR #243 it and the three stage labels live in `src/lib/application-stages.ts:87-97`
+and are shared with the staff console, so the member and the administrator read
+the same ladder; the member page's rendering is unchanged. `draft` renders a
+dashed "Draft — not yet submitted to ABCAC" box instead (`applications/page.tsx:57`)
+and `rejected` renders a red bar (`:66`). The chip tones come from
+`applications-status-chip.tsx:7-13`.
 A null status falls back to stage 0 and the chip label "Submitted", which is
 wrong for a row that was never submitted — but nothing in this flow writes a null
 status, so you should not see it.
 **Two tiles to distrust:** "Documents on file" is the member's **account-wide**
 document count repeated on every card (defect **D9**), and the fee tile reads
 "Could not check" rather than "Not recorded" when the payment read fails
-(`:187-191`) — correct, and worth seeing work.
+(`:181-188`) — correct, and worth seeing work.
 
 ### Step 13 — Admin: find the packet in the review queue
 **URL:** `/admin/applications` (staff/admin account)
@@ -374,9 +402,16 @@ document count repeated on every card (defect **D9**), and the fee tile reads
 Cert / request details with "CAC Initial Certification · Digital · N mark(s)",
 Signed, Fee (**Fee paid** / **Unpaid**), Submitted, and a status dropdown with
 Save.
+**Since PR #243 there is also a "Stage & history" column** showing the same
+three-rung ladder the member sees, plus who moved it and when
+(`admin/applications/page.tsx:205`, `:254-256`;
+`src/components/admin/application-stage-trail.tsx`). It deliberately refuses to
+draw a confident "Submitted" on a status it could not read — worth a look, since
+it is the one place in this flow that renders an unreadable state honestly by
+design.
 **Status:** **PASS**, with two caveats. Drafts are excluded (`.neq("status","draft")`,
-`admin/applications/page.tsx:56`) — correct. The member's name is a link to the
-detail page **only when the packet parses as a digital packet** (`:115`), so a
+`admin/applications/page.tsx:85`) — correct. The member's name is a link to the
+detail page **only when the packet parses as a digital packet** (`:215`), so a
 paper or legacy row has no link. And the Fee column shows "—" for
 `app_type = 'initial_certification'` (defect **D5**).
 
@@ -387,12 +422,15 @@ id, a read-only render of every form with the member's answers and the signers'
 annotations overlaid, and the outside-signer status list.
 **Status:** **PASS** for a digital packet. **BREAKS** for anything else: the page
 calls `notFound()` when `member_notes` does not parse as a digital packet
-(`[id]/page.tsx:24`), so a paper-upload row, a `cert_sync` row or a legacy
+(`[id]/page.tsx:27`), so a paper-upload row, a `cert_sync` row or a legacy
 imported application 404s here. (A paper packet that went through this workspace
 *does* parse — `submissionMode: "paper"` is still a digital packet blob — and
-renders the secure file link at `:45`.)
-**There is no field for a reviewer note on this page.** Still true after #215 —
-see the surviving half of defect **D1**.
+renders the secure file link at `:68`.)
+**There is still no `admin_notes` field on this page**, which is the surviving
+half of defect **D1**. #250 did add a message thread to it, so a reviewer can
+now write to the member from here — but that is a conversation, not the
+`admin_notes` the member's own page renders under "Note from ABCAC", and the
+two are different columns in different tables.
 
 ### Step 15 — Admin: set the status
 **What to do:** choose `under_review`, or `approved`, or `rejected`, press
@@ -413,7 +451,7 @@ call site in `src/`). See **D13**.
 ### Step 16 — Admin: write the reviewer note the member is told to read
 **URL:** `/admin/members/<memberId>` → "Application review" panel
 **What to do:** this is the **only** place `applications.admin_notes` and
-`est_completion` can be written (`member-application-review.tsx:63-75` →
+`est_completion` can be written (`member-application-review.tsx:78-87` →
 `billing-actions.ts:197-237`). Type the note, press **Save review**.
 **Expect:** "Review saved." The member then sees it as "Note from ABCAC" on
 `/account/applications` and in the workspace.
@@ -481,12 +519,21 @@ and now returns `missedWrite(...)` instead of `ok: true`
 
 1. **The reviewer note cannot be written where the decision is made.**
    `applications.admin_notes` is still writable only from `/admin/members/[id]`
-   (`member-application-review.tsx` → `billing-actions.ts:213`), not from
+   (`member-application-review.tsx:78-87` → `billing-actions.ts:231`), not from
    `/admin/applications` or `/admin/applications/[id]`. So a reviewer who rejects
    a packet in the queue has no way to attach the note that the member's own page
-   (`applications/page.tsx:70`) and the workspace
+   (`applications/page.tsx:66`) and the workspace
    (`digital-application-workspace.tsx:132`) both tell them to go and read. This
    is still live, and it is what makes step 17's rejected path read as BREAKS.
+
+   **Narrowed, not closed, by #250.** The detail page now carries the
+   application's message thread, so a reviewer who rejects a packet there can
+   tell the member why in the same visit. What they still cannot do from that
+   page is fill in the field the member's own page points them at: a thread
+   message and `admin_notes` are different columns, and the member's "Note from
+   ABCAC" block stays empty until somebody opens `/admin/members/[id]`. A
+   reviewer who writes only in the thread has told the member, and left the
+   page the member was told to read blank.
 2. **`ensureNotification`'s result is still discarded**
    (`app-status-control.tsx:52-56`), so a failed notification insert is silent.
    Much less serious now that the status write is verified first: the decision is
@@ -542,7 +589,7 @@ second *settled* intake row after the charge, which is why
 header). No code change.
 
 ### D4 — `under_review` without a payment makes two pages contradict each other and the member
-`src/components/digital-application-workspace.tsx:124-130`, `src/app/(portal)/account/applications/page.tsx:214`
+`src/components/digital-application-workspace.tsx:124-130`, `src/app/(portal)/account/applications/page.tsx:215`
 
 **What the member experiences:** on one page, "ABCAC is reviewing your packet —
 **Your fee is recorded** and staff are working through your application"; on the
@@ -553,7 +600,8 @@ no fee buttons at all.
 only `approved` or `rejected` — so `under_review` with no paid
 `payment_submission` satisfies it, and both the stage copy and the fee panel
 render. Application Status disagrees because its pay block requires
-`status === "submitted"` exactly (`:214`). This happens whenever an admin
+`status === "submitted"` exactly (`:210`, and `:207` for the payments-paused
+variant). This happens whenever an admin
 advances the status by hand, which is the normal path when payments are paused
 (§0.2), or when a fee is waived.
 
@@ -565,7 +613,7 @@ may pay a fee staff had decided to waive.
 two pages agree on which statuses may still show the fee.
 
 ### D5 — A legacy `initial_certification` packet cannot pay its fee, and the message is false
-`src/app/(portal)/account/payments/page.tsx:68`, `src/app/api/stripe/checkout/route.ts:328-330`, `src/app/(admin)/admin/applications/page.tsx:146`
+`src/app/(portal)/account/payments/page.tsx:68`, `src/app/api/stripe/checkout/route.ts:328-330`, `src/app/(admin)/admin/applications/page.tsx:246`
 
 **What the member experiences:** on a packet they have already submitted, the
 payments page says "**Submit the related form before paying this fee.** …
@@ -581,7 +629,7 @@ the codebase a lookup matches both spellings via `appTypeAliases`
 (`digital-packet-rows.ts:25-28`) precisely because imported rows carry
 `initial_certification` — the payment gates are the three places that do not. The
 admin Fee column's allow-list omits it too, while the "Needs certificate" link
-two lines above includes it (`admin/applications/page.tsx:139`).
+five lines above includes it (`admin/applications/page.tsx:241`).
 
 **How likely tomorrow:** low for a packet created by this flow, because
 `saveDigitalApplication` always writes `app_type: workflow.appType` = `"initial"`
@@ -639,7 +687,7 @@ completeness.
 `saveDigitalApplication` for `status === "submitted"`.
 
 ### D9 — "Documents on file" is an account-wide count shown per application
-`src/app/(portal)/account/applications/page.tsx:111`, `:194-197`
+`src/app/(portal)/account/applications/page.tsx:107`, `:196`
 
 **What the member experiences:** with three applications, every card claims the
 same document count — their whole account's — under a heading that reads as "for
@@ -652,22 +700,33 @@ document to an application here.
 
 **Fix shape:** relabel the tile, or count per application.
 
-### D10 — A field labelled "Internal review notes" is published to the member
-`src/components/admin/member-application-review.tsx:95`, `src/app/(portal)/account/applications/page.tsx:204-208`
+### D10 — ~~A field labelled "Internal review notes" is published to the member~~ — FIXED in #249
+`src/components/admin/member-application-review.tsx:101`, `src/app/(portal)/account/applications/page.tsx:207`
 
-**What the member experiences:** whatever staff typed as an internal note,
+**What it was:** whatever staff typed as an internal note went to the member
 verbatim, under the heading "**Note from ABCAC**" — on Application Status and in
-the workspace (`digital-application-workspace.tsx:342`).
+the workspace (`digital-application-workspace.tsx:342`). The admin control's
+label was "Admin notes" and its placeholder "Internal review notes", while the
+same column was the member-facing note. For documents and CEUs the codebase
+states the opposite convention explicitly — "it is member-facing text … the
+control renders a textarea and a preview of the notification the member would
+receive" (`src/lib/review-decision.ts:8-17`) — and the applications panel had
+neither the preview nor the right label.
 
-**Why:** the admin control's label is "Admin notes" and its placeholder is
-"Internal review notes"; the same column is the member-facing note. For documents
-and CEUs the codebase states the opposite convention explicitly — "it is
-member-facing text … the control renders a textarea and a preview of the
-notification the member would receive" (`src/lib/review-decision.ts:8-17`). The
-applications panel has no such preview and the wrong label.
+**What the code says now:** the label is "Note to the member — they read this"
+(`member-application-review.tsx:101`), the placeholder asks "What you want this
+member to read about their application", and the control renders a live preview
+headed "The member sees, under “Note from ABCAC”:" which echoes the textarea as
+it is typed and reads "— nothing, while this is empty —" when it is blank. The
+member-side headings at `account/applications/page.tsx:207` and
+`digital-application-workspace.tsx:342` are unchanged, which is what makes the
+preview's wording true. `tests/application-notes-copy-truth.test.ts` fails if the
+old label, the old placeholder or a static preview comes back.
 
-**Fix shape:** relabel to "Note to the member (they will see this)" and show the
-preview, as the document/CEU controls do.
+**What did not change:** the column. `applications.admin_notes` still has exactly
+one writer (`member-application-review.tsx` → `billing-actions.ts:231`) and is
+still shown to the member. The defect was that nobody was told; it is now
+labelled, previewed and tested.
 
 ### D11 — A failed read tells a supervisor their invitation does not exist
 `src/app/sign/application/[token]/page.tsx:15-16`
@@ -702,21 +761,44 @@ rows for one workflow could get a duplicate insert instead of a reuse.
 **Severity:** low — it needs an unusual number of packets for one workflow. Noted
 because it is silent when it happens.
 
-### D13 — "Members are emailed on changes" is false
-`src/app/(admin)/admin/applications/page.tsx:99`
+### D13 — ~~"Members are emailed on changes" is false~~ — FIXED in #249
+`src/app/(admin)/admin/applications/page.tsx:193`, `src/components/digital-application-workspace.tsx:130`
 
-**What staff experience:** they believe the member has been emailed and do not
-follow up. Nothing emails an application status change — `ensureNotification`
-writes a row in `notifications` and nothing else
-(`notification-events.ts:188-213`), and migration 005's trigger calls
-`notify_events()`, which no-ops while the Vault secrets are unset (stated at
-`app-status-control.tsx:18-21` and `notification-events.ts:11-16`). The only
-emails in this flow are the signer invitation and the Stripe receipt.
+**What it was:** staff believed the member had been emailed and did not follow
+up. Nothing emails an application status change — `ensureNotification` writes a
+row in `notifications` and nothing else (`notification-events.ts:188-213`), and
+migration 005's trigger calls `notify_events()`, which no-ops while the Vault
+secrets are unset (stated at `app-status-control.tsx:18-21` and
+`notification-events.ts:11-16`). The only emails in this flow are the signer
+invitation and the Stripe receipt. The member-facing copy made the same promise:
+"You will be notified here and by email when there is a decision"
+(`digital-application-workspace.tsx:130`).
 
-The member-facing copy makes the same promise: "You will be notified here and by
-email when there is a decision" (`digital-application-workspace.tsx:130`).
+It had also survived an edit to its own line: PR #243 extended the staff
+sentence and kept the false clause in the middle of it, which is harder to
+notice than a sentence nobody has touched.
 
-**Fix shape:** either send the email or correct both sentences.
+**What the code says now.** The staff sentence at `admin/applications/page.tsx:193`
+reads "Update certification and recertification application status. A change
+shows up in the member's portal straight away; no email is sent, so tell them
+yourself if it is urgent. The stage column shows the same ordered stages the
+member sees on their own Application Status page." The member sentence at
+`digital-application-workspace.tsx:130` reads "The decision appears on this page
+and in your notifications — check back here rather than waiting for an email."
+`tests/application-notes-copy-truth.test.ts` fails if either promise returns, and
+reads both files through a comment-blanking helper so a sentence that exists only
+in a comment cannot make it pass.
+
+**What this does not do:** it does not send the email. Both sentences are now
+true about a system that notifies in the portal only. If the owner wants the
+email, that is new work (§4 lists the SMTP/Resend settings it depends on), and
+the two sentences are what would have to change back.
+
+**Where a member asks instead.** With no email, a member who has a question
+needs somewhere to ask it. #244 added a thread tied to the application itself
+(`src/app/(portal)/account/applications/[id]/page.tsx`, migration 076), and the
+administrator answers it from the same page they review it on. That is the
+replacement for the email that was never sent, not an addition to it.
 
 ---
 
@@ -819,7 +901,7 @@ And should the limit be visible?
 
 - `npx tsc --noEmit` — clean.
 - `npx vitest run --dir tests` and `npx vitest run` (the whole suite, as CI runs
-  it) — 188 files, 3951 tests, all passing at `main` `76128ff`.
+  it) — 194 files, 4200 tests, all passing at `main` `d1bb07b`.
 - `npx next lint` — no warnings or errors.
 - Native field counts per form (`listNativeFields`): initial-general 93,
   initial-cac-supplement 195, initial-cadac-aadc-supplement 195, initial-cprs 114,
