@@ -355,7 +355,7 @@ async function main() {
       }
     }
 
-    const matchedBy = [...new Set(steps)].join("+");
+    const matchedBy = Array.from(new Set(steps)).join("+");
 
     if (pool.length > 1) {
       plan.ambiguous.push({
