@@ -157,7 +157,7 @@ export async function setCertStatus(
   // columns arrive with migration 062, and PostgREST rejects a whole statement
   // that names a column the deployed database does not have yet — so folding
   // them into the status update above would break this long-standing control
-  // on a database where 059 has not been applied. Separated and ignored on
+  // on a database where 062 has not been applied. Separated and ignored on
   // failure, the status flip always lands and the stamp is cleared as soon as
   // the migration is in place.
   if (status === "active") {
