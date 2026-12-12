@@ -31,18 +31,27 @@
 // direction also checks that the OTHER thirteen surfaces keep their ordinary
 // empty states, so one broken read cannot blanket the page in refusals.
 //
+// And the TREATMENT, not only the words. A refusal is useless in the muted
+// cell an empty state uses, because that cell is what a reader has learnt
+// means "this member has none": the two have to look different, since the
+// right reaction to each is the opposite of the other. So every table carries
+// both states — `empty` for the member who genuinely has none, `loadError` for
+// the read that did not answer — and which prop the refusal arrived in is
+// asserted at the call site, then the element the page built is rendered to
+// prove the amber is really this table's and not the banner's.
+//
 // ── Three test-design traps this file is built to avoid ─────────────────────
 // 1. PINNING OUTPUT ON A PROP. `<DataTable empty="No invoices." />` puts that
 //    string in the element's props whether or not anything prints it, and a
 //    walker that reads props cannot tell the two apart — which is how two
 //    assertions on main were green over markup that printed nothing. Every
-//    positive assertion here runs through `deepCollapsedAsync(tree, { strict:
-//    true })`, which CALLS function components and contributes nothing for one
-//    it could not call, so what it returns is text something really printed.
-//    Negative assertions use the lenient walk, which sees props too and is
-//    therefore harder to pass. The two places where a value can only ever BE a
-//    prop (a client component's array) assert on the prop deliberately and say
-//    so.
+//    positive assertion here runs through `deepCollapsedStrictAsync`, which
+//    CALLS function components and contributes nothing for one it could not
+//    call, so what it returns is text something really printed. Negative
+//    assertions use the lenient walk, which sees props too and is therefore
+//    harder to pass. The two places where a value can only ever BE a prop (a
+//    client component's array, and which of two string props a refusal was
+//    handed to) assert on the prop deliberately and say so.
 // 2. A FIXTURE THAT CANNOT FAIL. The surface table below is written out here,
 //    not read off the page, then cross-checked against the source in both
 //    directions and pinned by length — so deleting a section from page.tsx
@@ -312,6 +321,80 @@ describe("the walker can tell a string that was PRINTED from one merely passed",
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
+// 0b. THE COMPONENT ITSELF. Two empty states, told apart ON THE SCREEN.
+//
+// The page knowing the difference is only half of it: for years the refusal
+// arrived here folded into `empty`, so the right words printed in the ordinary
+// muted empty-state cell and nothing but the page-level banner said otherwise.
+// ═══════════════════════════════════════════════════════════════════════════
+
+/** The one cell a table with no rows renders, as the element it really is. */
+const emptyCell = (node: unknown) => {
+  const hit = findElement(node, "td");
+  expect(hit, "a table with no rows rendered no cell at all").toBeTruthy();
+  return hit!.props as { className?: unknown; colSpan?: unknown; children?: unknown };
+};
+
+describe("DataTable tells a failed read from an empty table", () => {
+  const head = ["Credential", "Number"];
+  const REFUSED = "Certifications could not be read just now, so nothing is listed here.";
+  const ORDINARY = "No certifications issued.";
+  const ROWS = [["CAC", "CAC-0000"]];
+
+  it("puts the refusal where the empty state would have gone, in the amber palette", async () => {
+    const tree = DataTable({ head, rows: [], empty: ORDINARY, loadError: REFUSED });
+    const cell = emptyCell(tree);
+    expect(cell.children).toBe(REFUSED);
+    expect(String(cell.className)).toContain(AMBER_FAULT);
+    expect(cell.colSpan).toBe(head.length);
+    // And the ordinary copy is nowhere: the component RAN, so the strict walk
+    // is exactly what it printed, and `empty` stayed a prop.
+    const printed = await deepCollapsedStrictAsync(tree);
+    expect(printed).toContain(REFUSED);
+    expect(printed).not.toContain(ORDINARY);
+  });
+
+  it("prints the ordinary empty state, in no amber at all, when nothing failed", async () => {
+    // The over-firing twin. A genuinely empty table is a fact about the member
+    // that staff act on, and dressing it as a load fault is the opposite error
+    // — it sends somebody to reload a page that is already telling the truth.
+    const tree = DataTable({ head, rows: [], empty: ORDINARY });
+    const cell = emptyCell(tree);
+    expect(cell.children).toBe(ORDINARY);
+    expect(String(cell.className)).toContain("text-muted");
+    expect(String(cell.className)).not.toContain("amber");
+    expect(await deepCollapsedStrictAsync(tree)).not.toContain("amber");
+  });
+
+  it("reads an explicit null loadError exactly as an absent one", async () => {
+    // `unreadableNotice` answers null when the read answered, and null is what
+    // every one of the sixteen call sites passes on the happy path.
+    const tree = DataTable({ head, rows: [], empty: ORDINARY, loadError: null });
+    expect(emptyCell(tree).children).toBe(ORDINARY);
+    expect(await deepCollapsedStrictAsync(tree)).not.toContain(AMBER_FAULT);
+  });
+
+  it("shows the ROWS when there are rows — loadError replaces the empty state, not the data", async () => {
+    const tree = DataTable({ head, rows: ROWS, empty: ORDINARY, loadError: REFUSED });
+    const printed = await deepCollapsedStrictAsync(tree);
+    expect(printed).toContain("CAC-0000");
+    expect(printed).not.toContain(REFUSED);
+    expect(printed).not.toContain(ORDINARY);
+  });
+
+  it("keeps both states in its type, so a table cannot be added with only one", () => {
+    const source = blankComments(
+      readFileSync(path.join(ROOT, "src/components/admin/member-detail-section.tsx"), "utf8"),
+    );
+    // `empty` required and unchanged; `loadError` optional, nullable, and the
+    // same prop name and palette as components/admin/member-list-table.tsx.
+    expect(source).toContain("empty: string;");
+    expect(source).toContain("loadError?: string | null;");
+    expect(source).toContain(AMBER_FAULT);
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
 // 1. EVERY SURFACE, BOTH DIRECTIONS.
 // ═══════════════════════════════════════════════════════════════════════════
 
@@ -356,42 +439,128 @@ describe("the surface table is the page's, not this file's idea of it", () => {
     expect(new Set(ALL_COPIES).size).toBe(16);
   });
 
-  it("source → fixture: every guarded empty state in the page is a fixture row", () => {
-    const calls = Array.from(
-      pageSource().matchAll(/emptyStateText\(\s*unreadable,\s*([^,]+),\s*"([^"]+)"/g),
-      (m) => ({ key: m[1].trim(), copy: m[2] }),
+  it("source → fixture: every table's two states are a fixture row", () => {
+    // The pair is pinned ADJACENT and in that order, because the two halves of
+    // one decision have to be readable together at the call site: `loadError`
+    // is what the table says when the read did not answer, `empty` what it
+    // says when it answered and found nothing.
+    const pairs = Array.from(
+      pageSource().matchAll(
+        /loadError=\{unreadableNotice\(unreadable, "([a-z_:]+)"\)\}\s*\n\s*empty="([^"]+)"/g,
+      ),
+      (m) => ({ key: m[1], copy: m[2] }),
     );
-    // 16 table copies, plus the activity feed's, whose key is a list of ten.
-    expect(calls).toHaveLength(17);
-    const literal = calls.filter((c) => c.key.startsWith('"'));
-    expect(literal).toHaveLength(16);
-    for (const call of literal) {
-      const table = call.key.replace(/"/g, "").split(":")[0];
+    expect(pairs).toHaveLength(16);
+    for (const pair of pairs) {
+      const table = pair.key.split(":")[0];
       const row = SURFACES.find((s) => s.table === table);
       expect(row, `source names ${table}, which is not in SURFACES`).toBeTruthy();
-      expect(row!.copies).toContain(call.copy);
+      expect(row!.copies).toContain(pair.copy);
     }
-    // The feed's sources are a named list, not a single table.
-    expect(calls.some((c) => c.key === "ACTIVITY_SOURCES")).toBe(true);
+    // The activity feed is the one surface that is NOT a DataTable: its
+    // component takes a single string and has no second state to carry, so it
+    // keeps `emptyStateText`, and it is the ONLY remaining caller on the page.
+    const folded = Array.from(
+      pageSource().matchAll(/emptyStateText\(\s*unreadable,\s*([^,]+),\s*"([^"]+)"/g),
+      (m) => m[1].trim(),
+    );
+    expect(folded).toEqual(["ACTIVITY_SOURCES"]);
   });
 
-  it("fixture → source: every fixture copy is actually wired through the guard", () => {
+  it("fixture → source: every fixture copy is wired beside its own read's refusal", () => {
     const source = pageSource();
     for (const { table, copies } of SURFACES) {
       for (const copy of copies) {
         expect(source).toMatch(
           new RegExp(
-            `emptyStateText\\(unreadable, "${table}(?::\\w+)?", "${copy.replace(/\./g, "\\.")}"\\)`,
+            `loadError=\\{unreadableNotice\\(unreadable, "${table}(?::\\w+)?"\\)\\}\\s*\\n\\s*`
+              + `empty="${copy.replace(/\./g, "\\.")}"`,
           ),
         );
       }
     }
   });
 
-  it("no empty state is still a bare string literal", () => {
-    // `empty="No invoices."` is the unguarded form. Every one must go through
-    // the helper that consults the read first.
-    expect(pageSource()).not.toMatch(/empty="/);
+  it("no table carries an `empty` without a `loadError` beside it", () => {
+    // WHAT THIS REPLACES, and why it is not a weaker claim. The old assertion
+    // was `not.toMatch(/empty="/)`: with the refusal folded into `empty=`
+    // through `emptyStateText`, a bare `empty="No invoices."` was by
+    // definition a read nobody had consulted. The guard has MOVED to the other
+    // prop — `empty` is now always the ordinary copy and a bare literal is
+    // CORRECT there — so the thing that must not happen is a table with no
+    // `loadError` at all. Pinned per element, so a seventeenth table added
+    // without one fails here rather than shipping a muted empty state over an
+    // unreadable surface.
+    const source = pageSource();
+    const blocks = source.split("<DataTable").slice(1);
+    expect(blocks).toHaveLength(16);
+    for (const block of blocks) {
+      // The element's own closing `/>`: the only one alone on its line, which
+      // the nested `<StatusBadge … />` cells are not.
+      const end = block.search(/\n[ \t]*\/>/);
+      expect(end, `a <DataTable is never closed: ${block.slice(0, 120)}`).toBeGreaterThan(-1);
+      const props = block.slice(0, end);
+      expect(props, `a DataTable without a loadError: ${props}`).toContain(
+        "loadError={unreadableNotice(unreadable, ",
+      );
+      expect(props, `a DataTable without an empty: ${props}`).toMatch(/empty="/);
+    }
+    // And none of them hides the refusal in the empty slot any more.
+    expect(source).not.toMatch(/empty=\{emptyStateText/);
+  });
+});
+
+/**
+ * Every `<DataTable>` element in a rendered page tree, with its props.
+ *
+ * ASSERTED ON THE PROPS, DELIBERATELY — the second of the two places in this
+ * file that does, and for the same reason the first does. What a reader SEES is
+ * covered by the strict walk; the question here is WHICH PROP the refusal
+ * arrived in, and that distinction exists only at the call site. `empty` and
+ * `loadError` are both strings on the same element, a page that put the refusal
+ * in `empty` would print the identical words in the ordinary muted cell, and no
+ * walk over printed text can tell those two pages apart until the treatment is
+ * examined — which the test below then does, by rendering the element it found.
+ *
+ * `findElement` in the shared helper returns ONE element; the page has sixteen,
+ * so the collection is local to this file.
+ */
+function dataTableProps(
+  node: unknown,
+  out: Record<string, unknown>[] = [],
+  depth = 0,
+): Record<string, unknown>[] {
+  if (depth > 60 || node == null || typeof node !== "object") return out;
+  if (Array.isArray(node)) {
+    for (const child of node) dataTableProps(child, out, depth + 1);
+    return out;
+  }
+  const element = node as { type?: unknown; props?: Record<string, unknown> };
+  if (element.type === DataTable && element.props) {
+    out.push(element.props);
+    return out;
+  }
+  if (element.props) {
+    for (const value of Object.values(element.props)) dataTableProps(value, out, depth + 1);
+    return out;
+  }
+  for (const value of Object.values(node as Record<string, unknown>)) {
+    if (typeof value !== "function") dataTableProps(value, out, depth + 1);
+  }
+  return out;
+}
+
+/** The tables whose ordinary copy belongs to one surface. */
+const tablesFor = (all: Record<string, unknown>[], copies: string[]) =>
+  all.filter((props) => copies.includes(props.empty as string));
+
+describe("the element collector finds the page's tables", () => {
+  it("finds all sixteen, each with both states", async () => {
+    // Without this the prop assertions below could pass by finding nothing.
+    const tables = dataTableProps(await render());
+    expect(tables).toHaveLength(16);
+    for (const props of tables) expect(typeof props.empty).toBe("string");
+    expect(new Set(tables.map((p) => p.empty as string)).size).toBe(16);
   });
 });
 
@@ -404,8 +573,11 @@ describe.each(SURFACES)("$table — the read FAILED", ({ table, copies }) => {
   });
 
   it("prints none of its ordinary empty-state copy", async () => {
-    // The lenient walk: props included, so a string lingering in markup that
-    // is never printed still fails this.
+    // The lenient walk, which falls back to PROPS for anything it cannot
+    // render — so a copy lingering in the markup of a client component that
+    // never ran still fails this. `DataTable` itself is a plain function and
+    // does render, so its own `empty` prop is correctly invisible here; that
+    // the page now always passes it is pinned on the props directly, below.
     const text = await anywhere(failing(table));
     for (const copy of copies) expect(text).not.toContain(copy);
   });
@@ -424,6 +596,40 @@ describe.each(SURFACES)("$table — the read FAILED", ({ table, copies }) => {
     const text = await seen(failing(table));
     expect(text).toContain(BANNER);
     expect(text).toContain(surfaceLabel(table));
+  });
+
+  it("hands the refusal to `loadError`, not disguised as the empty state", async () => {
+    const mine = tablesFor(dataTableProps(await render(failing(table))), copies);
+    expect(mine, `no table on the page carries ${copies.join(" / ")}`).toHaveLength(copies.length);
+    for (const props of mine) {
+      expect(props.loadError as string).toContain(REFUSAL);
+      expect(props.loadError as string).toContain(NOT_A_CLAIM);
+      // And the ordinary copy is still there, unchanged, for the reload that
+      // works: this prop never carried the refusal and never loses its own.
+      expect(copies).toContain(props.empty as string);
+    }
+  });
+
+  it("prints that refusal in the load-fault palette, where the empty cell was", async () => {
+    // The element the PAGE built, rendered on its own, so the amber found here
+    // is this table's own and not the page-level banner's.
+    for (const props of tablesFor(dataTableProps(await render(failing(table))), copies)) {
+      const printed = await deepCollapsedStrictAsync(DataTable(props as never));
+      expect(printed).toContain(AMBER_FAULT);
+      expect(printed).toContain(REFUSAL);
+      expect(printed).not.toContain(props.empty as string);
+    }
+  });
+
+  it("leaves every OTHER table's loadError null, which is the 'say the ordinary thing' signal", async () => {
+    // The over-firing guard one level below the page-wide one above: not just
+    // "the other thirteen still print their copy", but "nothing was handed a
+    // refusal it had no read to justify".
+    const tables = dataTableProps(await render(failing(table)));
+    for (const props of tables) {
+      if (copies.includes(props.empty as string)) continue;
+      expect(props.loadError, `${String(props.empty)} was refused too`).toBeNull();
+    }
   });
 
   it("leaks no Postgres text to the staff screen, and logs the real reason", async () => {
@@ -456,6 +662,22 @@ describe("every table readable and genuinely EMPTY", () => {
     expect(text).toContain("Nothing due — this member is all caught up.");
     expect(text).toContain("No documents on file for this member yet.");
     expect(text).toContain("No recorded activity for this member.");
+  });
+
+  it("hands no table a loadError, so all sixteen say the ordinary thing", async () => {
+    const tables = dataTableProps(await render());
+    expect(tables).toHaveLength(16);
+    for (const props of tables) {
+      expect(props.loadError, `${String(props.empty)} was refused`).toBeNull();
+    }
+  });
+
+  it("prints each table's ordinary empty state with none of the fault palette", async () => {
+    for (const props of dataTableProps(await render())) {
+      const printed = await deepCollapsedStrictAsync(DataTable(props as never));
+      expect(printed).toContain(props.empty as string);
+      expect(printed).not.toContain(AMBER_FAULT);
+    }
   });
 
   it("logs nothing, because nothing failed", async () => {

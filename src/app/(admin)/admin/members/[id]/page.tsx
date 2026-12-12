@@ -307,6 +307,18 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
   /** The page-level banner, or null when everything answered. */
   const pageLoadNotice = unreadableBanner(unreadable);
 
+  // HOW A SECTION CONSUMES THAT LIST. Every table below passes BOTH states:
+  // `empty` is the ordinary copy for a member who genuinely has none, and
+  // `loadError={unreadableNotice(unreadable, key)}` is the refusal for a read
+  // that did not answer — null when it answered, which is DataTable's "say the
+  // ordinary thing" signal. The refusal used to be handed down disguised as
+  // `empty`, which put the right words in the wrong treatment: a reader saw
+  // the ordinary muted empty-state cell and had only the banner at the top of
+  // the page to tell them otherwise. It is amber now, where the empty state
+  // would have been, because the right reaction to each is the opposite of the
+  // other. `emptyStateText` remains for the activity feed, whose component
+  // takes one string and no second state.
+
   /** The member's own logged hours are not facts when `ceu_records` failed. */
   const ceuHoursUnreadable = cannotRead("ceu_records");
   /**
@@ -771,7 +783,8 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
             e.is_current ? "Present" : fmt(e.end_date),
             e.is_current ? "Yes" : "No",
           ])}
-          empty={emptyStateText(unreadable, "employment_records", "No employment records.")}
+          loadError={unreadableNotice(unreadable, "employment_records")}
+          empty="No employment records."
         />
         <div className="mt-4">
           <MemberEmploymentManage memberId={memberId} rows={employment as any[]} />
@@ -791,7 +804,8 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
             c.sync_enabled ? "On" : "Off",
             <StatusBadge key="s" status={c.status} />,
           ])}
-          empty={emptyStateText(unreadable, "certifications", "No certifications issued.")}
+          loadError={unreadableNotice(unreadable, "certifications")}
+          empty="No certifications issued."
         />
         <div className="mt-4">
           <div className="mb-2 text-sm font-semibold">Issue a certification to this member</div>
@@ -824,7 +838,8 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
             fmt(c.expiration_date),
             c.doc_path ? <ViewFileButton key="v" bucket="member-documents" path={c.doc_path} /> : "—",
           ])}
-          empty={emptyStateText(unreadable, "other_certifications", "No other certifications recorded.")}
+          loadError={unreadableNotice(unreadable, "other_certifications")}
+          empty="No other certifications recorded."
         />
         <div className="mt-4">
           {/* "No certifications recorded yet. Add one below." — the same claim,
@@ -940,7 +955,8 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
             <StatusBadge key="s" status={r.status} />,
             <ReviewActions key="a" table="ceu_records" id={r.id} status={r.status} memberId={memberId} courseName={r.course_name} hours={r.hours} />,
           ])}
-          empty={emptyStateText(unreadable, "ceu_records", "No CEU records.")}
+          loadError={unreadableNotice(unreadable, "ceu_records")}
+          empty="No CEU records."
         />
       </MemberDetailSection>
 
@@ -957,7 +973,8 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
             d.file_path ? <ViewFileButton key="v" bucket="member-documents" path={d.file_path} label={d.file_name || "View"} /> : "—",
             <ReviewActions key="a" table="documents" id={d.id} status={d.status} memberId={d.member_id ?? memberId} documentType={d.document_type} fileName={d.file_name} />,
           ])}
-          empty={emptyStateText(unreadable, "documents", "No documents uploaded.")}
+          loadError={unreadableNotice(unreadable, "documents")}
+          empty="No documents uploaded."
         />
         <div className="mt-4">
           <div className="mb-2 text-sm font-semibold">Open document requests</div>
@@ -969,7 +986,8 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
               fmt(r.created_at),
               <StatusBadge key="s" status={r.status} />,
             ])}
-            empty={emptyStateText(unreadable, "document_requests", "No document requests.")}
+            loadError={unreadableNotice(unreadable, "document_requests")}
+            empty="No document requests."
           />
         </div>
         <div className="mt-4">
@@ -991,7 +1009,8 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
             <StatusBadge key="s" status={a.status} />,
             <AppStatusControl key="a" id={a.id} status={a.status} memberId={memberId} appType={a.app_type} />,
           ])}
-          empty={emptyStateText(unreadable, "applications", "No applications submitted.")}
+          loadError={unreadableNotice(unreadable, "applications")}
+          empty="No applications submitted."
         />
         <div className="mt-4">
           <div className="mb-2 text-sm font-semibold">Set reviewer notes &amp; estimated completion</div>
@@ -1013,7 +1032,8 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
                 days === null ? "—" : days < 0 ? "Expired" : `${days}d${days <= 90 ? " (renew soon)" : ""}`;
               return [c.cert_type ?? "—", c.cert_number ?? "—", fmt(c.expiration_date), label];
             })}
-          empty={emptyStateText(unreadable, "certifications", "No active certifications to renew.")}
+          loadError={unreadableNotice(unreadable, "certifications")}
+          empty="No active certifications to renew."
         />
       </MemberDetailSection>
 
@@ -1030,7 +1050,8 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
             s.end_date ? fmt(s.end_date) : "Present",
             <StatusBadge key="s" status={s.status} />,
           ])}
-          empty={emptyStateText(unreadable, "supervision_records", "No supervision provided.")}
+          loadError={unreadableNotice(unreadable, "supervision_records")}
+          empty="No supervision provided."
         />
         <div className="mb-2 mt-6 text-sm font-semibold">As supervisee</div>
         <DataTable
@@ -1048,7 +1069,8 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
               <StatusBadge key="s" status={s.status} />,
             ];
           })}
-          empty={emptyStateText(unreadable, "supervision_records:supervisee", "Not recorded as a supervisee.")}
+          loadError={unreadableNotice(unreadable, "supervision_records:supervisee")}
+          empty="Not recorded as a supervisee."
         />
         <div className="mt-6">
           <div className="mb-2 text-sm font-semibold">Manage supervision (as supervisor) &amp; link supervisees</div>
@@ -1079,7 +1101,8 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
             <StatusBadge key="s" status={r.status} />,
             <RequestReviewActions key="a" table="name_change_requests" id={r.id} status={r.status} />,
           ])}
-          empty={emptyStateText(unreadable, "name_change_requests", "No name change requests.")}
+          loadError={unreadableNotice(unreadable, "name_change_requests")}
+          empty="No name change requests."
         />
       </MemberDetailSection>
 
@@ -1094,7 +1117,8 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
             <StatusBadge key="s" status={r.status} />,
             <RequestReviewActions key="a" table="verification_requests" id={r.id} status={r.status} />,
           ])}
-          empty={emptyStateText(unreadable, "verification_requests", "No verification requests.")}
+          loadError={unreadableNotice(unreadable, "verification_requests")}
+          empty="No verification requests."
         />
       </MemberDetailSection>
 
@@ -1110,7 +1134,8 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
             <StatusBadge key="s" status={r.status} />,
             <RequestReviewActions key="a" table="reciprocity_requests" id={r.id} status={r.status} />,
           ])}
-          empty={emptyStateText(unreadable, "reciprocity_requests", "No reciprocity requests.")}
+          loadError={unreadableNotice(unreadable, "reciprocity_requests")}
+          empty="No reciprocity requests."
         />
       </MemberDetailSection>
 
@@ -1154,7 +1179,8 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
             m.body ?? "—",
             m.is_read ? "Read" : "Unread",
           ])}
-          empty={emptyStateText(unreadable, "messages", "No messages.")}
+          loadError={unreadableNotice(unreadable, "messages")}
+          empty="No messages."
         />
         <div className="mt-4">
           <div className="mb-2 text-sm font-semibold">Send a message to this member</div>
@@ -1174,7 +1200,8 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
             inv.paid_at ? fmt(inv.paid_at) : "—",
             <StatusBadge key="s" status={inv.status} />,
           ])}
-          empty={emptyStateText(unreadable, "invoices", "No invoices.")}
+          loadError={unreadableNotice(unreadable, "invoices")}
+          empty="No invoices."
         />
         <div className="mt-4">
           <div className="mb-2 text-sm font-semibold">Create an invoice for this member</div>
@@ -1212,7 +1239,8 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
             <StatusBadge key="s" status={p.status} />,
             fmt(p.created_at),
           ])}
-          empty={emptyStateText(unreadable, "payments", "No payments recorded.")}
+          loadError={unreadableNotice(unreadable, "payments")}
+          empty="No payments recorded."
         />
       </MemberDetailSection>
     </>
