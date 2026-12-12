@@ -556,18 +556,28 @@ describe("automation config and the content facts", () => {
 describe("the browser-client write sites, read as source", () => {
   const read = (p: string) => readFileSync(path.join(__dirname, "..", p), "utf8");
 
-  it("app-status-control checks the row count before the notification and the audit row", () => {
-    const src = read("src/components/admin/app-status-control.tsx");
+  it("the application decision checks the row count before the notification and the audit row", () => {
+    // The sequence moved out of the component and into src/lib/application-
+    // decision.ts (`decideApplication`), so that the ORDER could be tested
+    // against a client rather than only read — tests/application-decision.ts
+    // pins it both ways. The order itself is asserted here as it always was.
+    const src = read("src/lib/application-decision.ts");
     const guard = src.indexOf("if (!writeLanded(changed))");
     // The CALL, not the import line at the top of the file.
     const notify = src.indexOf("await ensureNotification(");
-    const audit = src.indexOf("admin_audit_log");
+    // The insert, not the audit row BUILDER, which is a pure function defined
+    // above the write and says nothing about when it runs.
+    const audit = src.indexOf('from("admin_audit_log")');
     expect(guard).toBeGreaterThan(-1);
     expect(notify).toBeGreaterThan(guard);
     expect(audit).toBeGreaterThan(guard);
-    expect(src).toContain("ADMIN_WRITE_MISSED");
-    // Still gated: the wrapper form from admin-capabilities.tsx is untouched.
-    expect(src).toContain("const canWrite = useCanWrite();");
+
+    // The control still shows the missed-write sentence for the branch above,
+    // and is still gated: the wrapper form from admin-capabilities.tsx is
+    // untouched.
+    const control = read("src/components/admin/app-status-control.tsx");
+    expect(control).toContain("ADMIN_WRITE_MISSED");
+    expect(control).toContain("const canWrite = useCanWrite();");
   });
 
   it("fulfill-request-button says so instead of refreshing as if the request closed", () => {
