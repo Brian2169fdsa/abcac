@@ -50,6 +50,7 @@ import { makeClient, writesLand, type FakeClient, type Op, type QueryResult } fr
 import { blankComments } from "./helpers/supabase-queries";
 import { REGISTRY } from "@/lib/automation/registry";
 import { isRealStripeReference } from "@/lib/figures";
+import { adminActionMessage } from "@/lib/admin-action-error";
 
 function client(map: (t: string, op: Op) => QueryResult): FakeClient {
   return makeClient({ id: "admin" }, writesLand(map));
@@ -294,5 +295,39 @@ describe("the source uses the shared rule, not a local prefix list", () => {
   it("binds the invoices read's error rather than dropping it", () => {
     expect(SOURCE).toContain("error: beforeError");
     expect(SOURCE).toContain('"read_failed"');
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 5. WHAT STAFF ARE TOLD
+// ═══════════════════════════════════════════════════════════════════════════
+//
+// `read_failed` is a new token, and dispatch hands these to
+// `adminActionMessage`. tests/admin-action-token-copy.test.ts already requires
+// a sentence for every token reachable from src/ — this pins what the sentence
+// has to SAY, which that inventory check cannot.
+
+describe("the sentence staff read when the database did not answer", () => {
+  it("exists, so the run is not reported as a bare token", () => {
+    expect(adminActionMessage("read_failed")).not.toContain("read_failed");
+  });
+
+  it("never claims the record is missing — nobody knows whether it is", () => {
+    const text = adminActionMessage("read_failed").toLowerCase();
+    for (const wrong of ["no longer there", "deleted", "does not exist", "was removed"]) {
+      expect(text, wrong).not.toContain(wrong);
+    }
+  });
+
+  it("says nothing was written, and is not the same sentence as not_found", () => {
+    const text = adminActionMessage("read_failed");
+    expect(text.toLowerCase()).toContain("nothing was written");
+    expect(text).not.toBe(adminActionMessage("not_found"));
+  });
+
+  it("leaks no Postgres detail — the sentence is fixed copy, not the error", () => {
+    const text = adminActionMessage("read_failed");
+    expect(text).not.toContain("relation");
+    expect(text).not.toMatch(/\b\d{5}\b/);
   });
 });
