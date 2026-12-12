@@ -115,6 +115,29 @@ describe("POST /api/stripe/invoice-checkout", () => {
     expect(await res.json()).toEqual({ error: "already_paid" });
   });
 
+  // A staff-closed invoice is not owed (/account/invoices leaves it out of
+  // "amount due"), so it must never produce a payable Checkout session.
+  for (const status of ["void", "voided", "canceled", "cancelled", "refunded", "VOID", " Void "]) {
+    it(`returns 409 invoice_not_payable for a ${JSON.stringify(status)} invoice`, async () => {
+      adminClient = fakeAdmin({ ...INVOICE, status });
+      const res = await POST(req({ invoice_id: "inv-1" }));
+      expect(res.status).toBe(409);
+      expect(await res.json()).toEqual({ error: "invoice_not_payable" });
+      expect(sessionsCreate).not.toHaveBeenCalled();
+    });
+  }
+
+  it("still allows payment of an open / unpaid / overdue invoice", async () => {
+    for (const status of ["open", "unpaid", "overdue", null]) {
+      vi.clearAllMocks();
+      sessionsCreate.mockResolvedValue({ id: "cs_invoice", url: "https://stripe.test/inv-session" });
+      adminClient = fakeAdmin({ ...INVOICE, status });
+      const res = await POST(req({ invoice_id: "inv-1" }));
+      expect(res.status).toBe(200);
+      expect(sessionsCreate).toHaveBeenCalled();
+    }
+  });
+
   it("builds a session with the invoice amount and metadata", async () => {
     const res = await POST(req({ invoice_id: "inv-1" }));
     expect(res.status).toBe(200);

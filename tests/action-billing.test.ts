@@ -22,11 +22,28 @@ beforeEach(() => {
   revalidatePath.mockClear();
 });
 
-function setup(opts: { user: { id: string } | null; callerRole: string | null; adminResult?: ResultFor }) {
+/**
+ * `invoiceStatus` is what the invoice-status pre-read (added for the voided
+ * invoice guard) sees: a status string, or null for "no such invoice for this
+ * member". It defaults to "unpaid" — an open, editable, payable invoice.
+ */
+function setup(opts: {
+  user: { id: string } | null;
+  callerRole: string | null;
+  adminResult?: ResultFor;
+  invoiceStatus?: string | null;
+}) {
   serverRef.current = makeClient(opts.user, (table) =>
     table === "profiles" ? { data: { portal_role: opts.callerRole } } : { data: null },
   );
-  adminRef.current = makeClient(opts.user, opts.adminResult ?? (() => ({ data: null })));
+  const invoiceStatus = opts.invoiceStatus === undefined ? "unpaid" : opts.invoiceStatus;
+  const custom = opts.adminResult;
+  adminRef.current = makeClient(opts.user, (table, op) => {
+    if (table === "invoices" && op === "select") {
+      return { data: invoiceStatus === null ? null : { status: invoiceStatus } };
+    }
+    return custom ? custom(table, op) : { data: null };
+  });
 }
 
 describe("setInvoiceStatus", () => {
@@ -75,6 +92,36 @@ describe("setInvoiceStatus", () => {
     setup({ user: { id: "admin1" }, callerRole: "admin", adminResult });
     expect(await setInvoiceStatus("m1", "i1", "paid")).toEqual({ ok: false, error: "nope" });
   });
+
+  it("returns invoice_not_found when the invoice is not this member's", async () => {
+    setup({ user: { id: "admin1" }, callerRole: "admin", invoiceStatus: null });
+    expect(await setInvoiceStatus("m1", "i1", "paid")).toEqual({ ok: false, error: "invoice_not_found" });
+    expect(adminRef.current!.callsFor("invoices", "update")).toHaveLength(0);
+  });
+
+  // A closed-out invoice must never be resurrected as money the office took.
+  for (const closed of ["void", "voided", "canceled", "cancelled", "refunded", "VOID"]) {
+    it(`refuses marking a ${closed} invoice paid`, async () => {
+      setup({ user: { id: "admin1" }, callerRole: "admin", invoiceStatus: closed });
+      expect(await setInvoiceStatus("m1", "i1", "paid")).toEqual({ ok: false, error: "invoice_not_payable" });
+      expect(adminRef.current!.callsFor("invoices", "update")).toHaveLength(0);
+      expect(revalidatePath).not.toHaveBeenCalled();
+    });
+  }
+
+  it("still lets admin reopen a voided invoice as unpaid", async () => {
+    setup({ user: { id: "admin1" }, callerRole: "admin", invoiceStatus: "void" });
+    expect(await setInvoiceStatus("m1", "i1", "unpaid")).toEqual({ ok: true });
+    const upd = adminRef.current!.callsFor("invoices", "update")[0];
+    expect((upd.payload as Record<string, unknown>).status).toBe("unpaid");
+    expect((upd.payload as Record<string, unknown>).paid_at).toBeNull();
+  });
+
+  it("still lets admin void an unpaid invoice", async () => {
+    setup({ user: { id: "admin1" }, callerRole: "admin", invoiceStatus: "unpaid" });
+    expect(await setInvoiceStatus("m1", "i1", "void")).toEqual({ ok: true });
+    expect(adminRef.current!.callsFor("invoices", "update")).toHaveLength(1);
+  });
 });
 
 describe("updateInvoice", () => {
@@ -104,6 +151,20 @@ describe("updateInvoice", () => {
     const audit = adminRef.current!.callsFor("admin_audit_log", "insert")[0];
     expect(audit.payload).toMatchObject({ action: "invoice_updated" });
   });
+
+  it("returns invoice_not_found when the invoice is not this member's", async () => {
+    setup({ user: { id: "admin1" }, callerRole: "admin", invoiceStatus: null });
+    expect(await updateInvoice("m1", "i1", { amount: 10 })).toEqual({ ok: false, error: "invoice_not_found" });
+    expect(adminRef.current!.callsFor("invoices", "update")).toHaveLength(0);
+  });
+
+  for (const closed of ["void", "cancelled", "refunded"]) {
+    it(`refuses re-pricing a ${closed} invoice`, async () => {
+      setup({ user: { id: "admin1" }, callerRole: "admin", invoiceStatus: closed });
+      expect(await updateInvoice("m1", "i1", { amount: 10 })).toEqual({ ok: false, error: "invoice_not_payable" });
+      expect(adminRef.current!.callsFor("invoices", "update")).toHaveLength(0);
+    });
+  }
 });
 
 describe("setApplicationReview", () => {
