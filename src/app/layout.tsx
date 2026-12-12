@@ -1,20 +1,30 @@
 import type { Metadata } from "next";
-import { Poppins, Inter } from "next/font/google";
+import localFont from "next/font/local";
 import "./globals.css";
 import { ChangeRequestWidgetAuto } from "@/components/change-request/change-request-widget-auto";
 
-const poppins = Poppins({
-  subsets: ["latin"],
+// Read off disk, never off the network. `next/font/google` fetched the font CSS
+// from Google during `next build`, so a throttled response failed the build with
+// a null-regex TypeError inside the loader — see src/app/fonts/README.md. These
+// are the same faces (latin subsets of Poppins v24 and Inter v21), vendored.
+const poppins = localFont({
+  src: [
+    { path: "./fonts/poppins-latin-400.woff2", weight: "400", style: "normal" },
+    { path: "./fonts/poppins-latin-500.woff2", weight: "500", style: "normal" },
+    { path: "./fonts/poppins-latin-600.woff2", weight: "600", style: "normal" },
+    { path: "./fonts/poppins-latin-700.woff2", weight: "700", style: "normal" },
+  ],
   display: "swap",
   variable: "--font-display",
-  weight: ["400", "500", "600", "700"],
 });
 
-const inter = Inter({
-  subsets: ["latin"],
+// One file, not three: Inter v21 is a variable font, so Google serves a single
+// latin file spanning the weight axis and returns the identical URL for 400, 500
+// and 600. The range keeps all three weights working.
+const inter = localFont({
+  src: [{ path: "./fonts/inter-latin-variable.woff2", weight: "400 600", style: "normal" }],
   display: "swap",
   variable: "--font-body",
-  weight: ["400", "500", "600"],
 });
 
 const defaultTitle = "ABCAC — Arizona Board for Certification of Addiction Counselors";
