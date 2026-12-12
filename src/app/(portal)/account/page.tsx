@@ -17,6 +17,7 @@ import { TaskRail } from "@/components/agent/task-rail";
 import { buildMemberPlan, type AccountStatus } from "@/lib/member-plan";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { computeCompliance, requirementsFromSchedule, CeuLike } from "@/lib/ceu-compliance";
+import { countOutstandingRequiredDocuments, type ChecklistDocument } from "@/lib/document-checklist";
 import { type CertSchedule, findScheduleFor, computeDueFromExpiration } from "@/lib/schedules";
 import { isAdminRole } from "@/lib/auth/roles";
 import { agentWorkspaceEnabled, paymentsEnabled } from "@/lib/feature-flags";
@@ -99,6 +100,9 @@ export default async function AccountPage() {
   let memberTasks: MemberTask[] = [];
   let unreadMessages = 0;
   let openDocRequests = 0;
+  // Uploaded documents, for the required-documents checklist (same source the
+  // Documents page reads, so the two cannot disagree).
+  let uploadedDocuments: ChecklistDocument[] = [];
   let backendReady = true;
 
   if (userId) {
@@ -113,6 +117,7 @@ export default async function AccountPage() {
         { data: apps },
         { count: msgCount },
         { count: docCount },
+        { data: docRows },
       ] = await Promise.all([
         supabase.from("certifications").select("*").eq("member_id", userId),
         supabase.from("payments").select("*").eq("member_id", userId).order("created_at", { ascending: false }),
@@ -127,6 +132,7 @@ export default async function AccountPage() {
           .order("submitted_at", { ascending: false }),
         supabase.from("messages").select("*", { count: "exact", head: true }).eq("member_id", userId).eq("is_read", false).neq("sender_role", "member"),
         supabase.from("document_requests").select("*", { count: "exact", head: true }).eq("member_id", userId).eq("status", "open"),
+        supabase.from("documents").select("document_type,status").eq("member_id", userId),
       ]);
       certifications = (certs as Certification[]) ?? [];
       payments = (pays as Payment[]) ?? [];
@@ -160,6 +166,7 @@ export default async function AccountPage() {
       }
       unreadMessages = msgCount ?? 0;
       openDocRequests = docCount ?? 0;
+      uploadedDocuments = (docRows as ChecklistDocument[]) ?? [];
     } catch {
       backendReady = false;
     }
@@ -261,6 +268,14 @@ export default async function AccountPage() {
         : c.expiration_date ?? null;
     return { cert_type: c.cert_type, status: c.status, expiration_date: nextDue };
   });
+  // The real checklist, by the credential on the member's latest application —
+  // the dashboard used to count only staff-raised requests, so it reported
+  // "Required documents submitted" while the Documents page listed four
+  // outstanding items.
+  const outstandingRequiredDocs = countOutstandingRequiredDocuments(
+    uploadedDocuments,
+    latestApp?.cert_type ?? null,
+  );
   const planAccountStatus: AccountStatus =
     activeCerts.length > 0
       ? "active"
@@ -271,6 +286,7 @@ export default async function AccountPage() {
     certifications: planCerts,
     ceuCompliance,
     missingDocuments: openDocRequests,
+    outstandingChecklistDocuments: outstandingRequiredDocs,
     formerHolder,
   });
 

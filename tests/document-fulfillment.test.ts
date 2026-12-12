@@ -3,7 +3,10 @@ import { makeClient, type ResultFor, type QueryResult } from "./helpers/supabase
 import {
   normalizeDocType,
   requestMatchesUpload,
+  documentFulfillsRequest,
   fulfillMatchingDocumentRequests,
+  insertMemberDocument,
+  isMissingRequestIdColumn,
   FULFILLED_STATUS,
   OPEN_STATUS,
 } from "@/lib/document-fulfillment";
@@ -155,5 +158,141 @@ describe("fulfillMatchingDocumentRequests", () => {
   it("FULFILLED_STATUS matches the admin button vocabulary", () => {
     expect(FULFILLED_STATUS).toBe("fulfilled");
     expect(OPEN_STATUS).toBe("open");
+  });
+});
+
+// ── request_id linking (migration 058) ───────────────────────────────────────
+describe("documentFulfillsRequest", () => {
+  const request = { id: "req-1", document_type: "TEST Claude review - sample document" };
+
+  it("matches on request_id, whatever the two document_types say", () => {
+    expect(documentFulfillsRequest(request, { request_id: "req-1", document_type: "Other" })).toBe(true);
+  });
+
+  it("does not match another request's id", () => {
+    expect(documentFulfillsRequest(request, { request_id: "req-2", document_type: "Other" })).toBe(false);
+  });
+
+  it("ignores document_type entirely once a request_id is present", () => {
+    // Same label, wrong link — the explicit link wins.
+    expect(
+      documentFulfillsRequest(request, { request_id: "req-2", document_type: request.document_type }),
+    ).toBe(false);
+  });
+
+  it("falls back to document_type equality for rows with no request_id", () => {
+    expect(documentFulfillsRequest(request, { document_type: request.document_type })).toBe(true);
+    expect(documentFulfillsRequest(request, { request_id: null, document_type: "  test claude review - sample document " })).toBe(true);
+    expect(documentFulfillsRequest(request, { document_type: "Other" })).toBe(false);
+    expect(documentFulfillsRequest(request, {})).toBe(false);
+  });
+});
+
+describe("fulfillMatchingDocumentRequests — request_id path", () => {
+  it("fulfills exactly the request the upload answers, without reading the label", async () => {
+    const fake = makeClient({ id: MEMBER }, withOpenRequests([]));
+    const res = await fulfillMatchingDocumentRequests(fake.client as never, MEMBER, {
+      requestId: "req-1",
+      documentType: "Other",
+    });
+    expect(res.fulfilledIds).toEqual(["req-1"]);
+    // No open-requests SELECT: the link is explicit, nothing is matched by text.
+    expect(fake.callsFor("document_requests", "select")).toHaveLength(0);
+    const upd = fake.callsFor("document_requests", "update");
+    expect(upd).toHaveLength(1);
+    expect(upd[0].payload).toMatchObject({ status: FULFILLED_STATUS });
+    expect(upd[0].filters).toContainEqual({ col: "id", val: "req-1" });
+    expect(upd[0].filters).toContainEqual({ col: "member_id", val: MEMBER });
+    expect(upd[0].filters).toContainEqual({ col: "status", val: OPEN_STATUS });
+  });
+
+  it("reports nothing fulfilled when the scoped update is refused", async () => {
+    const fake = makeClient({ id: MEMBER }, (table, op): QueryResult =>
+      table === "document_requests" && op === "update" ? { error: { message: "rls denied" } } : { data: null },
+    );
+    const res = await fulfillMatchingDocumentRequests(fake.client as never, MEMBER, { requestId: "req-1" });
+    expect(res.fulfilledIds).toEqual([]);
+  });
+
+  it("still matches on document_type when the upload carries no request id", async () => {
+    const fake = makeClient(
+      { id: MEMBER },
+      withOpenRequests([{ id: "req-edu", document_type: "Education Verification" }]),
+    );
+    const res = await fulfillMatchingDocumentRequests(fake.client as never, MEMBER, {
+      requestId: null,
+      documentType: "Education Verification",
+    });
+    expect(res.fulfilledIds).toEqual(["req-edu"]);
+    expect(fake.callsFor("document_requests", "select")).toHaveLength(1);
+  });
+});
+
+// ── the documents insert (item 2: no silent "Uploaded") ──────────────────────
+describe("insertMemberDocument", () => {
+  const row = {
+    member_id: MEMBER,
+    document_type: "Other",
+    file_name: "scan.pdf",
+    file_path: `${MEMBER}/1_scan.pdf`,
+    file_size_kb: 12,
+    related_cert: null,
+  };
+
+  it("writes request_id and a pending status when the upload answers a request", async () => {
+    const fake = makeClient({ id: MEMBER }, () => ({ data: null }));
+    const res = await insertMemberDocument(fake.client as never, { ...row, request_id: "req-1" }, "Staff wording");
+    expect(res.ok).toBe(true);
+    const ins = fake.callsFor("documents", "insert");
+    expect(ins).toHaveLength(1);
+    expect(ins[0].payload).toMatchObject({
+      member_id: MEMBER,
+      document_type: "Other",
+      request_id: "req-1",
+      status: "pending",
+    });
+  });
+
+  it("omits request_id entirely for a plain upload", async () => {
+    const fake = makeClient({ id: MEMBER }, () => ({ data: null }));
+    await insertMemberDocument(fake.client as never, row);
+    expect(fake.callsFor("documents", "insert")[0].payload).not.toHaveProperty("request_id");
+  });
+
+  it("returns the real error instead of reporting a clean upload", async () => {
+    const fake = makeClient({ id: MEMBER }, (table, op): QueryResult =>
+      table === "documents" && op === "insert" ? { error: { code: "23514", message: "violates check constraint" } } : { data: null },
+    );
+    const res = await insertMemberDocument(fake.client as never, row);
+    expect(res.ok).toBe(false);
+    expect(res.error).toMatchObject({ code: "23514" });
+  });
+
+  it("retries without request_id (keeping the request's label) when 058 is not applied", async () => {
+    let inserts = 0;
+    const fake = makeClient({ id: MEMBER }, (table, op): QueryResult => {
+      if (table === "documents" && op === "insert") {
+        inserts += 1;
+        return inserts === 1
+          ? { error: { code: "PGRST204", message: "Could not find the 'request_id' column of 'documents' in the schema cache" } }
+          : { data: null };
+      }
+      return { data: null };
+    });
+    const res = await insertMemberDocument(fake.client as never, { ...row, request_id: "req-1" }, "Staff wording");
+    expect(res).toMatchObject({ ok: true, degraded: true });
+    const ins = fake.callsFor("documents", "insert");
+    expect(ins).toHaveLength(2);
+    expect(ins[1].payload).not.toHaveProperty("request_id");
+    // Falls back to the label so document_type matching can still close it.
+    expect(ins[1].payload).toMatchObject({ document_type: "Staff wording" });
+  });
+
+  it("only treats a missing request_id column as retryable", () => {
+    expect(isMissingRequestIdColumn({ code: "PGRST204", message: "Could not find the 'request_id' column" })).toBe(true);
+    expect(isMissingRequestIdColumn({ code: "42703", message: 'column "request_id" of relation "documents" does not exist' })).toBe(true);
+    expect(isMissingRequestIdColumn({ code: "23514", message: "violates check constraint documents_document_type_check" })).toBe(false);
+    expect(isMissingRequestIdColumn({ message: "new row violates row-level security policy" })).toBe(false);
+    expect(isMissingRequestIdColumn(null)).toBe(false);
   });
 });

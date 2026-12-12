@@ -4,46 +4,63 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
-import { fulfillMatchingDocumentRequests } from "@/lib/document-fulfillment";
+import { fulfillMatchingDocumentRequests, insertMemberDocument } from "@/lib/document-fulfillment";
+import { STANDARD_DOCUMENT_TYPES, standardDocumentTypeFor } from "@/lib/document-checklist";
+import { logAndMask } from "@/lib/member-safe-error";
 import { Button } from "@/components/ui/button";
 
 const field = "h-11 w-full rounded-lg border border-line bg-bg px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";
-const TYPES = [
-  "Education Verification (Degree/Transcript)",
-  "Experience Documentation (Hours Log)",
-  "Training Verification (Certificate)",
-  "Supervision Agreement",
-  "CEU Certificate of Completion",
-  "ID / Government Photo ID",
-  "IC&RC Reciprocity Documents",
-  "Other",
-];
+const TYPES = STANDARD_DOCUMENT_TYPES;
 const CREDENTIALS = ["CAC", "CADAC", "AADC", "CCS", "CCJP", "CPRS", "CPS"];
 const MAX_BYTES = 10 * 1024 * 1024;
 const ALLOWED = ["pdf", "jpg", "jpeg", "png"];
+
+/**
+ * Select values for a staff request carry this prefix, so the option identifies
+ * the REQUEST rather than its free-text wording. The upload then stores a
+ * standard document_type plus documents.request_id — see document-fulfillment.
+ */
+const REQUEST_PREFIX = "req:";
 
 export interface OpenRequestOption {
   id: string;
   document_type: string;
 }
 
-export function DocumentUpload({ openRequestTypes = [], preselectType }: { openRequestTypes?: OpenRequestOption[]; preselectType?: string }) {
+export function DocumentUpload({
+  openRequestTypes = [],
+  preselectRequestId,
+}: {
+  openRequestTypes?: OpenRequestOption[];
+  /** document_requests.id the member clicked "Upload this" on. */
+  preselectRequestId?: string;
+}) {
   const router = useRouter();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // Controlled type select so a requested document can pre-select it.
-  const [type, setType] = useState("");
+  // Controlled select: either a standard type, or "req:<request id>".
+  const [selection, setSelection] = useState("");
 
-  // When the member clicks "Upload this" on an open request, pre-select its type.
+  // "Upload this" on an open request selects that request here.
   useEffect(() => {
-    if (preselectType) setType(preselectType);
-  }, [preselectType]);
+    if (preselectRequestId) setSelection(`${REQUEST_PREFIX}${preselectRequestId}`);
+  }, [preselectRequestId]);
 
-  // Requested document_types that aren't already one of the standard options —
-  // surfaced as extra select entries so a member can fulfill them exactly.
-  const requestedExtras = openRequestTypes
-    .map((r) => r.document_type)
-    .filter((t, i, arr) => t && !TYPES.includes(t) && arr.indexOf(t) === i);
+  /** Resolve the select value into what actually gets stored. */
+  function resolveSelection(value: string): { documentType: string; requestId: string | null; requestLabel: string | null } | null {
+    if (!value) return null;
+    if (value.startsWith(REQUEST_PREFIX)) {
+      const requestId = value.slice(REQUEST_PREFIX.length);
+      const request = openRequestTypes.find((r) => r.id === requestId);
+      if (!request) return null;
+      return {
+        documentType: standardDocumentTypeFor(request.document_type),
+        requestId: request.id,
+        requestLabel: request.document_type,
+      };
+    }
+    return { documentType: value, requestId: null, requestLabel: null };
+  }
 
   async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -51,7 +68,8 @@ export function DocumentUpload({ openRequestTypes = [], preselectType }: { openR
     const form = e.currentTarget;
     const relatedCert = (form.elements.namedItem("related_cert") as HTMLSelectElement).value || null;
     const file = (form.elements.namedItem("file") as HTMLInputElement).files?.[0];
-    if (!type || !file) return setError("Choose a document type and file.");
+    const chosen = resolveSelection(selection);
+    if (!chosen || !file) return setError("Choose a document type and file.");
     if (file.size > MAX_BYTES) return setError("File must be under 10MB.");
     if (!ALLOWED.includes((file.name.split(".").pop() || "").toLowerCase())) return setError("Use a PDF, JPG, or PNG.");
 
@@ -62,20 +80,46 @@ export function DocumentUpload({ openRequestTypes = [], preselectType }: { openR
       if (!user) { setError("Session expired — sign in again."); setLoading(false); return; }
       const path = `${user.id}/${Date.now()}_${file.name}`;
       const { error: upErr } = await supabase.storage.from("member-documents").upload(path, file);
-      if (upErr) throw upErr;
-      const { error: insErr } = await supabase.from("documents").insert({
-        member_id: user.id, document_type: type, related_cert: relatedCert, file_name: file.name, file_path: path,
-        file_size_kb: Math.round(file.size / 1024), status: "pending",
-      });
-      if (insErr) throw insErr;
-      // Best-effort: close any matching open document request. Never block the
+      if (upErr) {
+        setError(logAndMask("account/documents:upload-file", upErr, "We could not upload that file. Check it is a PDF, JPG, or PNG under 10MB and try again."));
+        setLoading(false);
+        return;
+      }
+      const result = await insertMemberDocument(
+        supabase,
+        {
+          member_id: user.id,
+          document_type: chosen.documentType,
+          related_cert: relatedCert,
+          file_name: file.name,
+          file_path: path,
+          file_size_kb: Math.round(file.size / 1024),
+          request_id: chosen.requestId,
+        },
+        chosen.requestLabel,
+      );
+      if (!result.ok) {
+        // The file is in storage, but without the documents row staff cannot
+        // see it — say so plainly rather than reporting a clean "Uploaded".
+        setError(logAndMask(
+          "account/documents:record-upload",
+          result.error,
+          "Your file uploaded, but we could not add it to your document list. Please contact ABCAC so staff can confirm they have it.",
+        ));
+        setLoading(false);
+        return;
+      }
+      // Best-effort: close the request this upload answers. Never block the
       // upload on this — a fulfillment failure leaves the upload intact.
-      await fulfillMatchingDocumentRequests(supabase, user.id, type);
+      await fulfillMatchingDocumentRequests(supabase, user.id, {
+        requestId: chosen.requestId,
+        documentType: chosen.documentType,
+      });
       form.reset();
-      setType("");
+      setSelection("");
       router.refresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Upload failed. Please try again.");
+      setError(logAndMask("account/documents:upload", err, "Upload failed. Please try again, and contact ABCAC if it keeps happening."));
     } finally {
       setLoading(false);
     }
@@ -86,14 +130,16 @@ export function DocumentUpload({ openRequestTypes = [], preselectType }: { openR
       <h3 className="mb-4">Upload a document</h3>
       <div className="grid gap-4 sm:grid-cols-2">
         <label className="block sm:col-span-2"><span className="mb-1.5 block text-sm font-semibold">Document type</span>
-          <select name="type" className={field} value={type} onChange={(e) => setType(e.target.value)} required>
+          <select name="type" className={field} value={selection} onChange={(e) => setSelection(e.target.value)} required>
             <option value="" disabled>— Select —</option>
-            {TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
-            {requestedExtras.length > 0 && (
+            {openRequestTypes.length > 0 && (
               <optgroup label="Requested by ABCAC">
-                {requestedExtras.map((t) => <option key={t} value={t}>{t}</option>)}
+                {openRequestTypes.map((r) => (
+                  <option key={r.id} value={`${REQUEST_PREFIX}${r.id}`}>{r.document_type}</option>
+                ))}
               </optgroup>
             )}
+            {TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
           </select>
         </label>
         <label className="block sm:col-span-2"><span className="mb-1.5 block text-sm font-semibold">Related certification (optional)</span>

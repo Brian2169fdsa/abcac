@@ -125,7 +125,9 @@ describe("documents.status", () => {
   it("allows the 'pending' every member upload path inserts", () => {
     const set = allowed("documents_status_check");
     for (const file of [
-      "src/components/document-upload.tsx",
+      // The Documents-page upload writes its row through
+      // insertMemberDocument(), which pins status: "pending".
+      "src/lib/document-fulfillment.ts",
       "src/components/digital-application-workspace.tsx",
       "src/components/assistant/chat-widget.tsx",
       "src/app/(portal)/account/certification-sync/certification-sync-form.tsx",
@@ -144,13 +146,20 @@ describe("documents.document_type", () => {
     expect(SQL).not.toMatch(/ADD CONSTRAINT\s+documents_(document_)?type_check/);
   });
 
-  it("is free text in the app today — a staff-named request type reaches the insert verbatim", () => {
+  it("no longer smuggles a staff-named request type into document_type", () => {
     const upload = source("src/components/document-upload.tsx");
-    // "Upload this" pre-selects the request's own document_type, and that
-    // string is what gets inserted. This is the test-10 write.
-    expect(upload).toContain("document_type: type");
-    expect(upload).toMatch(/openRequestTypes[\s\S]*document_type/);
-    // The paper-packet upload builds the type from the workflow title.
+    // "Upload this" now selects the REQUEST ("req:<id>"), and the insert stores
+    // a standard type plus documents.request_id — this was the test-10 write.
+    expect(upload).toContain("standardDocumentTypeFor(request.document_type)");
+    expect(upload).toContain("requestId: request.id");
+    // The only document_type values the form can store are the standard list.
+    const types = source("src/lib/document-checklist.ts");
+    expect(types).toContain("STANDARD_DOCUMENT_TYPES");
+    expect(types).toContain('FALLBACK_DOCUMENT_TYPE: StandardDocumentType = "Other"');
+  });
+
+  it("is still free text in the schema — the paper packet writes a descriptive label", () => {
+    // document_type carries human labels, so no CHECK may be re-added (above).
     expect(source("src/components/digital-application-workspace.tsx")).toContain(
       "document_type: `${workflowTitle} Paper Packet`",
     );
