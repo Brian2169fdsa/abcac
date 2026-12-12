@@ -148,7 +148,7 @@ admin has to advance the status by hand — which triggers defect **D4**.
 
 ### 0.3 Migrations 074, 075, 076 and 077 are **not applied**
 
-`APPLY-PENDING-MIGRATIONS.sql:46-47` records a measured, read-only check against
+`APPLY-PENDING-MIGRATIONS.sql:52-53` records a measured, read-only check against
 the live project on 2026-12-12: `checkout_reservations` answers **404**, i.e.
 migration 075 has not run. `src/lib/checkout-reservation.ts:160-165` detects the
 missing table and returns `unavailable`, so checkout proceeds with no
@@ -157,7 +157,7 @@ one-session-per-record guard — deliberately, so nobody is blocked from paying.
 Consequence for step 11 (abandon Stripe and come back): see defect **D3**.
 
 The measured status of every migration is the list in
-`APPLY-PENDING-MIGRATIONS.sql:38-55` and `:119-137`. In short: **applied** — 055,
+`APPLY-PENDING-MIGRATIONS.sql:44-61` and `:125-143`. In short: **applied** — 055,
 057, 058's one column, 059 to 066, 068, 070, 071's tables, 072's table, 073;
 **not applied** — 074, 075, 076, 077; **unknown** — 058's CHECK constraints
 (§0.4), the indexes 056 and 074 add, and the seed rows of 071 and 072. There is
@@ -166,13 +166,19 @@ no 067 and no 069.
 Two of those need a word on provenance. 074 and 075 are recorded in this
 document as not applied on the owner's own measurement of 2026-12-12; the
 repository can only get as far as "the index cannot be read" for 074
-(`APPLY-PENDING-MIGRATIONS.sql:134`) and a measured 404 for 075's table
-(`:47`). 076 and 077 postdate the probe and are new in this repository, so
-production cannot hold them (`:136`, `:137`).
+(`APPLY-PENDING-MIGRATIONS.sql:140`) and a measured 404 for 075's table
+(`:53`). 076 and 077 postdate the probe and are new in this repository, so
+production cannot hold them (`:142`, `:143`).
+
+Migration **078** (`handle_new_user`'s `search_path`, #262) landed after this
+pass began and is unapplied for the same reason. It is security hardening, not a
+feature: its own catalogue entry records that "no part of the portal waits on
+it" and that it may be run at any time (`:7-11`). Nothing in this flow reads it,
+and it changes no step or defect below.
 
 **Migration 076 matters more now than when this was written.** It creates
 `application_messages`, and it is not applied
-(`APPLY-PENDING-MIGRATIONS.sql:136`). When the first pass noted it, nothing in
+(`APPLY-PENDING-MIGRATIONS.sql:142`). When the first pass noted it, nothing in
 this flow read it. That is no longer true: #244 and #250 built the member's end
 and the administrator's end of a per-application message thread on it, and this
 document now leans on that thread twice — as what narrows **D1** (a reviewer can
@@ -188,7 +194,7 @@ is told a message was delivered when it was not. But do not plan tomorrow's run
 around the thread, and do not read "the reviewer can now explain a rejection in
 the thread" as a thing production can do today.
 
-Migration **077** (`testing_registration_drafts`) is unapplied too (`:137`).
+Migration **077** (`testing_registration_drafts`) is unapplied too (`:143`).
 Nothing in this flow reads it; it is listed only so the set is complete.
 
 ### 0.4 Migration 058's CHECK constraints are UNKNOWN — the biggest risk to the test
@@ -206,11 +212,11 @@ Two things matter:
    `applications_app_type_check` (test 1), while `'renewal'` was accepted
    (test 5). The constraint it replaces is pre-repo drift that exists only in the
    deployed database.
-2. `APPLY-PENDING-MIGRATIONS.sql:53-55` states that 058's CHECK constraints
+2. `APPLY-PENDING-MIGRATIONS.sql:59-61` states that 058's CHECK constraints
    **could not be verified** against production — PostgREST exposes no
    `pg_constraint`, so only the one column 058 adds was visible. Status:
    "column APPLIED; constraints unknown"
-   (`APPLY-PENDING-MIGRATIONS.sql:120`).
+   (`APPLY-PENDING-MIGRATIONS.sql:126`).
 
 **If 058's constraints have not run, every initial-certification Save draft and
 Submit fails at the database**, and the member sees only the masked sentence from
@@ -772,7 +778,7 @@ already open. If both are paid, ABCAC takes the money twice and a human has to
 refund it.
 
 **Why:** the one-session guard needs `checkout_reservations`, and migration 075
-is **not applied** (`APPLY-PENDING-MIGRATIONS.sql:46-47`, measured). The guard
+is **not applied** (`APPLY-PENDING-MIGRATIONS.sql:52-53`, measured). The guard
 detects the missing table and fails **open** by design, so the route falls back to
 `hasPaidSubmissionForRecord` (`checkout/route.ts:81-99`), which is read-then-create
 and only sees **settled** rows — an abandoned `checkout_created` row is invisible
@@ -1141,13 +1147,13 @@ And should the limit be visible? The bound lives only in the server action
 
 1. **Whether migration 058's CHECK constraints are live.** The one fact that
    decides whether an initial packet can be saved at all.
-   `APPLY-PENDING-MIGRATIONS.sql:51-53` states they could not be read from
+   `APPLY-PENDING-MIGRATIONS.sql:59-61` states they could not be read from
    production, and `058…sql:7` records `app_type = 'initial'` being rejected on
    December 11. §0.4 gives the one-minute check.
 2. **Whether migrations 056 and 074's indexes are live.** Both add indexes,
-   which PostgREST does not expose (`APPLY-PENDING-MIGRATIONS.sql:54`). They are
+   which PostgREST does not expose (`APPLY-PENDING-MIGRATIONS.sql:60`). They are
    the database half of the double-charge protection in D3. The repository
-   itself can say no more than that (`:134`); the owner's measurement of
+   itself can say no more than that (`:140`); the owner's measurement of
    2026-12-12 puts 074 in the not-applied list, which §0.3 records as such and
    marks as coming from outside this repository.
 3. **The live value of `NEXT_PUBLIC_PAYMENTS_ENABLED`.** `.env.example` ships
@@ -1186,11 +1192,14 @@ And should the limit be visible? The bound lives only in the server action
 
 ## Appendix — verified by running, not by reading
 
-- `npx tsc --noEmit` — clean at `main` `6880039` (and at `d1bb07b` before it).
+- `npx tsc --noEmit` — clean at `main` `6880039`, and on the merge with
+  `cbe4486` that this pass was gated on (and at `d1bb07b` before both).
 - `npx vitest run --dir tests` and `npx vitest run` (the whole suite, as CI runs
-  it) — **203 files, 4425 tests, all passing at `main` `6880039`**. It was 194
-  files and 4200 tests at `d1bb07b`; the 9 files and 225 tests between them are
-  #251 to #260, `tests/packet-autosave.test.ts` among them.
+  it) — **203 files, 4425 tests at `main` `6880039`**, and **205 files, 4470
+  tests on the merge with `cbe4486`**, all passing. It was 194 files and 4200
+  tests at `d1bb07b`; the files between them are #251 to #262,
+  `tests/packet-autosave.test.ts` among them. A documentation pass should not
+  move these numbers, and it did not — the growth is other people's PRs.
 - `npx next lint` — no warnings or errors.
 - `npx next build` — 130/130 static pages.
 - Native field counts per form (`listNativeFields`): initial-general 93,
