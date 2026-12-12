@@ -387,9 +387,15 @@ const ACTIONS = path.join(
  * Comments blanked, so prose cannot satisfy a presence assertion and the
  * header's own quotation of `error: error.message` cannot fail an absence one.
  *
- * `blankComments` does not understand regex literals, and a regex containing a
- * quote desynchronises its scanner — billing-actions.ts contains no regex
- * literal at all (checked), so the two are in step here.
+ * This used to carry a caveat: that `blankComments` did not understand regex
+ * literals, that a regex containing a quote desynchronised its scanner, and
+ * that the two were in step here only because billing-actions.ts contains no
+ * regex literal at all. The caveat was true when it was written and is FALSE
+ * now — the scanner learned regex literals, and the apostrophe-in-JSX case with
+ * them. Measured against the TypeScript compiler's own comment ranges over 732
+ * files, it went from blanking 456 characters of real code and leaving 58,719
+ * characters of real comment standing to zero of each. So the blanking here is
+ * sound on its own terms, not by the accident of this file holding no regex.
  */
 const code = () => blankComments(readFileSync(ACTIONS, "utf8"));
 
@@ -434,11 +440,14 @@ describe("the two panels that show these results still translate", () => {
     "src/components/admin/member-application-review.tsx",
   ]) {
     it(`${file.split("/").pop()} renders through adminActionMessage`, () => {
-      // Presence assertions on the RAW source, deliberately: the second of
-      // the two files contains a regex literal (`.replace(/_/g, " ")`), and
-      // blankComments does not parse regex literals, so blanking buys nothing
-      // here. A presence assertion needs no blanking to be sound, and the
-      // absence assertion below is strictly stronger on the raw text.
+      // Presence assertions on the RAW source, deliberately — but no longer
+      // for the reason once given here. The old note said the second file's
+      // regex literal (`.replace(/_/g, " ")`) made blanking worthless because
+      // the scanner could not parse one. It can now, so that reason is gone.
+      // The choice stands on what is left of it, which was always the load-
+      // bearing half: a presence assertion needs no blanking to be sound, and
+      // the absence assertion below is strictly stronger on the raw text,
+      // because raw text is a superset of blanked text.
       const source = readFileSync(path.join(__dirname, "..", file), "utf8");
       expect(source).toContain("adminActionMessage(");
       expect(source).not.toMatch(/\.error\s*\}/);
