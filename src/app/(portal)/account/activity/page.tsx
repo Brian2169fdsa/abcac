@@ -119,10 +119,22 @@ export default async function AccountActivityPage({
           <ActivityTimeline
             events={events}
             linkable
+            // THE EMPTY TEXT HAS TO CONSULT THE READ, like every other portal
+            // page does. The banner above has just said part of the history is
+            // missing and has not been deleted; "No activity yet." printed
+            // underneath it contradicted that in the same breath, and of the
+            // two sentences the flat one is the one a member believes. All ten
+            // reads behind this feed resolve to `null` on failure, so the feed
+            // really is empty and this text really does render — being empty
+            // for a reason is exactly what it must not call having none.
             emptyText={
-              activeType
-                ? "No activity of this type yet."
-                : "No activity yet."
+              loadError
+                ? activeType
+                  ? "Your activity history could not be loaded just now, so none of this type is listed here."
+                  : "Your activity history could not be loaded just now, so none of it is listed here."
+                : activeType
+                  ? "No activity of this type yet."
+                  : "No activity yet."
             }
           />
         </div>
