@@ -37,7 +37,10 @@ export const metadata: Metadata = {
 
 const stats = [
   { value: "1200+", label: "Certified Professionals in Arizona", sublabel: "And growing every year across clinical, prevention, and peer support domains." },
-  { value: "57", label: "IC&RC Member Boards", sublabel: "Through IC&RC, ABCAC offers credential reciprocity with boards in 57 U.S. and international jurisdictions." },
+  // One definition of the member-board count for the whole site — see
+  // siteConfig.icrcMemberBoards. The figure was hard-coded here (twice) and
+  // again in the reciprocity FAQ.
+  { value: String(siteConfig.icrcMemberBoards), label: "IC&RC Member Boards", sublabel: `Through IC&RC, ABCAC offers credential reciprocity with ${siteConfig.icrcMemberBoards} other member boards across the U.S. and internationally.` },
   { value: "100%", label: "Ethics Compliance Rate", sublabel: "Maintained among active certificate holders since 2022." },
   { value: "$150", label: "Standard Recertification Fee", sublabel: "Keep your credentials active affordably every two years." },
 ];

@@ -7,11 +7,12 @@ import { Section } from "@/components/section";
 import { PortalProductPay } from "@/components/portal-product-pay";
 import { buttonVariants } from "@/components/ui/button";
 import { paymentsEnabled } from "@/lib/feature-flags";
+import { logAndMask } from "@/lib/member-safe-error";
 import { PaymentsPausedNotice } from "@/components/payments-paused-notice";
 import {
   applicationTypeForProduct,
-  productRequiresApplication,
-  productRequiresDedicatedWorkflow,
+  isPortalProductVisible,
+  productRequiresHeldCertification,
 } from "@/lib/portal-routing";
 
 export const metadata = { title: "Payments" };
@@ -58,11 +59,35 @@ export default async function PortalPaymentsPage({ searchParams }: { searchParam
   );
   const invalidApplicationPayment =
     Boolean(highlightedProduct && requiredApplicationType) && !validLinkedApplication;
-  const visibleProducts = products.filter((product) => {
-    if (productRequiresDedicatedWorkflow(product.slug)) return false;
-    if (!productRequiresApplication(product.slug)) return true;
-    return product.slug === highlighted && validLinkedApplication;
-  });
+
+  // A printed certificate copy is only orderable by a member who HAS a
+  // certification to print (see productRequiresHeldCertification). The count is
+  // read here, server-side, so the gate removes the product and its checkout
+  // form from the page rather than hiding a link: a member with no credential
+  // cannot reach the purchase by typing ?product=printed-certificate-copy.
+  const { count: certificationCount, error: certificationError } = await supabase
+    .from("certifications")
+    .select("id", { count: "exact", head: true })
+    .eq("member_id", uid);
+  if (certificationError) {
+    // Never show the member the database text, and never claim they hold no
+    // credential on the strength of a failed read.
+    logAndMask("account/payments:count-certifications", certificationError);
+  }
+  const holdsCertification = (certificationCount ?? 0) > 0;
+  const highlightedIsHolderOnly = Boolean(
+    highlightedProduct && productRequiresHeldCertification(highlightedProduct.slug),
+  );
+  const blockedHolderOnlyProduct = highlightedIsHolderOnly && !holdsCertification;
+
+  const visibleProducts = products.filter((product) =>
+    isPortalProductVisible({
+      slug: product.slug,
+      highlightedSlug: highlighted,
+      validLinkedApplication,
+      holdsCertification,
+    }),
+  );
   const categories = Array.from(new Set(visibleProducts.map((product) => product.category)));
 
   return (
@@ -74,6 +99,19 @@ export default async function PortalPaymentsPage({ searchParams }: { searchParam
       />
       <Section compact>
         {!paymentsEnabled && <div className="mb-8"><PaymentsPausedNotice /></div>}
+        {paymentsEnabled && blockedHolderOnlyProduct && (
+          <div className="mb-8 rounded-xl border border-amber-300 bg-amber-50 p-5 text-sm text-amber-950">
+            <p className="font-bold">A printed certificate can only be ordered once a credential is issued.</p>
+            <p className="mt-1 leading-relaxed">
+              {certificationError
+                ? "We could not check your certification record just now, so this fee is not available on this page. Refresh in a moment — nothing is wrong with your account — and contact ABCAC if it keeps happening."
+                : "ABCAC has no certification on your record yet, so there is nothing to print and this fee is not available. Your digital certificate appears under Certificate & Wallet Card as soon as your credential is issued, and you can order a printed copy from here then."}
+            </p>
+            <Link href="/account/certification" className={`${buttonVariants({ size: "sm" })} mt-4`}>
+              View certification status
+            </Link>
+          </div>
+        )}
         {paymentsEnabled && invalidApplicationPayment && (
           <div className="mb-8 rounded-xl border border-amber-300 bg-amber-50 p-5 text-sm text-amber-950">
             <p className="font-bold">Submit the related form before paying this fee.</p>

@@ -1,4 +1,5 @@
 import { formatPrice, getProductBySlug } from "@/lib/catalog";
+import { PRINT_PRODUCT_SLUG } from "@/lib/automation/workflows/print-request";
 
 const DEFAULT_PORTAL_PATH = "/account";
 
@@ -108,6 +109,43 @@ export function applicationTypeForProduct(slug: string) {
 
 export function productRequiresApplication(slug: string) {
   return applicationTypeForProduct(slug) !== null;
+}
+
+/**
+ * Catalog products only a credential HOLDER may buy.
+ *
+ * The $25 printed certificate copy is the whole list: there is nothing to
+ * print for a member with no certification on record, and the print_request
+ * automation (src/lib/automation/workflows/print-request.ts) escalates such an
+ * order for a manual refund or hold. The purchase is therefore gated by the
+ * same condition that rule uses — the member has at least one certification —
+ * so the money is never taken in the first place.
+ */
+export function productRequiresHeldCertification(slug: string) {
+  return slug === PRINT_PRODUCT_SLUG;
+}
+
+/**
+ * Which catalog products the portal Payments page may show.
+ *
+ * Every gate the page applies lives here, so the decision is unit-testable and
+ * a product is never merely hidden in the markup: a product this returns false
+ * for is not rendered at all, and with it no checkout form, so the fee cannot
+ * be paid from the page.
+ */
+export function isPortalProductVisible(input: {
+  slug: string;
+  /** `?product=` on the Payments page, if any. */
+  highlightedSlug: string;
+  /** A submitted/under-review application of the right type is linked. */
+  validLinkedApplication: boolean;
+  /** The signed-in member has at least one certification on record. */
+  holdsCertification: boolean;
+}) {
+  if (productRequiresDedicatedWorkflow(input.slug)) return false;
+  if (productRequiresHeldCertification(input.slug) && !input.holdsCertification) return false;
+  if (!productRequiresApplication(input.slug)) return true;
+  return input.slug === input.highlightedSlug && input.validLinkedApplication;
 }
 
 export function productRequiresDedicatedWorkflow(slug: string) {

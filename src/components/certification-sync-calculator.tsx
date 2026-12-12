@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Minus, Plus } from "lucide-react";
 import { CtaButton } from "@/components/cta-button";
 import { portalGatewayHref } from "@/lib/portal-routing";
+import { SYNC_CALCULATOR_MAX_MONTHS, clampSyncCalculatorMonths } from "@/lib/cert-sync";
 
 const UNIT_PRICE = 15;
 
@@ -11,7 +12,7 @@ export function CertificationSyncCalculator() {
   const [months, setMonths] = useState(1);
 
   function updateMonths(next: number) {
-    setMonths(Math.min(120, Math.max(1, Math.trunc(next))));
+    setMonths(clampSyncCalculatorMonths(next));
   }
 
   return (
@@ -19,7 +20,8 @@ export function CertificationSyncCalculator() {
       <p className="text-sm font-semibold uppercase tracking-[0.14em] text-accent-strong">Payment calculator</p>
       <h2 className="mt-3 text-3xl">Calculate your one-time sync fee</h2>
       <p className="mt-3 text-muted">
-        Enter the number of months the earlier credential must move forward. ABCAC charges $15 for each month adjusted.
+        Enter the number of months the earlier credential must move forward — up to {SYNC_CALCULATOR_MAX_MONTHS},
+        one full two-year renewal cycle. ABCAC charges $15 for each month adjusted.
       </p>
 
       <div className="mt-7 grid gap-4 sm:grid-cols-[1fr_auto] sm:items-end">
@@ -29,7 +31,8 @@ export function CertificationSyncCalculator() {
             <button
               type="button"
               onClick={() => updateMonths(months - 1)}
-              className="inline-flex h-11 w-11 items-center justify-center rounded-lg text-brand transition hover:bg-brand/10"
+              disabled={months <= 1}
+              className="inline-flex h-11 w-11 items-center justify-center rounded-lg text-brand transition hover:bg-brand/10 disabled:cursor-not-allowed disabled:opacity-40"
               aria-label="Decrease months"
             >
               <Minus className="h-5 w-5" aria-hidden />
@@ -38,7 +41,7 @@ export function CertificationSyncCalculator() {
               id="sync-months"
               type="number"
               min={1}
-              max={120}
+              max={SYNC_CALCULATOR_MAX_MONTHS}
               value={months}
               onChange={(event) => updateMonths(Number(event.target.value) || 1)}
               className="h-11 min-w-0 flex-1 bg-transparent px-3 text-center text-xl font-bold text-ink outline-none"
@@ -46,7 +49,8 @@ export function CertificationSyncCalculator() {
             <button
               type="button"
               onClick={() => updateMonths(months + 1)}
-              className="inline-flex h-11 w-11 items-center justify-center rounded-lg text-brand transition hover:bg-brand/10"
+              disabled={months >= SYNC_CALCULATOR_MAX_MONTHS}
+              className="inline-flex h-11 w-11 items-center justify-center rounded-lg text-brand transition hover:bg-brand/10 disabled:cursor-not-allowed disabled:opacity-40"
               aria-label="Increase months"
             >
               <Plus className="h-5 w-5" aria-hidden />

@@ -88,6 +88,9 @@ export function makeClient(
     builder.in = vi.fn(addFilter);
     builder.is = vi.fn(addFilter);
     builder.ilike = vi.fn(addFilter);
+    // PostgREST .or("a.is.null,b.gte.x") — recorded as a single { col: "or" }
+    // filter so a test can assert on the clause the caller built.
+    builder.or = vi.fn((clause: string) => addFilter("or", clause));
     builder.maybeSingle = vi.fn(() => Promise.resolve(resolve()));
     builder.single = vi.fn(() => Promise.resolve(resolve()));
     builder.order = vi.fn(() => builder);

@@ -12,6 +12,28 @@
 
 export const SYNC_FEE_CENTS_PER_MONTH = 1500;
 
+/**
+ * Most months the public calculator will let a visitor enter.
+ *
+ * Every ABCAC credential renews on a two-year cycle (see the renewal FAQ and
+ * the two-year renewal product), so the furthest an earlier credential can
+ * ever be moved forward to meet the latest-expiring one is a single cycle —
+ * 24 months. The calculator used to accept up to 120, quoting totals ($1,800)
+ * for a sync ABCAC cannot perform.
+ *
+ * This caps the PUBLIC ESTIMATE only. Nothing here changes the fee math, and
+ * the authoritative plan is still built from the member's real expiration
+ * dates by buildCertSyncPlan().
+ */
+export const SYNC_CALCULATOR_MAX_MONTHS = 24;
+
+/** Clamp a typed/stepped month count into 1 … SYNC_CALCULATOR_MAX_MONTHS. */
+export function clampSyncCalculatorMonths(value: number): number {
+  const whole = Math.trunc(Number(value));
+  if (!Number.isFinite(whole)) return 1;
+  return Math.min(SYNC_CALCULATOR_MAX_MONTHS, Math.max(1, whole));
+}
+
 export interface SyncEligibleCertification {
   id: string;
   cert_type: string | null;
