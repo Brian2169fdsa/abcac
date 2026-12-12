@@ -550,6 +550,42 @@ export const REQUIREMENT_UNAVAILABLE_PLAN_NOTE =
   "ABCAC's renewal requirement for your credential could not be loaded just now, so your hours are recorded but not scored. That is not a statement that ABCAC has published no requirement — try again in a moment.";
 
 /**
+ * Spoken or printed where the member's OWN CEU records could not be read.
+ *
+ * `(ceus as CeuLike[]) ?? []` turns an unreadable `ceu_records` into an empty
+ * one, and every figure downstream of it then reads 0 — "you have 0 approved
+ * hours" said to a member holding dozens, which is the hours-side twin of
+ * CREDENTIALS_UNAVAILABLE_NOTE's false reading. Named here, beside the other
+ * three refusals, and worded surface-neutrally because the member-facing
+ * assistant says it aloud where there is no page to refresh.
+ */
+export const CEU_HOURS_UNAVAILABLE_NOTE =
+  "Your CEU records could not be loaded just now, so no hours are reported here. That is not a statement that you have logged none — try again in a moment.";
+
+/**
+ * The STAFF-facing refusal, for the admin planning tools
+ * (lib/assistant/planning-tools.ts), where the reader is ABCAC rather than the
+ * member.
+ *
+ * Why it is not one of the member notes above: those speak to the member about
+ * their own record ("your hours are recorded but not scored"). The planning
+ * step they replace speaks to staff about ABCAC's own configuration, and told
+ * them to go and set figures that are almost certainly already set — the
+ * unapplied migration 066 makes CERT_SCHEDULE_SELECT fail on rows that are
+ * fully populated. So this sentence refuses that instruction by name, the way
+ * REQUIREMENT_UNAVAILABLE_NOTE refuses its own two false readings, and it
+ * quotes no figure: nothing on a failed read is scored.
+ *
+ * Not REQUIREMENT_UNAVAILABLE_STAFF_NOTE either (#236, the staff console's CEU
+ * card): that one is this sentence's sibling and refuses the same two actions,
+ * but it is written for a SCREEN — "the hours above are shown unscored",
+ * "Reload in a moment" — and a plan has neither. Same refusal, named per
+ * surface, which is how the three member notes above are organised too.
+ */
+export const REQUIREMENT_UNAVAILABLE_PLANNING_NOTE =
+  "ABCAC's own CEU requirement for this credential could not be read just now, so renewal readiness is not scored in this plan. That is not a statement that the figures are missing from Admin → Cert Schedules — do not re-enter them on the strength of this step. Build the plan again in a moment.";
+
+/**
  * Printed in the STAFF console's CEU card when the requirement read failed
  * (src/app/(admin)/admin/members/[id]/page.tsx).
  *
