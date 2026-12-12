@@ -52,6 +52,13 @@ import {
   KNOWN_ACTION_TOKENS,
 } from "@/lib/admin-action-error";
 
+import {
+  collapse,
+  occurrenceKey,
+  resolveSourceAllowlist,
+  type SourceOccurrence,
+} from "./helpers/source-occurrence-allowlist";
+
 const ROOT = path.resolve(__dirname, "..");
 const rel = (file: string) => path.relative(ROOT, file).split(path.sep).join("/");
 
@@ -216,14 +223,13 @@ function walk(dir: string, out: string[] = []): string[] {
  * Where an admin client component reads a failed action result's error. The
  * three names cover every shape in the console (`res`, `result`, `r`); the
  * sites are one statement per line throughout, which is what makes a
- * line-level check sound here rather than merely convenient.
+ * line-level scan sound here rather than merely convenient.
  */
 const READS_ERROR = /\b(?:res|result|r)\.error\b/;
 
-interface Site {
-  file: string;
-  line: number;
-  text: string;
+/** `file` is repository-relative; `abs` is kept only for reading the file. */
+interface Site extends SourceOccurrence {
+  abs: string;
 }
 
 const ADMIN_DIRS = [
@@ -252,20 +258,31 @@ const CLIENT_COMPONENTS = ADMIN_DIRS.flatMap((d) => walk(d))
   .filter((f) => readFileSync(f, "utf8").startsWith('"use client"'))
   .filter((f) => !OWNED_BY_OPEN_PR.includes(rel(f)));
 
-const SITES: Site[] = CLIENT_COMPONENTS.flatMap((file) =>
-  readFileSync(file, "utf8")
+const SITES: Site[] = CLIENT_COMPONENTS.flatMap((abs) =>
+  readFileSync(abs, "utf8")
     .split("\n")
-    .map((text, i) => ({ file, line: i + 1, text: text.trim() }))
+    .map((text, i) => ({ abs, file: rel(abs), line: i + 1, text: collapse(text) }))
     .filter((s) => READS_ERROR.test(s.text)),
 );
-
-const key = (s: Site) => `${rel(s.file)}:${s.line}`;
 
 /** Translated at the point of display, which is what this task is about. */
 const TRANSLATES = (text: string) => text.includes("adminActionMessage(");
 
+/** The population an allowlist entry may name, in scan order. */
+const UNTRANSLATED: Site[] = SITES.filter((s) => !TRANSLATES(s.text));
+
 /**
  * Sites that deliberately do NOT call adminActionMessage, each with the reason.
+ *
+ * Keyed `<repository-relative file> :: <the site's own source line>`, collapsed
+ * whitespace, and `<file> #2 :: <line>` for the second of two identical lines in
+ * one file. NOT by line number: an edit anywhere above a site used to make its
+ * entry stale and the site itself look unlisted, two failures for a change that
+ * touched neither. The line's text pins one site just as tightly, moves with it,
+ * and when the site is genuinely rewritten the entry goes stale — which is the
+ * moment the reason below needs reading again. See
+ * tests/helpers/source-occurrence-allowlist.ts.
+ *
  * Two kinds, and nothing else belongs here:
  *
  *   • MASKED INSTEAD — the action returns provider text on purpose so the
@@ -277,19 +294,26 @@ const TRANSLATES = (text: string) => text.includes("adminActionMessage(");
  *     adminActionMessage or carry the same bare-token guard.
  */
 const ALLOWED_WITHOUT_TRANSLATION: Record<string, string> = {
-  "src/components/admin/review-actions.tsx:148":
+  'src/components/admin/review-actions.tsx :: if (!result.ok) { setNotice(logAndMask("admin-review-document", result.error, UPDATE_FAILED)); return; }':
     "MASKED INSTEAD. decideDocument deliberately returns describeError(error) — the raw "
     + "provider sentence, code and hint — so its caller can log the real reason; "
     + "tests/document-decision.test.ts pins that. The UI is therefore the masking "
     + "boundary, and tests/admin-review-actions-errors.test.ts pins the logAndMask call.",
-  "src/components/admin/change-request-controls.tsx:267":
+  "src/components/admin/change-request-controls.tsx :: setError(errorText(res.error));":
     "LOCAL EQUIVALENT. errorText() in the same file maps all ten tokens its one action "
     + "module returns to change-request-specific copy and already carries the bare-token "
     + "guard, so no token can reach this screen. Checked below, not trusted.",
-  "src/app/(admin)/admin/content/[id]/item-controls.tsx:59":
+  "src/app/(admin)/admin/content/[id]/item-controls.tsx :: setError(explain(res.error));":
     "LOCAL EQUIVALENT. explain() is a one-line alias in the same file over the content "
     + "calendar's own copy, falling through to adminActionMessage. Checked below.",
 };
+
+const ALLOWED = resolveSourceAllowlist(UNTRANSLATED, ALLOWED_WITHOUT_TRANSLATION, {
+  noun: "untranslated display site",
+  fix: "Either the site now translates and the entry should go, or it still does not and "
+    + "the entry's reason has to be re-read against the new line before it is re-keyed to "
+    + "it. Do not re-key an entry without reading what it now exempts.",
+});
 
 describe("the admin error scanner is reading something", () => {
   it("found the admin client components", () => {
@@ -298,21 +322,20 @@ describe("the admin error scanner is reading something", () => {
 
   it("found a plausible number of places a failed action's error is shown", () => {
     expect(SITES.length).toBeGreaterThanOrEqual(45);
-    expect(new Set(SITES.map((s) => rel(s.file))).size).toBeGreaterThanOrEqual(28);
+    expect(new Set(SITES.map((s) => s.file)).size).toBeGreaterThanOrEqual(28);
   });
 
   it("reads one file end to end, so a matcher that stopped working is visible", () => {
     // A positive control. member-cert-manage.tsx has four display sites: three
     // plain and one behind the revoke-specific map.
-    const file = path.join(ROOT, "src/components/admin/member-cert-manage.tsx");
-    const mine = SITES.filter((s) => s.file === file);
+    const mine = SITES.filter((s) => s.file === "src/components/admin/member-cert-manage.tsx");
     expect(mine).toHaveLength(4);
     expect(mine.every((s) => TRANSLATES(s.text))).toBe(true);
     expect(mine.filter((s) => s.text.includes("REVOKE_ERRORS["))).toHaveLength(1);
   });
 
   it("reaches both halves of the console, components and route folders", () => {
-    const files = SITES.map((s) => rel(s.file));
+    const files = SITES.map((s) => s.file);
     expect(files.some((f) => f.startsWith("src/components/admin/"))).toBe(true);
     expect(files.some((f) => f.startsWith("src/app/(admin)/"))).toBe(true);
   });
@@ -320,11 +343,9 @@ describe("the admin error scanner is reading something", () => {
 
 describe("every admin screen shows a failed action's error as a sentence", () => {
   it("or the site is allowlisted with a reason", () => {
-    const offenders = SITES.filter(
-      (s) => !TRANSLATES(s.text) && !ALLOWED_WITHOUT_TRANSLATION[key(s)],
-    );
+    const offenders = UNTRANSLATED.filter((s) => !ALLOWED.isAllowed(s));
     expect(
-      offenders.map((s) => `${key(s)}  ${s.text}`),
+      offenders.map((s) => `${s.file}:${s.line}  ${s.text}${ALLOWED.noteFor(s)}`),
       "This renders an admin action's machine token straight onto a staff screen —\n"
         + '"Update failed: bad_args". Wrap it in adminActionMessage() from\n"'
         + 'src/lib/admin-action-error.ts", which translates a token and passes a written\n'
@@ -341,16 +362,25 @@ describe("every admin screen shows a failed action's error as a sentence", () =>
 });
 
 describe("ALLOWED_WITHOUT_TRANSLATION has no stale or unchecked entries", () => {
-  const untranslated = new Set(SITES.filter((s) => !TRANSLATES(s.text)).map(key));
-
   it("every entry still names a site that does not translate", () => {
-    for (const entry of Object.keys(ALLOWED_WITHOUT_TRANSLATION)) {
-      expect(
-        untranslated.has(entry),
-        `${entry} is allowlisted but is no longer an untranslated display site — it `
-          + "moved, was fixed, or was deleted. Drop the entry.",
-      ).toBe(true);
-    }
+    expect(
+      ALLOWED.stale,
+      "An allowlist entry no longer names an untranslated display site. Moving the site "
+        + "down its file does NOT do this — the key is the line's text, not its number — "
+        + "so one of these was fixed, deleted, or rewritten.",
+    ).toEqual([]);
+    // Nothing may be exempt by accident: one entry, one site.
+    expect(ALLOWED.resolvedCount).toBe(Object.keys(ALLOWED_WITHOUT_TRANSLATION).length);
+  });
+
+  it("no entry is ambiguous or malformed", () => {
+    // The price of keying on the line's text: two identical lines in one file.
+    // An entry that cannot say which one it means exempts NEITHER, and says so
+    // here rather than quietly waving both through.
+    expect(ALLOWED.ambiguous, "An allowlist entry does not pin one site.").toEqual([]);
+    expect(ALLOWED.malformed, "An allowlist key is not in `<file> :: <line text>` form.").toEqual(
+      [],
+    );
   });
 
   it("every reason is a sentence, not a shrug", () => {
@@ -374,6 +404,98 @@ describe("ALLOWED_WITHOUT_TRANSLATION has no stale or unchecked entries", () => 
       "utf8",
     );
     expect(item).toContain("MESSAGES[code] ?? adminActionMessage(code)");
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 3b. The allowlist key itself
+//
+// Both scanners that carry an allowlist share one resolver
+// (tests/helpers/source-occurrence-allowlist.ts), and the behaviour that makes
+// it safe to key on text — a moved occurrence is still pinned, an identical
+// twin is NOT waved through — is exercised here on synthetic occurrences
+// rather than only on whatever the repository happens to contain today. The
+// member-facing sweep in tests/member-silent-failures.test.ts relies on the
+// same guarantees and does not repeat these.
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe("an allowlist keyed on source text, not on a line number", () => {
+  const at = (file: string, line: number, text: string) => ({ file, line, text });
+  const terms = { noun: "offending read", fix: "Re-read the reason." };
+
+  it("follows an occurrence that moved down its file", () => {
+    const entry = { "a.ts :: const { data } = await q();": "a reason" };
+    const before = [at("a.ts", 12, "const { data } = await q();")];
+    const after = [at("a.ts", 97, "const { data }   =  await q();")];
+    for (const population of [before, after]) {
+      const resolved = resolveSourceAllowlist(population, entry, terms);
+      expect(resolved.isAllowed(population[0])).toBe(true);
+      expect([...resolved.stale, ...resolved.ambiguous, ...resolved.malformed]).toEqual([]);
+    }
+  });
+
+  it("goes stale when the occurrence is deleted or genuinely rewritten", () => {
+    const entry = { "a.ts :: const { data } = await q();": "a reason" };
+    const gone = resolveSourceAllowlist([], entry, terms);
+    expect(gone.stale).toHaveLength(1);
+    expect(gone.resolvedCount).toBe(0);
+
+    const rewritten = [at("a.ts", 12, "const { data } = await other();")];
+    const drifted = resolveSourceAllowlist(rewritten, entry, terms);
+    expect(drifted.isAllowed(rewritten[0])).toBe(false);
+    expect(drifted.stale.join("\n")).toContain("line 12: const { data } = await other();");
+  });
+
+  it("exempts NEITHER of two identical occurrences until the entry says which", () => {
+    // The one thing a text key gives up, made loud instead of silent: this is
+    // how a second unguarded read, identical to an allowlisted one, is caught.
+    const twins = [at("a.ts", 12, "const { data } = await q();"), at("a.ts", 40, "const { data } = await q();")];
+    const vague = resolveSourceAllowlist(twins, { "a.ts :: const { data } = await q();": "r" }, terms);
+    expect(vague.isAllowed(twins[0])).toBe(false);
+    expect(vague.isAllowed(twins[1])).toBe(false);
+    expect(vague.ambiguous).toHaveLength(1);
+    expect(vague.ambiguous[0]).toContain("could mean any of 2 identical offending reads");
+    expect(vague.noteFor(twins[0])).toContain("exempts none");
+
+    const pinned = resolveSourceAllowlist(
+      twins,
+      { "a.ts #2 :: const { data } = await q();": "the second one only" },
+      terms,
+    );
+    expect(pinned.isAllowed(twins[0])).toBe(false);
+    expect(pinned.isAllowed(twins[1])).toBe(true);
+    expect([...pinned.stale, ...pinned.ambiguous]).toEqual([]);
+  });
+
+  it("refuses an index past the end, and two entries for one occurrence", () => {
+    const one = [at("a.ts", 12, "const { data } = await q();")];
+    const past = resolveSourceAllowlist(one, { "a.ts #2 :: const { data } = await q();": "r" }, terms);
+    expect(past.isAllowed(one[0])).toBe(false);
+    expect(past.stale[0]).toContain("names occurrence #2");
+
+    const doubled = resolveSourceAllowlist(
+      one,
+      {
+        "a.ts :: const { data } = await q();": "one reason",
+        "a.ts #1 :: const { data } = await q();": "another reason",
+      },
+      terms,
+    );
+    expect(doubled.ambiguous[0]).toContain("Two entries name the same offending read");
+  });
+
+  it("rejects a key that is not <file> :: <text>, a line number among them", () => {
+    const one = [at("a.ts", 12, "const { data } = await q();")];
+    const old = resolveSourceAllowlist(one, { "a.ts:12": "the old line-keyed form" }, terms);
+    expect(old.malformed).toHaveLength(1);
+    expect(old.malformed[0]).toContain("Line numbers are not keys here");
+    expect(old.isAllowed(one[0])).toBe(false);
+  });
+
+  it("spells a key the same way the failure messages do", () => {
+    expect(occurrenceKey("a.ts", "  setError( res.error );\n")).toBe("a.ts :: setError( res.error );");
+    expect(occurrenceKey("a.ts", "setError(res.error);", 2)).toBe("a.ts #2 :: setError(res.error);");
+    expect(collapse("  a\n\t b ")).toBe("a b");
   });
 });
 
