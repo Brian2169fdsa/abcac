@@ -39,15 +39,41 @@ export function FieldGrid({ items }: { items: { label: string; value: ReactNode 
   );
 }
 
-/** A bordered table wrapper matching the admin list styling. */
+/**
+ * A bordered table wrapper matching the admin list styling.
+ *
+ * TWO empty states, never one. `empty` is the ordinary copy for a member who
+ * genuinely has none of something — "No certifications issued." — and it is a
+ * lie about a read that did not answer. supabase-js RESOLVES a failed query
+ * (`{ data: null, error }`, nothing thrown; postgrest-js only throws under
+ * `throwOnError`, which this repo never sets), so `data ?? []` hands this
+ * component the identical `[]` an empty table does, and the empty state it
+ * prints over it reads as a fact about the member. The page that bound the
+ * error knows the difference and passes the refusal down as `loadError`; that
+ * is what goes where the empty state would have gone, in the repo's amber
+ * load-fault palette rather than the ordinary muted grey.
+ *
+ * The two must stay distinguishable on the screen, because the right reaction
+ * to each is the opposite of the other: one is a fact about the member to act
+ * on, the other is a reason to reload before acting at all. Same prop, same
+ * palette and same reasoning as `loadError` in
+ * components/admin/member-list-table.tsx.
+ *
+ * ROWS WIN OVER BOTH. `loadError` replaces the EMPTY STATE, not the data: a
+ * table that has rows still shows them, so a partial failure elsewhere on the
+ * page can never blank a surface that answered.
+ */
 export function DataTable({
   head,
   rows,
   empty,
+  loadError = null,
 }: {
   head: ReactNode[];
   rows: ReactNode[][];
   empty: string;
+  /** Staff sentence when THIS table's read failed. Never Postgres text. */
+  loadError?: string | null;
 }) {
   return (
     <div className="overflow-x-auto rounded-xl border border-line bg-surface">
@@ -62,7 +88,16 @@ export function DataTable({
         <tbody>
           {rows.length === 0 ? (
             <tr>
-              <td colSpan={head.length} className="px-5 py-6 text-center text-muted">{empty}</td>
+              {loadError ? (
+                <td
+                  colSpan={head.length}
+                  className="border border-amber-300 bg-amber-50 px-5 py-6 text-center text-sm text-amber-900"
+                >
+                  {loadError}
+                </td>
+              ) : (
+                <td colSpan={head.length} className="px-5 py-6 text-center text-muted">{empty}</td>
+              )}
             </tr>
           ) : (
             rows.map((r, i) => (

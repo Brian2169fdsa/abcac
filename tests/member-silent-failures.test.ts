@@ -521,6 +521,142 @@ describe("a fee is never reported unpaid because the payment read failed", () =>
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
+// 2b-ii. /account/experience reads THREE tables, and each one speaks only for
+//        itself.
+//
+// Two defects of this same class lived here after the first fix. One `loadError`
+// flag covered both tables in the Promise.all, so a failed SUPERVISION read
+// also told a member with no employment history that their employment records
+// could not be loaded — a refusal to say a true thing, which sends somebody to
+// ABCAC about a table that answered perfectly well. And the third read, the
+// supervision recorded FOR the member, consulted its error (`if (!error)`) and
+// then dropped it: no log line, no sentence, and the whole "Supervision You
+// Receive" section vanished, because it renders only when the list is
+// non-empty. A supervised member saw no sign the record exists.
+//
+// The page reads `supervision_records` TWICE — the supervisee direction first,
+// then the supervisor direction inside the Promise.all — and the fake resolves
+// per (table, op), so the two are separated by call order here exactly as the
+// admin suite separates the two `profiles` reads. If that order ever changes
+// these tests fail rather than quietly measure the other read.
+// ═══════════════════════════════════════════════════════════════════════════
+
+describe("/account/experience — three reads, three separate claims", () => {
+  const EMPLOYMENT_FAILED = "Your employment records could not be loaded just now";
+  const EMPLOYMENT_EMPTY = "No employment records yet.";
+  const SUPERVISION_FAILED = "Your supervision records could not be loaded just now";
+  const SUPERVISION_EMPTY = "No supervision records yet.";
+  const SUPERVISEE_FAILED =
+    "The supervision an ABCAC supervisor has recorded for you could not be loaded just now";
+  const SUPERVISEE_SECTION = "Supervision You Receive";
+  const AMBER_FAULT = "border-amber-300 bg-amber-50";
+
+  const SUPERVISEE_ROW = {
+    id: "sup-fixture",
+    supervisee_name: null,
+    supervisee_credential: "CAC",
+    start_date: "2026-01-01",
+    end_date: null,
+    status: "active",
+    supervisor: { first_name: "Fixture", last_name: "Supervisor", email: null },
+  };
+
+  /** The two `supervision_records` reads, in the page's declaration order. */
+  const supervisionReads = (supervisee: QueryResult, supervisor: QueryResult = { data: [] }) => {
+    let seen = 0;
+    return client((t) => {
+      if (t !== "supervision_records") return {};
+      seen += 1;
+      return seen === 1 ? supervisee : supervisor;
+    });
+  };
+
+  const experience = (c: typeof active) => printedBy(AccountExperiencePage as MemberPage, c);
+
+  it("blames only the employment table when only the employment read failed", async () => {
+    const printed = await experience(failing("employment_records"));
+    expect(printed).toContain(EMPLOYMENT_FAILED);
+    expect(printed).not.toContain(EMPLOYMENT_EMPTY);
+    // The over-firing twin, in the same render: the supervision read answered
+    // and found nothing, and that is a true thing this page must still say.
+    expect(printed).toContain(SUPERVISION_EMPTY);
+    expect(printed).not.toContain(SUPERVISION_FAILED);
+  });
+
+  it("blames only the supervision table when only the supervision read failed", async () => {
+    const printed = await experience(supervisionReads({ data: [] }, { error: dbError() }));
+    expect(printed).toContain(SUPERVISION_FAILED);
+    expect(printed).not.toContain(SUPERVISION_EMPTY);
+    // The other half of the same over-fire: employment answered, and empty.
+    expect(printed).toContain(EMPLOYMENT_EMPTY);
+    expect(printed).not.toContain(EMPLOYMENT_FAILED);
+  });
+
+  it("says the supervision recorded FOR the member could not be read", async () => {
+    const printed = await experience(supervisionReads({ error: dbError() }));
+    // The section is SHOWN, which it was not before: hidden is what a member
+    // who is supervised cannot tell from having no record.
+    expect(printed).toContain(SUPERVISEE_SECTION);
+    expect(printed).toContain(SUPERVISEE_FAILED);
+    expect(printed).toContain(AMBER_FAULT);
+    // And it does not claim anything about their record either way.
+    expect(printed).not.toContain("You are not currently recorded as a supervisee.");
+    // Nor does it blame the two tables that answered.
+    expect(printed).not.toContain(EMPLOYMENT_FAILED);
+    expect(printed).not.toContain(SUPERVISION_FAILED);
+  });
+
+  it("logs that third read's real reason, which it used to swallow in silence", async () => {
+    const logged: string[] = [];
+    vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => {
+      logged.push(args.map(String).join(" "));
+    });
+    await experience(supervisionReads({ error: dbError() }));
+    expect(logged.join("\n")).toContain("supervision_records:supervisee");
+    expect(logged.join("\n")).toContain(PG_MESSAGE);
+  });
+
+  it("says none of it when all three reads answered and found nothing", async () => {
+    // The over-firing twin for the whole page. Note the supervisee SECTION is
+    // absent here and that is right: there is nothing to show and nothing to
+    // report, so a member who is not supervised is not told about supervision.
+    const printed = await experience(client());
+    expect(printed).toContain(EMPLOYMENT_EMPTY);
+    expect(printed).toContain(SUPERVISION_EMPTY);
+    expect(printed).not.toContain(EMPLOYMENT_FAILED);
+    expect(printed).not.toContain(SUPERVISION_FAILED);
+    expect(printed).not.toContain(SUPERVISEE_FAILED);
+    expect(printed).not.toContain(SUPERVISEE_SECTION);
+    expect(printed).not.toContain(MEMBER_LOAD_ERROR);
+    expect(printed).not.toContain(AMBER_FAULT);
+  });
+
+  it("still lists the supervision recorded for a member who has some", async () => {
+    // The over-firing twin for the third read: the rows are the point of the
+    // section, and the fix must not replace them with a notice.
+    const printed = await experience(supervisionReads({ data: [SUPERVISEE_ROW] }));
+    expect(printed).toContain(SUPERVISEE_SECTION);
+    expect(printed).toContain("Fixture Supervisor");
+    expect(printed).not.toContain(SUPERVISEE_FAILED);
+    expect(printed).not.toContain(AMBER_FAULT);
+  });
+
+  it("leaks no Postgres text whichever of the three failed", async () => {
+    for (const c of [
+      failing("employment_records"),
+      supervisionReads({ data: [] }, { error: dbError() }),
+      supervisionReads({ error: dbError() }),
+    ]) {
+      const printed = await experience(c);
+      expect(printed).not.toContain(PG_MESSAGE);
+      expect(printed).not.toMatch(DB_WORDS);
+      // It still renders — a load failure is not a crash.
+      expect(printed).toContain("Experience & Credentials");
+    }
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
 // 2c. "ABCAC has not published the requirement" is never said about a failure.
 // ═══════════════════════════════════════════════════════════════════════════
 
