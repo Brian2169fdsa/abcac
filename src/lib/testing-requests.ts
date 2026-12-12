@@ -369,7 +369,17 @@ export function duplicateTestingRequestMessage(examCode: string, mode: string): 
   );
 }
 
-/** What the member reads when an upload could not be recorded on the request. */
+/**
+ * What the member reads when an upload could not be recorded on the request.
+ *
+ * It points at ABCAC rather than at a control, deliberately: the member side of
+ * the portal has no re-attach button on a saved registration (the upload lives
+ * on the registration form), and staff DO have one —
+ * attachAzbbheLetterForStaff exists for exactly this, a letter ABCAC holds
+ * outside the portal or an upload that failed to save. Telling the member to
+ * try again somewhere that does not exist would push them back to the form,
+ * which is a new registration and a second fee.
+ */
 export const TESTING_ATTACHMENT_NOT_SAVED =
   "Your file was uploaded but could not be attached to this exam registration, so ABCAC cannot see it yet. "
-  + "Open Exam Registration and attach it again — do not start a new registration.";
+  + "Do not start a new registration — contact ABCAC and staff will attach it to the registration you already have.";

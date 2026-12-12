@@ -324,9 +324,12 @@ describe("member-side writes on a testing request answer honestly", () => {
     }
   });
 
-  it("the sentence tells the member what to do and what NOT to do", () => {
-    expect(TESTING_ATTACHMENT_NOT_SAVED).toMatch(/attach it again/i);
+  it("the sentence names a route that exists, and the one that would cost money", () => {
+    // There is no member-side re-attach control on a saved registration, so the
+    // copy must not send them back to the form — that is a new registration.
+    expect(TESTING_ATTACHMENT_NOT_SAVED).toMatch(/contact ABCAC/i);
     expect(TESTING_ATTACHMENT_NOT_SAVED).toMatch(/do not start a new registration/i);
+    expect(TESTING_ATTACHMENT_NOT_SAVED).not.toMatch(/attach it again/i);
   });
 });
 
