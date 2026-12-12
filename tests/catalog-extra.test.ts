@@ -68,9 +68,13 @@ describe("getPriceId", () => {
   });
 
   it("does not fall back to test prices for live keys", () => {
-    expect(
-      getPriceId("initial-certification-full-application-exam-fee", "sk_live_example"),
-    ).toBeUndefined();
+    const slug = "initial-certification-full-application-exam-fee";
+    const live = getPriceId(slug, "sk_live_example");
+    const test = getPriceId(slug, "sk_test_example");
+    // A live key must resolve from the live map only — never silently reuse a
+    // test price id, which would send real members to a test-mode checkout.
+    expect(live).toMatch(/^price_/);
+    expect(live).not.toBe(test);
   });
 
   it("returns undefined for a slug that does not exist in the price map", () => {

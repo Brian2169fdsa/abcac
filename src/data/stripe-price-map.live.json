@@ -1,1 +1,15 @@
-{}
+{
+  "initial-certification-full-application-exam-fee": "price_1UlhUyF95bCMc0sU6s612MiA",
+  "initial-certification-full-application-exam-fee-remote-proctored-exam": "price_1UlhUzF95bCMc0sUzqOKIhhW",
+  "certification-certification-only-fee-already-passed-icrc-exam": "price_1UlhUzF95bCMc0sUfQD4PMu4",
+  "certification-renewal-2-year-credential-renewal-fee": "price_1UlhV0F95bCMc0sUvNQ85dba",
+  "certification-sync": "price_1UlhV0F95bCMc0sUjZiLklCH",
+  "printed-certificate-copy": "price_1UlhV1F95bCMc0sURLy6SoKi",
+  "icrc-reciprocity-transfer": "price_1UlhV2F95bCMc0sU9UvFjDNw",
+  "testing-for-licensure-with-azbbhe": "price_1UlhV2F95bCMc0sUm8DLi8Ta",
+  "testing-for-licensure-with-azbbhe-remote-proctored-exam": "price_1UlhV3F95bCMc0sUZkTJpcTn",
+  "ceu-workshop-endorsement-up-to-8-contact-hours": "price_1UlhV3F95bCMc0sUmlQhpwTA",
+  "ceu-workshop-endorsement-9-15-contact-hours": "price_1UlhV4F95bCMc0sU6nGYXayf",
+  "ceu-workshop-endorsement-more-than-15-contact-hours": "price_1UlhV5F95bCMc0sUSVJJZUcN",
+  "annual-credential-fee-approved-ceu-providers": "price_1UlhV5F95bCMc0sU1m3KMYf8"
+}
