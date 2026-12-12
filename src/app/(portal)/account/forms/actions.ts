@@ -8,6 +8,7 @@ import { sendEmail } from "@/lib/email";
 import { getFormDefinition, getFormWorkflow, getWorkflowForms, type FormWorkflow } from "@/lib/form-library";
 import { isDigitalPacketComplete } from "@/lib/digital-form-progress";
 import { appTypeAliases, draftsNewestFirst, packetCandidates } from "@/lib/digital-packet-rows";
+import { answersTooLongMessage, overLongAnswers } from "@/lib/form-answer-limits";
 import type { DigitalApplicationDetails, DigitalFormDocument, FormAnnotation, SmartFormField } from "@/lib/digital-form-types";
 import { MEMBER_LOAD_ERROR, describeError, logAndMask } from "@/lib/member-safe-error";
 import { getNativeFormSchema } from "@/lib/native-form-schemas";
@@ -73,6 +74,18 @@ function escapeHtml(value: string) {
   return value.replace(/[&<>'"]/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" })[character] ?? character);
 }
 
+/**
+ * Narrow one form's annotations to the shape that is stored.
+ *
+ * `value` is the one field that is NOT cut to length here. It used to go
+ * through the same `clean(..., 2000)` helper as every other field, i.e. a
+ * `slice`, which cannot fail — so a long narrative was silently shortened on
+ * save and the member's answer came back stopping mid-sentence with nothing on
+ * screen to say why. The bound still exists and is still 2000
+ * (@/lib/form-answer-limits), but it is now stated in the input and REFUSED at
+ * by the caller below, not applied behind the member's back. Trimming stays:
+ * whitespace is not an answer.
+ */
 function sanitizeAnnotations(value: FormAnnotation[]) {
   return (value ?? []).slice(0, 800).map((annotation) => ({
     id: clean(annotation.id, 80),
@@ -83,7 +96,7 @@ function sanitizeAnnotations(value: FormAnnotation[]) {
     width: annotation.width === undefined ? undefined : Math.max(0.01, Math.min(1, Number(annotation.width) || 0.01)),
     height: annotation.height === undefined ? undefined : Math.max(0.01, Math.min(1, Number(annotation.height) || 0.01)),
     label: annotation.label ? clean(annotation.label, 240) : undefined,
-    value: clean(annotation.value, 2000),
+    value: String(annotation.value ?? "").trim(),
     type: ["text", "check", "date", "signature"].includes(annotation.type) ? annotation.type : "text",
     author: annotation.author === "signer" ? "signer" : "applicant",
   })) as FormAnnotation[];
@@ -104,6 +117,15 @@ export async function saveDigitalApplication(input: SaveDigitalApplicationInput)
       completed: document.completed === true,
       completedAt: document.completed === true ? clean(document.completedAt || new Date().toISOString(), 40) : null,
     }));
+  // An over-long answer is REFUSED, not trimmed — on a draft save as much as a
+  // submit, because a draft that came back shortened is the same lost sentence.
+  // `maxLength` on the inputs means a member walking the UI never reaches this;
+  // reaching it means something bypassed the input, and the right answer then
+  // is to write nothing and say which answer is too long.
+  const overLong = overLongAnswers(documents);
+  if (overLong.length > 0) {
+    return { ok: false, error: answersTooLongMessage(overLong) };
+  }
   const submissionMode = input.submissionMode === "paper" ? "paper" : "digital";
   if (input.status === "submitted" && submissionMode === "digital" && !isDigitalPacketComplete(documents, workflow.formKeys)) {
     return { ok: false, error: `Complete and confirm all ${workflow.formKeys.length} required form${workflow.formKeys.length === 1 ? "" : "s"} before submitting this packet.` };

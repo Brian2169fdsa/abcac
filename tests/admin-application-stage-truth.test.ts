@@ -467,7 +467,7 @@ describe("2 — the member's own timeline is unchanged", () => {
     expect(source(TRAIL_FILE)).toContain("APPLICATION_STAGES");
   });
 
-  async function renderMember(status: string | null) {
+  async function renderMember(status: string | null, adminNotes: string | null = null) {
     active = makeClient({ id: MEMBER_ID }, (table) => {
       if (table === "applications") {
         return {
@@ -480,7 +480,7 @@ describe("2 — the member's own timeline is unchanged", () => {
               submitted_at: "2026-02-03T17:00:00Z",
               reviewed_at: null,
               est_completion: null,
-              admin_notes: null,
+              admin_notes: adminNotes,
             },
           ],
           error: null,
@@ -506,9 +506,24 @@ describe("2 — the member's own timeline is unchanged", () => {
     );
   });
 
-  it("still prints its own rejected sentence, unchanged", async () => {
-    const text = deepCollapsed(await renderMember("rejected"));
-    expect(text).toContain("Not approved — see reviewer notes below.");
+  it("sends a rejected member to the note only when there IS one (defect D10)", async () => {
+    // This test used to pin "Not approved — see reviewer notes below." as the
+    // member page's unchanged sentence, and it was unchanged — it was also
+    // wrong whenever `admin_notes` is null, which is every rejection nobody
+    // typed a reason into. The note under "Note from ABCAC" IS `admin_notes`,
+    // so the banner's wording now follows it. The ladder, the draft sentence
+    // and everything else this group pins are still untouched.
+    const withNote = deepCollapsed(await renderMember("rejected", "Hours short for 2026."));
+    expect(withNote).toContain("Not approved — read the note from ABCAC below.");
+    expect(withNote).toContain("Note from ABCAC");
+    expect(withNote).toContain("Hours short for 2026.");
+
+    const withoutNote = deepCollapsed(await renderMember("rejected"));
+    expect(withoutNote).toContain(
+      "Not approved — no reason has been added here. Use Messages to ask ABCAC why.",
+    );
+    expect(withoutNote).not.toContain("read the note from ABCAC below");
+    expect(withoutNote).not.toContain("Note from ABCAC");
   });
 
   it("shows the member NONE of the staff fault copy", async () => {

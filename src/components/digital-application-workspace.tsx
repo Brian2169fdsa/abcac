@@ -8,7 +8,7 @@ import { MEMBER_LOAD_ERROR, logAndMask } from "@/lib/member-safe-error";
 import type { DigitalFormDocument, FormAnnotation, SmartFormField } from "@/lib/digital-form-types";
 import type { PaperExtractionJobView } from "@/lib/paper-extraction-jobs";
 import type { FormDefinition } from "@/lib/form-library";
-import { hasCompletedEntry, isDigitalFormComplete, isDigitalPacketComplete, isPacketReadyToSubmit } from "@/lib/digital-form-progress";
+import { FORM_REOPENED_BY_EDIT, editClearsConfirmation, hasCompletedEntry, isDigitalFormComplete, isDigitalPacketComplete, isPacketReadyToSubmit, reopenedMarkerAfterToggle, showsReopenedNotice } from "@/lib/digital-form-progress";
 import { getWorkflowFees } from "@/lib/form-library";
 import {
   AUTOSAVE_EDITABLE_STATUSES,
@@ -127,6 +127,16 @@ export function DigitalApplicationWorkspace({
   const [testingRequestId, setTestingRequestId] = useState(initialTestingRequestId ?? "");
   const [signerActionBusyId, setSignerActionBusyId] = useState<string | null>(null);
   const [lastSavedAt, setLastSavedAt] = useState<string | null>(savedAt);
+  // ── D6: an edit un-confirms a confirmed form, and now says so ───────────
+  //
+  // Which form had its confirmation cleared by the member's own typing (null
+  // when none has). The rule it reports is unchanged — a changed form must be
+  // confirmed again — and nothing here blocks or delays re-confirming it. The
+  // bug was that Submit went dead, the card flipped to "Still needs your
+  // attention" and the counter dropped, with no sentence connecting any of it
+  // to the keystroke. Deliberately NOT derived state: "was confirmed, then
+  // edited" is history, and the documents only hold the present.
+  const [reopenedByEdit, setReopenedByEdit] = useState<string | null>(null);
 
   // ── Autosave ───────────────────────────────────────────────────────────
   //
@@ -236,11 +246,28 @@ export function DigitalApplicationWorkspace({
     locked && !decided && !feePaid && !feeStateUnknown && getWorkflowFees(workflowKey).length > 0;
   /** Submitted, undecided, and we cannot say whether the fee is recorded. */
   const feeUnreadable = locked && !decided && feeStateUnknown;
+  /**
+   * Is there a reviewer note on this packet at all?
+   *
+   * `reviewNotes` is `applications.admin_notes`, which is null unless staff
+   * typed into the review panel. The "Not approved" copy below used to send the
+   * member to "the reviewer note below" unconditionally, and the sticky footer
+   * to "the note above" — on a packet with no note that is a dead end on the
+   * one screen where a member most needs an answer. Both sentences now depend
+   * on whether a note exists, and the note block itself is guarded on the same
+   * trimmed value, so neither can point at an empty box.
+   */
+  const hasReviewNote = Boolean((reviewNotes ?? "").trim());
   const stageCopy: Record<string, { title: string; body: string }> = {
     submitted: { title: "Submitted — locked for ABCAC review", body: "Your packet is in. Outside signers you invited may still complete their sections." },
     under_review: { title: "ABCAC is reviewing your packet", body: "Your fee is recorded and staff are working through your application. The decision appears on this page and in your notifications — check back here rather than waiting for an email." },
     approved: { title: "Approved", body: "ABCAC approved this application. Your credential and certificate appear under Certificate & Wallet Card once issued." },
-    rejected: { title: "Not approved", body: "ABCAC did not approve this application. See the reviewer note below and contact the office with questions." },
+    rejected: {
+      title: "Not approved",
+      body: hasReviewNote
+        ? "ABCAC did not approve this application. Read the note from ABCAC below, and contact the office with questions."
+        : "ABCAC did not approve this application. No reason has been added here — contact the office to ask why.",
+    },
   };
   const stage = status ? stageCopy[status] : undefined;
   const fmtDate = (value: string | null) => formatDate(value, "");
@@ -248,6 +275,11 @@ export function DigitalApplicationWorkspace({
   const activeDocument = documents.find((document) => document.formKey === activeFormKey) ?? { formKey: activeFormKey, annotations: [], completed: false };
   const activeFormIndex = packet.findIndex((form) => form.key === activeFormKey);
   const completedForms = documents.filter(isDigitalFormComplete).length;
+  // Shown only while it is still TRUE: the form that was reopened by an edit is
+  // in the packet, is not confirmed, and the member can still act on it. A
+  // member who re-confirms, or whose packet locks, is not nagged. The rule is
+  // a pure function with tests on both directions (@/lib/digital-form-progress).
+  const showReopenedNotice = showsReopenedNotice({ locked, reopenedFormKey: reopenedByEdit, documents });
   const digitalPacketComplete = isDigitalPacketComplete(documents, packet.map((form) => form.key));
   // Paper packets are ready only once the completed form is attached — see
   // isPacketReadyToSubmit(); saveDigitalApplication() enforces the same rule.
@@ -279,6 +311,9 @@ export function DigitalApplicationWorkspace({
   }, [availableSignatureFields, signatureFieldId]);
 
   function setActiveAnnotations(annotations: DigitalFormDocument["annotations"]) {
+    // Recorded BEFORE the write, because the write is what clears the flag:
+    // afterwards there is nothing left to tell the member from.
+    if (editClearsConfirmation(activeDocument)) setReopenedByEdit(activeFormKey);
     setDocuments((current) => current.map((document) => document.formKey === activeFormKey ? { ...document, annotations, completed: false, completedAt: null } : document));
   }
 
@@ -295,6 +330,10 @@ export function DigitalApplicationWorkspace({
       }
     }
     setError(null);
+    // Pressing Confirm or Reopen is the member acting on this form knowingly,
+    // so the "your confirmation was cleared" line has done its job and goes.
+    // Scoped to the active form: another form's notice is still true.
+    setReopenedByEdit((current) => reopenedMarkerAfterToggle(current, activeFormKey));
     const completed = !isDigitalFormComplete(activeDocument);
     setDocuments((current) => current.map((document) => document.formKey === activeFormKey ? { ...document, completed, completedAt: completed ? new Date().toISOString() : null } : document));
     if (completed && activeFormIndex >= 0 && activeFormIndex < packet.length - 1) setActiveFormKey(packet[activeFormIndex + 1].key);
@@ -453,7 +492,7 @@ export function DigitalApplicationWorkspace({
               <p className="text-xs font-semibold uppercase tracking-[0.14em] text-muted">Application status{submittedAt ? ` · submitted ${fmtDate(submittedAt)}` : ""}</p>
               <h2 className="mt-1 text-xl">{stage.title}</h2>
               <p className="mt-2 max-w-2xl text-sm text-muted">{stage.body}</p>
-              {reviewNotes && (inReview || decided) && (
+              {hasReviewNote && (inReview || decided) && (
                 <div className="mt-3 rounded-lg border border-line bg-surface p-3 text-sm"><span className="font-semibold text-ink">Note from ABCAC: </span><span className="text-muted">{reviewNotes}</span></div>
               )}
             </div>
@@ -514,6 +553,9 @@ export function DigitalApplicationWorkspace({
             {activeForm && (activeNativeSchema
               ? <NativeFormEditor schema={activeNativeSchema} annotations={activeDocument.annotations} onChange={setActiveAnnotations} signatureName={signatureName} onSignatureNameChange={setSignatureName} readOnly={locked} />
               : <DigitalPdfEditor form={activeForm} annotations={activeDocument.annotations} onChange={setActiveAnnotations} signatureName={signatureName} onSignatureNameChange={setSignatureName} onFieldsDetected={(fields) => setDetectedFields((current) => ({ ...current, [activeForm.key]: fields }))} readOnly={locked} />)}
+            {showReopenedNotice && reopenedByEdit === activeFormKey && (
+              <p role="status" className="mt-5 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm font-semibold text-amber-900">{FORM_REOPENED_BY_EDIT}</p>
+            )}
             {!locked && <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-bg p-4"><div><p className="text-sm font-semibold">Finished your portion of this form?</p><p className="mt-1 text-xs text-muted">Confirm it here. You can reopen it before submitting the full packet.</p></div><Button type="button" variant={isDigitalFormComplete(activeDocument) ? "outline" : "primary"} onClick={toggleActiveFormComplete}>{isDigitalFormComplete(activeDocument) ? "Reopen this form" : <>Confirm this form <ArrowRight className="h-4 w-4" /></>}</Button></div>}
           </div>
 
@@ -552,7 +594,7 @@ export function DigitalApplicationWorkspace({
           </div>
         </div>
       )}
-      {locked ? <div className={`sticky bottom-4 z-20 rounded-2xl border p-4 text-center text-sm font-semibold shadow-lg backdrop-blur ${status === "rejected" ? "border-red-200 bg-red-600/95 text-white" : "border-success/20 bg-success/95 text-white"}`}>{status === "submitted" ? (feePaid ? "Submitted and fee received — ABCAC will begin review shortly." : "This packet has been submitted and is locked for ABCAC review. Outside signers may still complete invited sections.") : status === "under_review" ? "ABCAC is reviewing this packet. It is read-only." : status === "approved" ? "This application was approved." : "This application was not approved. See the note above."}</div> : <div className="sticky bottom-4 z-20 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line bg-surface/95 p-4 shadow-lg backdrop-blur"><div className="text-sm"><p className="font-semibold">{readyToSubmit ? "Your packet is ready to submit." : mode === "paper" ? "Upload your completed paper packet to submit." : `${completedForms} of ${packet.length} required forms confirmed`}</p>{mode === "digital" && !digitalPacketComplete && <p className="mt-1 text-xs text-muted">Complete and confirm every form before submitting.</p>}{mode === "paper" && !readyToSubmit && <p className="mt-1 text-xs text-muted">Complete the packet above and upload the finished documents before submitting. You can save a draft meanwhile.</p>}{lastSavedAt && <p className="mt-1 text-xs text-muted">Draft saved at {formatSavedTime(lastSavedAt)}</p>}{autosave !== "idle" && <p role="status" className={`mt-1 text-xs ${autosave === "failed" ? "font-semibold text-amber-700" : "text-muted"}`}>{autosave === "saving" ? AUTOSAVE_SAVING : autosave === "saved" ? AUTOSAVE_SAVED : AUTOSAVE_FAILED}</p>}</div><div className="flex flex-wrap gap-3"><Button type="button" variant="outline" size="lg" onClick={() => save("draft")} disabled={busy !== null}>{busy === "save" ? <Loader2 className="h-5 w-5 animate-spin" /> : "Save draft"}</Button><Button type="button" size="lg" onClick={() => save("submitted")} disabled={busy !== null || !readyToSubmit}>{busy === "submit" ? <Loader2 className="h-5 w-5 animate-spin" /> : "Submit complete packet"}</Button></div></div>}
+      {locked ? <div className={`sticky bottom-4 z-20 rounded-2xl border p-4 text-center text-sm font-semibold shadow-lg backdrop-blur ${status === "rejected" ? "border-red-200 bg-red-600/95 text-white" : "border-success/20 bg-success/95 text-white"}`}>{status === "submitted" ? (feePaid ? "Submitted and fee received — ABCAC will begin review shortly." : "This packet has been submitted and is locked for ABCAC review. Outside signers may still complete invited sections.") : status === "under_review" ? "ABCAC is reviewing this packet. It is read-only." : status === "approved" ? "This application was approved." : hasReviewNote ? "This application was not approved. Read the note from ABCAC above." : "This application was not approved. Contact ABCAC to ask why."}</div> : <div className="sticky bottom-4 z-20 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line bg-surface/95 p-4 shadow-lg backdrop-blur"><div className="text-sm"><p className="font-semibold">{readyToSubmit ? "Your packet is ready to submit." : mode === "paper" ? "Upload your completed paper packet to submit." : `${completedForms} of ${packet.length} required forms confirmed`}</p>{mode === "digital" && !digitalPacketComplete && <p className="mt-1 text-xs text-muted">Complete and confirm every form before submitting.</p>}{showReopenedNotice && <p role="status" className="mt-1 text-xs font-semibold text-amber-700">{FORM_REOPENED_BY_EDIT}</p>}{mode === "paper" && !readyToSubmit && <p className="mt-1 text-xs text-muted">Complete the packet above and upload the finished documents before submitting. You can save a draft meanwhile.</p>}{lastSavedAt && <p className="mt-1 text-xs text-muted">Draft saved at {formatSavedTime(lastSavedAt)}</p>}{autosave !== "idle" && <p role="status" className={`mt-1 text-xs ${autosave === "failed" ? "font-semibold text-amber-700" : "text-muted"}`}>{autosave === "saving" ? AUTOSAVE_SAVING : autosave === "saved" ? AUTOSAVE_SAVED : AUTOSAVE_FAILED}</p>}</div><div className="flex flex-wrap gap-3"><Button type="button" variant="outline" size="lg" onClick={() => save("draft")} disabled={busy !== null}>{busy === "save" ? <Loader2 className="h-5 w-5 animate-spin" /> : "Save draft"}</Button><Button type="button" size="lg" onClick={() => save("submitted")} disabled={busy !== null || !readyToSubmit}>{busy === "submit" ? <Loader2 className="h-5 w-5 animate-spin" /> : "Submit complete packet"}</Button></div></div>}
     </div>
   );
 }
