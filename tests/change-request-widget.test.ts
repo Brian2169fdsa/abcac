@@ -6,8 +6,14 @@ import {
   AI_OFF_NOTE,
   CHANGE_REQUEST_POLL_MS,
   CHAT_GREETING,
+  LAUNCHER_DRAGGED_CLASS,
+  LAUNCHER_DRAG_HINT,
+  LAUNCHER_DRAG_THRESHOLD_PX,
+  LAUNCHER_ESTIMATED_SIZE,
+  LAUNCHER_HINT_ID,
   LAUNCHER_LABEL,
   LAUNCHER_POSITION_CLASS,
+  LAUNCHER_POSITION_STORAGE_KEY,
   PANEL_BACKDROP_CLASS,
   PANEL_OVERLAY_CLASS,
   PANEL_POSITION_CLASS,
@@ -15,9 +21,13 @@ import {
   charCount,
   chatFailureMessage,
   checkDraft,
+  clampLauncherPosition,
   formHasContent,
+  isDragGesture,
+  launcherClearsAssistant,
   normalizeDraft,
   readRequestList,
+  readStoredLauncherPosition,
   requestDateLabel,
   requestErrorMessage,
   sortByNewest,
@@ -26,6 +36,7 @@ import {
   withNewRequest,
   type ChangeRequestChatTurn,
 } from "@/components/change-request/change-request-widget";
+import { CHANGE_REQUEST_ELIGIBILITY_URL } from "@/components/change-request/change-request-widget-auto";
 import {
   authorLabel,
   isOwnerVoice,
@@ -65,8 +76,10 @@ function source(relative: string): string {
 const ICON = "src/components/change-request/change-request-icon.tsx";
 const WIDGET = "src/components/change-request/change-request-widget.tsx";
 const THREAD = "src/components/change-request/change-request-thread.tsx";
+const AUTO = "src/components/change-request/change-request-widget-auto.tsx";
 const ADMIN_LAYOUT = "src/app/(admin)/admin/layout.tsx";
 const PORTAL_LAYOUT = "src/app/(portal)/layout.tsx";
+const SITE_LAYOUT = "src/app/(site)/layout.tsx";
 
 /** A fabricated row. No real member data — see CLAUDE.md. */
 function row(over: Partial<ChangeRequestRow> = {}): ChangeRequestRow {
@@ -131,25 +144,32 @@ describe("the change-request icon", () => {
   });
 });
 
-// ── Position: a labelled tab on the left edge, never the assistant's corner ─
+// ── Position: a labelled tab on the right edge, clear of the assistant ─────
 //
 // It used to be an unlabelled circle in the bottom-left corner and the owner
-// could not find it. These assertions are the same assertions as before —
-// the markup must agree with the exported constant, and the two launchers must
-// never share a corner — restated for where it sits now.
+// could not find it; then a labelled tab on the left edge, which covered the
+// portal and admin sidebars. It is now on the RIGHT edge, vertically centred,
+// and draggable. These assertions are the same two assertions as before — the
+// markup must agree with the exported constant, and it must not collide with
+// the AI assistant — restated for where it sits now.
 
 describe("where the launcher sits", () => {
   const src = source(WIDGET);
 
-  it("is flush to the left edge, vertically centred, and off every corner", () => {
-    expect(LAUNCHER_POSITION_CLASS).toBe("fixed left-0 top-1/2 -translate-y-1/2 z-50");
+  it("is flush to the right edge, vertically centred, and off every corner", () => {
+    expect(LAUNCHER_POSITION_CLASS).toBe("fixed right-0 top-1/2 -translate-y-1/2 z-50");
     // ...and the button actually uses the constant, so the test cannot pass
     // while the markup says something else.
-    expect(src).toContain("${LAUNCHER_POSITION_CLASS}");
-    // Centred on the edge, not parked in a corner where it hides.
+    expect(src).toContain("LAUNCHER_POSITION_CLASS}");
+    // The right EDGE, centred — not the right-hand corners, where the
+    // assistant lives and where a small button goes unnoticed.
+    expect(LAUNCHER_POSITION_CLASS).toContain("right-0");
     expect(LAUNCHER_POSITION_CLASS).toContain("top-1/2");
     expect(LAUNCHER_POSITION_CLASS).toContain("-translate-y-1/2");
     expect(LAUNCHER_POSITION_CLASS).not.toMatch(/\bbottom-/);
+    // Rounded on the LEFT now, because the right side is against the edge.
+    expect(src).toContain("rounded-l-xl");
+    expect(src).toContain("sm:rounded-l-2xl");
   });
 
   it("carries a visible text label, not an icon on its own", () => {
@@ -165,16 +185,35 @@ describe("where the launcher sits", () => {
     expect(src).toContain("bg-brand py-2");
     expect(src).toContain("hover:bg-brand-600");
     expect(src).toContain("focus-visible:ring-brand");
-    expect(src).not.toContain("h-14 w-14");
+    // The 56px circle it used to be. Prose may name those classes (the
+    // assistant's corner arithmetic does); no className may use them.
+    expect(src).not.toMatch(/className=[^\n]*h-14 w-14/);
+    expect(src).not.toMatch(/className=[^\n]*rounded-full bg-surface/);
   });
 
-  it("never reaches into the AI assistant's bottom-right corner", () => {
-    expect(src).not.toContain("right-5");
-    expect(PANEL_POSITION_CLASS).not.toContain("right-5");
-    expect(LAUNCHER_POSITION_CLASS).not.toContain("right-5");
-    // The neighbour still owns that corner; if it ever moves, this fails and
+  it("cannot touch the AI assistant's bottom-right corner at any real window height", () => {
+    // Both are on the right-hand side now, so "other side of the screen" is no
+    // longer the argument — the arithmetic is. The assistant's launcher is
+    // `bottom-5 right-5` around an `h-14 w-14` circle; this tab is centred
+    // vertically. If the neighbour ever moves, these two lines fail and
     // somebody re-checks the pair rather than discovering a stack of two.
-    expect(source("src/components/assistant/chat-widget.tsx")).toContain("bottom-5 right-5");
+    const assistant = source("src/components/assistant/chat-widget.tsx");
+    expect(assistant).toContain("bottom-5 right-5");
+    expect(assistant).toContain("h-14 w-14");
+    // This launcher is at the edge, not in that corner.
+    expect(LAUNCHER_POSITION_CLASS).not.toContain("bottom-5");
+    expect(PANEL_POSITION_CLASS).not.toContain("bottom-5");
+
+    // Every height a browser window can realistically be, from a short laptop
+    // window to a 4K display, and a phone in landscape.
+    for (const height of [320, 414, 480, 568, 667, 768, 800, 900, 1080, 1440, 2160]) {
+      expect(launcherClearsAssistant(height)).toBe(true);
+    }
+    // The geometry only fails below ~240px, which no browser window can be —
+    // and a nonsense height is reported as "not clear" rather than cleared.
+    expect(launcherClearsAssistant(200)).toBe(false);
+    expect(launcherClearsAssistant(0)).toBe(false);
+    expect(launcherClearsAssistant(Number.NaN)).toBe(false);
   });
 
   it("opens a modal centred on both axes over a dimmed backdrop", () => {
@@ -221,6 +260,182 @@ describe("where the launcher sits", () => {
   });
 });
 
+// ── Dragging it around ─────────────────────────────────────────────────────
+//
+// The owner asked for a button he can "drag around if you want". The one thing
+// that would make it feel broken is a drag that also opens the panel, so the
+// drag/click decision is a pure function and is tested as one.
+
+describe("drag or click", () => {
+  it("treats a wobble as a click and a shove as a drag", () => {
+    expect(LAUNCHER_DRAG_THRESHOLD_PX).toBe(5);
+    // Under the threshold: a click. Fingers and mice both move a pixel or two.
+    expect(isDragGesture(0, 0)).toBe(false);
+    expect(isDragGesture(1, 1)).toBe(false);
+    expect(isDragGesture(-3, 2)).toBe(false);
+    expect(isDragGesture(4.9, 0)).toBe(false);
+    // At or past it: a drag, in any direction.
+    expect(isDragGesture(5, 0)).toBe(true);
+    expect(isDragGesture(0, -5)).toBe(true);
+    expect(isDragGesture(-40, 120)).toBe(true);
+    // Diagonals go by distance, not by either axis alone: 4,4 is 5.66px.
+    expect(isDragGesture(4, 4)).toBe(true);
+    expect(isDragGesture(3, 3)).toBe(false);
+  });
+
+  it("never reads a nonsense delta as a drag", () => {
+    for (const [dx, dy] of [
+      [Number.NaN, 0],
+      [0, Number.NaN],
+      [Infinity, 0],
+      [0, -Infinity],
+    ]) {
+      expect(isDragGesture(dx, dy)).toBe(false);
+    }
+  });
+
+  it("opens on a click and not after a drag, and keeps the keyboard path", () => {
+    const src = source(WIDGET);
+    // Pointer events, one path for mouse and touch. NOT HTML5 drag-and-drop,
+    // which fires nothing on a touchscreen.
+    expect(src).toContain("onPointerDown={onLauncherPointerDown}");
+    expect(src).toContain("onPointerMove={onLauncherPointerMove}");
+    expect(src).toContain("onPointerUp={onLauncherPointerUp}");
+    expect(src).toContain("onPointerCancel={onLauncherPointerUp}");
+    expect(src).toContain("setPointerCapture");
+    expect(src).toContain("releasePointerCapture");
+    expect(src).not.toContain("onDragStart");
+    expect(src).not.toContain("draggable");
+    expect(src).not.toContain("dataTransfer");
+    // Without `touch-action: none` the browser scrolls the page instead of
+    // sending pointermove, and a finger can never move the button.
+    expect(src).toContain("touch-none");
+    // The click that follows a drag is swallowed; every other click opens.
+    expect(src).toContain("suppressClick.current = true;");
+    expect(src).toMatch(
+      /function onLauncherClick\(\) \{\s*\n\s*if \(suppressClick\.current\) \{\s*\n\s*suppressClick\.current = false;\s*\n\s*return;\s*\n\s*\}\s*\n\s*setOpen\(true\);/,
+    );
+    // Still a real <button> with onClick, so Enter and Space open it and the
+    // drag is pointer-only.
+    expect(src).toContain("onClick={onLauncherClick}");
+    expect(src).toContain('type="button"');
+    // A right-click does not start a drag.
+    expect(src).toContain('if (e.pointerType === "mouse" && e.button !== 0) return;');
+  });
+
+  it("says that it can be moved", () => {
+    const src = source(WIDGET);
+    expect(LAUNCHER_DRAG_HINT.length).toBeGreaterThan(5);
+    expect(LAUNCHER_HINT_ID).toBe("change-request-launcher-hint");
+    // `aria-describedby` → an sr-only span in the button, because no role
+    // officially supports `aria-description` yet and eslint-plugin-jsx-a11y
+    // rightly says so.
+    expect(src).toContain("aria-describedby={LAUNCHER_HINT_ID}");
+    expect(src).toContain('<span id={LAUNCHER_HINT_ID} className="sr-only">');
+    expect(src).not.toContain("aria-description=");
+    expect(src).toContain("title={`Request a change to this page. ${LAUNCHER_DRAG_HINT}`}");
+    // The aria-label the rest of the suite pins is untouched.
+    expect(src).toContain('aria-label="Request a change to this page"');
+  });
+
+  it("positions a dragged button by pixels, and an untouched one by the constant", () => {
+    const src = source(WIDGET);
+    expect(LAUNCHER_DRAGGED_CLASS).toBe("fixed z-50");
+    // The edge-anchoring classes must not survive into the dragged state or
+    // they would fight the inline left/top.
+    expect(LAUNCHER_DRAGGED_CLASS).not.toContain("right-0");
+    expect(LAUNCHER_DRAGGED_CLASS).not.toContain("translate");
+    expect(src).toContain("${launcherPos ? LAUNCHER_DRAGGED_CLASS : LAUNCHER_POSITION_CLASS}");
+    expect(src).toContain("style={launcherPos ? { left: launcherPos.x, top: launcherPos.y } : undefined}");
+  });
+});
+
+describe("keeping the launcher on screen", () => {
+  const viewport = { width: 1440, height: 900 };
+  const size = { width: 200, height: 56 };
+
+  it("clamps to the viewport so it can never be dragged off-screen", () => {
+    expect(clampLauncherPosition({ x: 300, y: 400 }, viewport, size)).toEqual({ x: 300, y: 400 });
+    // Past the right edge and past the bottom: pulled back so all of it shows,
+    // including the strip the scrollbar sits on.
+    expect(clampLauncherPosition({ x: 5000, y: 5000 }, viewport, size)).toEqual({ x: 1240, y: 844 });
+    expect(clampLauncherPosition({ x: -80, y: -80 }, viewport, size)).toEqual({ x: 0, y: 0 });
+  });
+
+  it("pins a button wider than the window to the corner rather than off it", () => {
+    const phone = { width: 320, height: 560 };
+    expect(clampLauncherPosition({ x: 100, y: 100 }, phone, { width: 400, height: 700 })).toEqual({
+      x: 0,
+      y: 0,
+    });
+  });
+
+  it("treats a nonsense coordinate as zero instead of NaN", () => {
+    expect(clampLauncherPosition({ x: Number.NaN, y: Infinity }, viewport, size)).toEqual({ x: 0, y: 0 });
+    expect(
+      clampLauncherPosition({ x: 10, y: 10 }, { width: Number.NaN, height: 900 }, size),
+    ).toEqual({ x: 0, y: 10 });
+  });
+
+  it("re-clamps on resize, measuring the button when it is on screen", () => {
+    const src = source(WIDGET);
+    expect(src).toContain('window.addEventListener("resize", onResize)');
+    expect(src).toContain('window.removeEventListener("resize", onResize)');
+    expect(src).toContain("clampToViewport(prev)");
+    expect(src).toContain("launcherRef.current?.getBoundingClientRect()");
+    // The fallback size is used while the button is unmounted (the panel is
+    // open) or not yet painted, so a restored position is still clamped.
+    expect(LAUNCHER_ESTIMATED_SIZE.width).toBeGreaterThan(0);
+    expect(LAUNCHER_ESTIMATED_SIZE.height).toBeGreaterThan(0);
+    expect(src).toContain("LAUNCHER_ESTIMATED_SIZE.width");
+    expect(src).toContain("LAUNCHER_ESTIMATED_SIZE.height");
+  });
+});
+
+describe("remembering where it was put", () => {
+  it("reads only an object with two finite numbers", () => {
+    expect(readStoredLauncherPosition('{"x":12,"y":34}')).toEqual({ x: 12, y: 34 });
+    expect(readStoredLauncherPosition('{"x":0,"y":0}')).toEqual({ x: 0, y: 0 });
+  });
+
+  it("reads anything else as 'no stored position'", () => {
+    for (const raw of [
+      null,
+      undefined,
+      "",
+      "   ",
+      "not json",
+      "[1,2]",
+      "42",
+      '"left"',
+      "null",
+      '{"x":12}',
+      '{"y":34}',
+      '{"x":"12","y":"34"}',
+      '{"x":null,"y":null}',
+      // JSON cannot carry NaN or Infinity, but a hand-edited key can try.
+      '{"x":1e999,"y":0}',
+    ]) {
+      expect(readStoredLauncherPosition(raw as string | null | undefined)).toBeNull();
+    }
+  });
+
+  it("wraps every localStorage call, because a private window throws", () => {
+    const src = source(WIDGET);
+    expect(LAUNCHER_POSITION_STORAGE_KEY).toBe("abcac:change-request-launcher");
+    // Read: wrapped, and the failure path falls back to the default position.
+    expect(src).toMatch(
+      /try \{\s*\n\s*raw = window\.localStorage\.getItem\(LAUNCHER_POSITION_STORAGE_KEY\);\s*\n\s*\} catch \{/,
+    );
+    // Write: wrapped too, and a failure to save is not an error anybody sees.
+    expect(src).toMatch(
+      /try \{\s*\n\s*window\.localStorage\.setItem\(LAUNCHER_POSITION_STORAGE_KEY, JSON\.stringify\(p\.latest\)\);\s*\n\s*\} catch \{/,
+    );
+    // A restored position is clamped to THIS window, which may be smaller.
+    expect(src).toContain("if (stored) setLauncherPos(clampToViewport(stored));");
+  });
+});
+
 // ── Mounting ───────────────────────────────────────────────────────────────
 
 describe("mounting", () => {
@@ -241,6 +456,65 @@ describe("mounting", () => {
     );
     // Members never see it: they would compose a request and then be refused.
     expect(src).toContain("canRequestChanges = isStaffRole(portalRole)");
+  });
+
+  it("is on the public site too, behind a client check that keeps those pages static", () => {
+    const src = source(SITE_LAYOUT);
+    expect(src).toContain('from "@/components/change-request/change-request-widget-auto"');
+    expect(src).toContain("<ChangeRequestWidgetAuto />");
+    // The layout stays a plain synchronous component: an `async` layout reading
+    // a session here would make every prerendered marketing page dynamic.
+    expect(src).toContain("export default function SiteLayout(");
+    expect(src).not.toContain("async function SiteLayout");
+    expect(src).not.toContain("force-dynamic");
+    // The visitor-facing assistant is untouched and still owns the corner.
+    expect(src).toContain('<ChatWidget surface="website" />');
+  });
+
+  it("asks the server who may file one, and never restates the rule in the browser", () => {
+    const src = source(AUTO);
+    // The one question, asked of the route that already owns the answer.
+    expect(CHANGE_REQUEST_ELIGIBILITY_URL).toBe("/api/change-requests?scope=mine&limit=1");
+    expect(src).toContain("fetch(CHANGE_REQUEST_ELIGIBILITY_URL");
+    expect(src).toContain('cache: "no-store"');
+    // No second copy of "staff": the browser neither imports the role helpers
+    // nor reads a profile. (The comment in that file explains why, so these
+    // assertions look for the code, not for the words.)
+    expect(src).not.toMatch(/from "@\/lib\/auth\/roles"/);
+    expect(src).not.toContain("isStaffRole(");
+    expect(src).not.toContain('select("portal_role")');
+    expect(src).not.toContain("createSupabaseBrowserClient");
+  });
+
+  it("fails closed, renders nothing until it knows, and asks exactly once", () => {
+    const src = source(AUTO);
+    // 200 and only 200 mounts the widget; 401, 403, 500 and a thrown fetch all
+    // leave `allowed` false.
+    expect(src).toContain("if (!cancelled && res.ok) setAllowed(true);");
+    expect(src).toContain("if (!allowed) return null;");
+    expect(src).toContain("useState(false)");
+    // One request per page load: no retry, no interval, no polling.
+    expect(src).not.toContain("setInterval");
+    expect(src).not.toContain("setTimeout");
+    expect(src).toContain("}, []);");
+    // The pop-out is a separate chunk, so an anonymous visitor to abcac.org
+    // never downloads it.
+    expect(src).toContain("dynamic(");
+    expect(src).toContain("ssr: false");
+  });
+
+  it("cannot double-mount: the widget is mounted once per layout chain", () => {
+    // (site), (portal) and (admin) are sibling route groups, so no URL can be
+    // inside two of them — Next.js would refuse two pages on one path. Each
+    // layout therefore mounts exactly one launcher, and the site mount is the
+    // gated wrapper rather than the widget itself.
+    const site = source(SITE_LAYOUT);
+    expect(site).not.toContain("<ChangeRequestWidget />");
+    expect(site.match(/<ChangeRequestWidgetAuto \/>/g)).toHaveLength(1);
+    expect(source(PORTAL_LAYOUT).match(/<ChangeRequestWidget \/>/g)).toHaveLength(1);
+    expect(source(ADMIN_LAYOUT).match(/<ChangeRequestWidget \/>/g)).toHaveLength(1);
+    // The wrapper mounts the widget itself, and nothing else does.
+    expect(source(AUTO)).toContain("<ChangeRequestWidget />");
   });
 });
 

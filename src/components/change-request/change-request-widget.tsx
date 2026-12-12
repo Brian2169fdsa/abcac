@@ -12,8 +12,9 @@
  *   including "no, because…", which is an answer too.
  *
  * WHERE IT SITS
- *   A LABELLED TAB on the left edge, vertically centred, and the panel it
- *   opens is a centred modal over a dimmed backdrop.
+ *   A LABELLED TAB on the RIGHT edge, vertically centred, which the person can
+ *   DRAG anywhere they like. The panel it opens is a centred modal over a
+ *   dimmed backdrop.
  *
  *   It used to be a small unlabelled circle in the bottom-left corner, one
  *   corner away from the assistant's circle in the bottom-right. The owner went
@@ -23,11 +24,26 @@
  *   opening it dims the page behind it so the one question it asks — what is
  *   wrong with the page you are on — is the only thing on screen.
  *
- *   The conversational assistant (src/components/assistant/chat-widget.tsx)
- *   still owns bottom-RIGHT; vertically centred on the left edge cannot reach
- *   that corner, so the two can never stack. They are deliberately different
- *   jobs: that one is a conversation, this one files something somebody has to
- *   answer.
+ *   It sits on the right because both consoles have a fixed left sidebar
+ *   (280px in the portal, 240px in the admin console) whose nav runs the full
+ *   height, and a left-edge tab at z-50 covered it. The conversational
+ *   assistant (src/components/assistant/chat-widget.tsx) owns the bottom-right
+ *   CORNER, which is a different place: `launcherClearsAssistant` below is the
+ *   arithmetic, and it holds at every viewport height a browser window can be.
+ *   They are deliberately different jobs: that one is a conversation, this one
+ *   files something somebody has to answer.
+ *
+ * DRAGGING
+ *   Pointer events, so mouse and touch are one code path, with
+ *   `setPointerCapture` so the gesture survives the pointer leaving the button.
+ *   A gesture under `LAUNCHER_DRAG_THRESHOLD_PX` is a CLICK and opens the
+ *   panel; past it, it is a drag and must not open anything — a button that
+ *   opens a modal every time you move it reads as broken. The position is
+ *   clamped into the viewport (and re-clamped on resize, or a tall window made
+ *   short would leave it off-screen) and remembered in localStorage, which in a
+ *   private window throws on both read and write and is therefore wrapped at
+ *   both ends. The keyboard path is untouched: it is still a real <button>, so
+ *   Enter and Space open the panel and dragging is pointer-only.
  *
  * NO-AI IS THE NORMAL CASE
  *   At launch there is no model key on the server, so /api/change-requests/chat
@@ -82,11 +98,72 @@ import { formatDateTimeWithYear } from "@/lib/format";
 export const CHANGE_REQUEST_POLL_MS = 30_000;
 
 /**
- * Flush to the LEFT EDGE, vertically centred. Not a corner: a corner is where
- * things hide. The AI assistant owns bottom-right and this never goes near it —
- * see the header comment.
+ * Where the launcher starts: flush to the RIGHT EDGE, vertically centred. Not a
+ * corner — a corner is where things hide — and clear of the assistant's
+ * bottom-right corner by `launcherClearsAssistant` below.
  */
-export const LAUNCHER_POSITION_CLASS = "fixed left-0 top-1/2 -translate-y-1/2 z-50";
+export const LAUNCHER_POSITION_CLASS = "fixed right-0 top-1/2 -translate-y-1/2 z-50";
+
+/**
+ * Where it sits once it has been DRAGGED: the same fixed layer, but positioned
+ * by `left`/`top` in pixels, so none of the edge-anchoring classes above may
+ * remain or they would fight the inline style.
+ */
+export const LAUNCHER_DRAGGED_CLASS = "fixed z-50";
+
+/**
+ * Under this much movement the gesture is a CLICK and opens the panel; at or
+ * past it, it is a drag and opens nothing. 5px is about the slop in a real
+ * mouse click and well under a deliberate shove.
+ */
+export const LAUNCHER_DRAG_THRESHOLD_PX = 5;
+
+/** Where a dragged position is remembered, so it survives a reload. */
+export const LAUNCHER_POSITION_STORAGE_KEY = "abcac:change-request-launcher";
+
+/**
+ * Used only to clamp a restored position before the button has been measured
+ * (the ref is null until it has painted). Generous on purpose: clamping with a
+ * size slightly larger than the real one keeps it on-screen.
+ */
+export const LAUNCHER_ESTIMATED_SIZE = { width: 200, height: 56 };
+
+/**
+ * The hint that says it can be moved: on the `title`, and on a screen-reader
+ * description. `aria-describedby` and not `aria-description`, which no role
+ * officially supports yet — the id points at the sr-only span in the button.
+ */
+export const LAUNCHER_DRAG_HINT = "Drag it anywhere you like.";
+
+/** The id that ties the launcher's `aria-describedby` to its hint. */
+export const LAUNCHER_HINT_ID = "change-request-launcher-hint";
+
+/**
+ * The block the AI assistant reserves in the bottom-right: `bottom-5 right-5`
+ * is a 20px inset, around an `h-14 w-14` circle — and on the public site a
+ * slightly taller "Need help?" tile beside it, which 72px covers.
+ */
+export const ASSISTANT_CORNER_INSET_PX = 20;
+export const ASSISTANT_CORNER_HEIGHT_PX = 72;
+
+/** The tab's own height at its largest (`sm:py-3.5` around a 24px icon). */
+export const LAUNCHER_HEIGHT_PX = 56;
+
+/**
+ * Can the launcher's default position touch the assistant's corner?
+ *
+ * Both are on the right-hand side now, so this is no longer obvious the way
+ * "other side of the screen" was: the tab is centred vertically, the assistant
+ * is 92px up from the bottom, and they only meet if the window is shorter than
+ * about 240px — which is below every browser's minimum window height. The test
+ * pins it at real viewport heights rather than taking the geometry on trust.
+ */
+export function launcherClearsAssistant(viewportHeight: number): boolean {
+  if (!Number.isFinite(viewportHeight) || viewportHeight <= 0) return false;
+  const launcherBottom = viewportHeight / 2 + LAUNCHER_HEIGHT_PX / 2;
+  const assistantTop = viewportHeight - ASSISTANT_CORNER_INSET_PX - ASSISTANT_CORNER_HEIGHT_PX;
+  return launcherBottom <= assistantTop;
+}
 
 /**
  * The words on the launcher. It is a labelled tab, never an icon on its own:
@@ -136,6 +213,12 @@ export type ChangeRequestTab = "new" | "mine";
 export interface ChangeRequestChatTurn {
   role: "user" | "assistant";
   content: string;
+}
+
+/** Where the launcher has been dragged to, in viewport pixels. */
+export interface LauncherPosition {
+  x: number;
+  y: number;
 }
 
 /** What the assistant may put in the form, once it has been through the sieve below. */
@@ -296,6 +379,66 @@ export function formHasContent(title: string, body: string): boolean {
   return title.trim().length > 0 || body.trim().length > 0;
 }
 
+/**
+ * Was that a DRAG or a CLICK?
+ *
+ * The whole feel of the button is in this one decision. A press that moved
+ * less than the threshold is a click and opens the panel — fingers and even
+ * mice wobble a pixel or two, and a button that refuses to open because you
+ * breathed on it is broken. Past the threshold the person is moving it, and
+ * opening a modal on top of that is equally broken. Distance, not time: a slow
+ * careful drag is still a drag, and a quick decisive tap is still a tap.
+ */
+export function isDragGesture(dx: number, dy: number): boolean {
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) return false;
+  return Math.hypot(dx, dy) >= LAUNCHER_DRAG_THRESHOLD_PX;
+}
+
+/**
+ * Keep the button inside the window — all of it, including the edge the
+ * scrollbar sits on. Applied while dragging, to a position restored from
+ * storage, and again on resize: drag it to the foot of a tall window, make the
+ * window short, and without this it is simply gone with no way to get it back.
+ *
+ * A button bigger than the viewport is pinned to the top-left rather than given
+ * a negative offset, so the label stays readable on the smallest phone.
+ */
+export function clampLauncherPosition(
+  pos: LauncherPosition,
+  viewport: { width: number; height: number },
+  size: { width: number; height: number },
+): LauncherPosition {
+  const num = (v: number) => (Number.isFinite(v) ? v : 0);
+  const maxX = Math.max(0, num(viewport.width) - num(size.width));
+  const maxY = Math.max(0, num(viewport.height) - num(size.height));
+  return {
+    x: Math.min(Math.max(num(pos.x), 0), maxX),
+    y: Math.min(Math.max(num(pos.y), 0), maxY),
+  };
+}
+
+/**
+ * What came back from localStorage, which is anything at all: a private window
+ * throws, a cleared store gives null, and the key itself may hold whatever some
+ * other version of this code — or a person with devtools — put there. Only an
+ * object with two finite numbers is a position; everything else reads as "no
+ * stored position", and the caller falls back to the default right-middle.
+ */
+export function readStoredLauncherPosition(raw: string | null | undefined): LauncherPosition | null {
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const { x, y } = parsed as Record<string, unknown>;
+  if (typeof x !== "number" || typeof y !== "number") return null;
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  return { x, y };
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Component
 // ─────────────────────────────────────────────────────────────────────────────
@@ -329,10 +472,29 @@ export function ChangeRequestWidget() {
   const [listError, setListError] = useState<string | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
 
+  // Where the launcher has been dragged to. `null` means "nowhere yet", which
+  // is the default right-middle position expressed in classes, not pixels.
+  const [launcherPos, setLauncherPos] = useState<LauncherPosition | null>(null);
+
   const panelRef = useRef<HTMLDivElement>(null);
   const launcherRef = useRef<HTMLButtonElement>(null);
   const transcriptRef = useRef<HTMLDivElement>(null);
   const everOpened = useRef(false);
+  /**
+   * The press in progress: where it started, whether it became a drag, and the
+   * last position it produced — kept here rather than read back out of state,
+   * so saving it is not a side effect inside a state updater.
+   */
+  const press = useRef<{
+    pointerX: number;
+    pointerY: number;
+    originX: number;
+    originY: number;
+    dragged: boolean;
+    latest: LauncherPosition | null;
+  } | null>(null);
+  /** Set by a drag, read and cleared by the click that follows it. */
+  const suppressClick = useRef(false);
 
   const label = pageLabel(pathname);
 
@@ -345,6 +507,47 @@ export function ChangeRequestWidget() {
       ),
     [pathname],
   );
+
+  /**
+   * Clamp against the live viewport, measuring the button when it is on screen
+   * and falling back to `LAUNCHER_ESTIMATED_SIZE` when it is not (it is
+   * unmounted while the panel is open, and not yet painted on first render).
+   */
+  const clampToViewport = useCallback((pos: LauncherPosition): LauncherPosition => {
+    const rect = launcherRef.current?.getBoundingClientRect();
+    return clampLauncherPosition(
+      pos,
+      { width: window.innerWidth, height: window.innerHeight },
+      {
+        width: rect?.width || LAUNCHER_ESTIMATED_SIZE.width,
+        height: rect?.height || LAUNCHER_ESTIMATED_SIZE.height,
+      },
+    );
+  }, []);
+
+  // Restore where it was left. Reading localStorage THROWS in a private window
+  // and may hold anything at all, so the read is wrapped and the value is
+  // validated; either way the fallback is the default right-middle position.
+  useEffect(() => {
+    let raw: string | null = null;
+    try {
+      raw = window.localStorage.getItem(LAUNCHER_POSITION_STORAGE_KEY);
+    } catch {
+      return;
+    }
+    const stored = readStoredLauncherPosition(raw);
+    // Clamped to THIS window, which may be smaller than the one it was saved in.
+    if (stored) setLauncherPos(clampToViewport(stored));
+  }, [clampToViewport]);
+
+  // A window that gets smaller must not take the button with it.
+  useEffect(() => {
+    function onResize() {
+      setLauncherPos((prev) => (prev ? clampToViewport(prev) : prev));
+    }
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [clampToViewport]);
 
   // Focus moves into the panel on open and back to the launcher on close. The
   // `everOpened` guard keeps the page from stealing focus to a corner button on
@@ -519,6 +722,68 @@ export function ChangeRequestWidget() {
     }
   }
 
+  // ── Dragging the launcher ──────────────────────────────────────────────────
+  //
+  // Pointer events only: one path for mouse, touch and pen, and no HTML5
+  // drag-and-drop, which cannot be styled, fires no events on touch at all and
+  // is meant for dropping things onto other things.
+
+  function onLauncherPointerDown(e: React.PointerEvent<HTMLButtonElement>) {
+    // Left button / any touch. A right-click must not start a drag.
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    press.current = {
+      pointerX: e.clientX,
+      pointerY: e.clientY,
+      originX: rect.left,
+      originY: rect.top,
+      dragged: false,
+      latest: null,
+    };
+    // Capture, so the gesture keeps coming to this button even when the pointer
+    // outruns it or leaves the window.
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+  }
+
+  function onLauncherPointerMove(e: React.PointerEvent<HTMLButtonElement>) {
+    const p = press.current;
+    if (!p) return;
+    const dx = e.clientX - p.pointerX;
+    const dy = e.clientY - p.pointerY;
+    // Still inside the slop: this is a click being made, not a drag.
+    if (!p.dragged && !isDragGesture(dx, dy)) return;
+    p.dragged = true;
+    const next = clampToViewport({ x: p.originX + dx, y: p.originY + dy });
+    p.latest = next;
+    setLauncherPos(next);
+  }
+
+  function onLauncherPointerUp(e: React.PointerEvent<HTMLButtonElement>) {
+    const p = press.current;
+    press.current = null;
+    e.currentTarget.releasePointerCapture?.(e.pointerId);
+    if (!p?.dragged) return;
+    // A `click` still fires after a drag, because press and release share this
+    // element. Swallow exactly that one.
+    suppressClick.current = true;
+    if (!p.latest) return;
+    // Writing throws in a private window; where it cannot be saved the button
+    // still moves, it just forgets by the next reload.
+    try {
+      window.localStorage.setItem(LAUNCHER_POSITION_STORAGE_KEY, JSON.stringify(p.latest));
+    } catch {
+      /* no persistence available — not worth a word to the person */
+    }
+  }
+
+  function onLauncherClick() {
+    if (suppressClick.current) {
+      suppressClick.current = false;
+      return;
+    }
+    setOpen(true);
+  }
+
   // ── Launcher ───────────────────────────────────────────────────────────────
 
   if (!open) {
@@ -526,16 +791,29 @@ export function ChangeRequestWidget() {
       <button
         ref={launcherRef}
         type="button"
-        onClick={() => setOpen(true)}
+        onClick={onLauncherClick}
+        onPointerDown={onLauncherPointerDown}
+        onPointerMove={onLauncherPointerMove}
+        onPointerUp={onLauncherPointerUp}
+        onPointerCancel={onLauncherPointerUp}
         aria-label="Request a change to this page"
+        aria-describedby={LAUNCHER_HINT_ID}
         aria-expanded={false}
-        title="Request a change to this page"
-        className={`${LAUNCHER_POSITION_CLASS} flex items-center gap-2 rounded-r-xl bg-brand py-2 pl-2 pr-2.5 text-[12px] font-semibold text-white shadow-lg transition-colors hover:bg-brand-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 sm:gap-2.5 sm:rounded-r-2xl sm:py-3.5 sm:pl-3 sm:pr-4 sm:text-sm`}
+        title={`Request a change to this page. ${LAUNCHER_DRAG_HINT}`}
+        // `touch-none` is load-bearing: without `touch-action: none` a finger
+        // drag scrolls the page and the browser never sends pointermove here.
+        className={`${launcherPos ? LAUNCHER_DRAGGED_CLASS : LAUNCHER_POSITION_CLASS} flex touch-none items-center gap-2 rounded-l-xl bg-brand py-2 pl-2.5 pr-2 text-[12px] font-semibold text-white shadow-lg transition-colors hover:bg-brand-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 sm:gap-2.5 sm:rounded-l-2xl sm:py-3.5 sm:pl-4 sm:pr-3 sm:text-sm`}
+        style={launcherPos ? { left: launcherPos.x, top: launcherPos.y } : undefined}
       >
         <ChangeRequestIcon className="h-5 w-5 shrink-0 sm:h-6 sm:w-6" />
         {/* The label is the point. Under `sm` it tightens into a pill; it never
             becomes an unlabelled circle, which is the design that got lost. */}
         <span className="whitespace-nowrap">{LAUNCHER_LABEL}</span>
+        {/* The drag hint, for a screen reader. `aria-label` above provides the
+            name, so this is read as the button's description, not its name. */}
+        <span id={LAUNCHER_HINT_ID} className="sr-only">
+          {LAUNCHER_DRAG_HINT}
+        </span>
       </button>
     );
   }
