@@ -210,3 +210,29 @@ export function adminListHref(
   const search = qs.toString();
   return search ? `${basePath}?${search}` : basePath;
 }
+
+/**
+ * The staff sentence for a console read that is NOT paged, or null when it
+ * came back.
+ *
+ * `adminListWindow` above binds the error of a read that asked for a page.
+ * Some console reads deliberately ask for a whole table instead — the member
+ * pickers need every member to be choosable, and the compliance table has to
+ * score every active credential against every approved CEU record before it
+ * can print a single row. Those reads have the same swallow and the same
+ * consequence: `const { data } = await sb…` resolves, discards the error and
+ * leaves `data` null, so the page renders the empty-state sentence it keeps
+ * for a genuinely empty table. On `/admin/members` that sentence was "No
+ * members match your filters." over a roster of 288.
+ *
+ * So the rule is the same here as it is for a window: the real provider text
+ * goes to the server log under `context` and never to the screen, because
+ * staff forward console screenshots to the administrator.
+ */
+export function adminReadError(
+  result: { error: unknown },
+  context: string,
+  loadError: string = ADMIN_LOAD_ERROR,
+): string | null {
+  return result.error ? logAndMask(context, result.error, loadError) : null;
+}
