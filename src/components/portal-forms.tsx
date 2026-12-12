@@ -5,6 +5,16 @@ import { paymentsEnabled } from "@/lib/feature-flags";
 import { useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
+import { logAndMask } from "@/lib/member-safe-error";
+import {
+  canRequestReciprocity,
+  canRequestVerification,
+  issuedCredentials,
+  RECIPROCITY_OUT_NEEDS_CREDENTIAL,
+  resolveVerificationSelection,
+  NAME_CHANGE_NEEDS_CURRENT_NAME,
+  type CredentialOnFile,
+} from "@/lib/request-rules";
 import { Button } from "@/components/ui/button";
 
 const field = "h-11 w-full rounded-lg border border-line bg-bg px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";
@@ -13,6 +23,13 @@ const labelCls = "mb-1.5 block text-sm font-semibold";
 const MAX_BYTES = 10 * 1024 * 1024;
 const ALLOWED_EXT = ["pdf", "jpg", "jpeg", "png"];
 
+/**
+ * A message that was written FOR the member (a file too big, a wrong file
+ * type), so it may be shown as-is. Anything else thrown is a system failure and
+ * is masked by logAndMask().
+ */
+class MemberMessageError extends Error {}
+
 /** Validate + upload a member file to a private bucket under <uid>/. Returns the stored path. */
 async function uploadMemberFile(
   supabase: ReturnType<typeof createSupabaseBrowserClient>,
@@ -20,9 +37,9 @@ async function uploadMemberFile(
   uid: string,
   file: File,
 ): Promise<string> {
-  if (file.size > MAX_BYTES) throw new Error("File must be under 10MB.");
+  if (file.size > MAX_BYTES) throw new MemberMessageError("File must be under 10MB.");
   if (!ALLOWED_EXT.includes((file.name.split(".").pop() || "").toLowerCase())) {
-    throw new Error("Use a PDF, JPG, or PNG.");
+    throw new MemberMessageError("Use a PDF, JPG, or PNG.");
   }
   const path = `${uid}/${Date.now()}_${file.name}`;
   const { error } = await supabase.storage.from(bucket).upload(path, file);
@@ -44,12 +61,14 @@ function useInsert(table: string) {
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) { setError("Session expired — sign in again."); return false; }
       const { error } = await supabase.from(table).insert(buildRow(user.id));
-      if (error) throw error;
+      // A member never reads Postgres back: the detail goes to the browser
+      // console for staff and this repo's tests, the member gets one sentence.
+      if (error) { setError(logAndMask(`portal/${table}:insert`, error)); return false; }
       setDone(true);
       router.refresh();
       return true;
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not save. Please try again.");
+      setError(logAndMask(`portal/${table}:insert`, err));
       return false;
     } finally {
       setLoading(false);
@@ -108,7 +127,9 @@ function EmploymentFields({ record, onSaved }: { record?: EmploymentRecord; onSa
       router.refresh();
       onSaved?.();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not save. Please try again.");
+      setError(
+        err instanceof MemberMessageError ? err.message : logAndMask("portal/employment_records", err),
+      );
     } finally {
       setLoading(false);
     }
@@ -207,7 +228,9 @@ export function AddOtherCertForm() {
       f.reset();
       router.refresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not save. Please try again.");
+      setError(
+        err instanceof MemberMessageError ? err.message : logAndMask("portal/other_certifications", err),
+      );
     } finally {
       setLoading(false);
     }
@@ -284,7 +307,9 @@ export function AddSupervisionForm() {
       f.reset();
       router.refresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not save. Please try again.");
+      setError(
+        err instanceof MemberMessageError ? err.message : logAndMask("portal/supervision_records:insert", err),
+      );
     } finally {
       setLoading(false);
     }
@@ -352,7 +377,9 @@ export function EditSupervisionForm({ record }: { record: SupervisionRecordForEd
       setOpen(false);
       router.refresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not save. Please try again.");
+      setError(
+        err instanceof MemberMessageError ? err.message : logAndMask("portal/supervision_records:update", err),
+      );
     } finally {
       setLoading(false);
     }
@@ -406,12 +433,27 @@ function SuccessNote({ children }: { children: React.ReactNode }) {
   return <div className="rounded-xl border border-success/40 bg-success/5 p-4 text-sm text-success">{children}</div>;
 }
 
-export function NameChangeForm({ currentName }: { currentName: string }) {
+/** Why a member cannot file this request yet — plain English, never an error. */
+function BlockedNote({ children }: { children: React.ReactNode }) {
+  return <div className="rounded-xl border border-line bg-bg p-4 text-sm text-muted">{children}</div>;
+}
+
+/**
+ * A name change records the name the portal holds TODAY as `current_name` —
+ * staff hold it against the ID document. `currentName` is resolved on the
+ * server by currentLegalName(); when the portal holds no name there is nothing
+ * to change from, so the form is replaced by a plain instruction instead of
+ * filing a request whose "current" field is blank. Migration 065 pins
+ * current_name from the profile on insert as well, so a stale page cannot
+ * record a name the portal no longer holds.
+ */
+export function NameChangeForm({ currentName }: { currentName: string | null }) {
   const router = useRouter();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState(false);
   if (done) return <SuccessNote>Name change request submitted. Review takes 5–7 business days.</SuccessNote>;
+  if (!currentName) return <BlockedNote>{NAME_CHANGE_NEEDS_CURRENT_NAME}</BlockedNote>;
 
   async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -432,18 +474,24 @@ export function NameChangeForm({ currentName }: { currentName: string }) {
         member_id: user.id, current_name: currentName, new_name: g("newname").value.trim(),
         reason: g("reason").value, doc_path: docPath, status: "pending",
       });
-      if (insErr) throw insErr;
+      if (insErr) { setError(logAndMask("portal/name_change_requests:insert", insErr)); return; }
       setDone(true);
       router.refresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not save. Please try again.");
+      // A message written for the member is shown; a storage/database failure
+      // is logged and replaced by one plain sentence.
+      setError(
+        err instanceof MemberMessageError
+          ? err.message
+          : logAndMask("portal/name_change_requests:upload", err),
+      );
     } finally {
       setLoading(false);
     }
   }
   return (
     <form onSubmit={onSubmit} className="space-y-4">
-      <label className="block"><span className={labelCls}>Current legal name</span><input className={field} value={currentName} disabled /></label>
+      <label className="block"><span className={labelCls}>Current legal name</span><input className={field} value={currentName} disabled /><span className="mt-1 block text-xs text-muted">This is the name ABCAC holds for you today. It is recorded with the request exactly as shown.</span></label>
       <label className="block"><span className={labelCls}>New legal name *</span><input name="newname" className={field} required /></label>
       <label className="block"><span className={labelCls}>Reason *</span>
         <select name="reason" className={field} defaultValue="" required>
@@ -464,32 +512,44 @@ export function NameChangeForm({ currentName }: { currentName: string }) {
 // A selectable certification. `certId` is set only for ISSUED credentials
 // (rows in public.certifications); member-recorded "other" credentials have a
 // null certId and are captured by label/notes instead (cert_id FKs certifications).
-export interface VerifyCertOption { value: string; label: string; certId: string | null }
+export type VerifyCertOption = CredentialOnFile;
 
+/**
+ * ABCAC verifies a credential the MEMBER HOLDS, so a member with nothing on
+ * file has nothing to verify, and the credential named has to be one of their
+ * own — resolveVerificationSelection() refuses anything else, and migration
+ * 065's guard_verification_write refuses a cert_id that is not theirs.
+ */
 export function VerificationForm({ certOptions = [] }: { certOptions?: VerifyCertOption[] }) {
   const { run, loading, error, done } = useInsert("verification_requests");
+  const [blocked, setBlocked] = useState<string | null>(null);
+  const eligible = canRequestVerification(certOptions);
   if (done) return <SuccessNote>Verification request submitted successfully.</SuccessNote>;
+  if (!eligible.ok) return <BlockedNote>{eligible.reason}</BlockedNote>;
   async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    setBlocked(null);
     const f = e.currentTarget;
     const g = (n: string) => (f.elements.namedItem(n) as HTMLInputElement);
     const sel = (f.elements.namedItem("cert") as HTMLSelectElement)?.value || "";
-    const picked = certOptions.find((o) => o.value === sel);
+    const resolved = resolveVerificationSelection(certOptions, sel);
+    if (!resolved.ok) { setBlocked(resolved.reason); return; }
+    const picked = resolved.credential;
     const notes = g("notes").value.trim();
     // If the member chose an "other" credential (no cert_id), record which one in notes.
-    const composedNotes = [picked && !picked.certId ? `Certification: ${picked.label}` : null, notes || null]
+    const composedNotes = [picked.certId ? null : `Certification: ${picked.label}`, notes || null]
       .filter(Boolean).join(" — ") || null;
     await run((uid) => ({
       member_id: uid, purpose: g("purpose").value.trim(), recipient_name: g("recipient").value.trim(),
       recipient_email: g("email").value.trim() || null, notes: composedNotes,
-      cert_id: picked?.certId ?? null, status: "pending",
+      cert_id: resolved.certId, status: "pending",
     }));
   }
   return (
     <form onSubmit={onSubmit} className="space-y-4">
-      <label className="block"><span className={labelCls}>Certification to verify{certOptions.length > 0 ? " *" : ""}</span>
-        <select name="cert" className={field} defaultValue="" required={certOptions.length > 0} disabled={certOptions.length === 0}>
-          <option value="" disabled>{certOptions.length === 0 ? "No certifications on file" : "— Select —"}</option>
+      <label className="block"><span className={labelCls}>Certification to verify *</span>
+        <select name="cert" className={field} defaultValue="" required>
+          <option value="" disabled>— Select —</option>
           {certOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
         </select>
       </label>
@@ -497,6 +557,7 @@ export function VerificationForm({ certOptions = [] }: { certOptions?: VerifyCer
       <label className="block"><span className={labelCls}>Recipient name *</span><input name="recipient" className={field} required /></label>
       <label className="block"><span className={labelCls}>Recipient email</span><input name="email" type="email" className={field} /></label>
       <label className="block"><span className={labelCls}>Notes</span><input name="notes" className={field} /></label>
+      {blocked && <p className="text-sm text-muted">{blocked}</p>}
       {error && <p className="text-sm text-red-600">{error}</p>}
       <Button type="submit" disabled={loading}>{loading ? <Loader2 className="h-5 w-5 animate-spin" aria-hidden /> : "Submit Request"}</Button>
     </form>
@@ -518,12 +579,15 @@ export function VerificationForm({ certOptions = [] }: { certOptions?: VerifyCer
 const RECIPROCITY_FEE_CENTS = 15000; // $150 IC&RC transfer fee (OUT only)
 const RECIPROCITY_SLUG = "icrc-reciprocity-transfer"; // catalog slug for the $150 fee, if seeded
 
-export function ReciprocityForm() {
+export function ReciprocityForm({ certOptions = [] }: { certOptions?: CredentialOnFile[] }) {
   const router = useRouter();
-  const [direction, setDirection] = useState<"out_of_az" | "into_az">("out_of_az");
+  const issued = issuedCredentials(certOptions);
+  // With no ABCAC credential to move, only the inbound notice is available.
+  const [direction, setDirection] = useState<"out_of_az" | "into_az">(issued.length > 0 ? "out_of_az" : "into_az");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<null | "out_paid" | "out_invoice" | "into">(null);
+  const outCheck = canRequestReciprocity("out_of_az", certOptions);
 
   if (done === "into")
     return <SuccessNote>Inbound IC&RC reciprocity notice received. ABCAC has your request on file and will contact you within 5 business days. No fee is due for transfers into Arizona.</SuccessNote>;
@@ -544,6 +608,7 @@ export function ReciprocityForm() {
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) { setError("Session expired — sign in again."); return; }
 
+      if (isOut && !outCheck.ok) { setError(outCheck.reason); return; }
       const row: Record<string, unknown> = {
         member_id: user.id,
         direction,
@@ -572,7 +637,7 @@ export function ReciprocityForm() {
         .insert(row)
         .select("id")
         .single();
-      if (insErr) throw insErr;
+      if (insErr) { setError(logAndMask("portal/reciprocity_requests:insert", insErr)); return; }
 
       // INTO Arizona: no fee — confirm and we're done.
       if (!isOut) { setDone("into"); router.refresh(); return; }
@@ -593,7 +658,7 @@ export function ReciprocityForm() {
       setDone("out_invoice");
       router.refresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not save. Please try again.");
+      setError(logAndMask("portal/reciprocity_requests:submit", err));
     } finally {
       setLoading(false);
     }
@@ -609,11 +674,23 @@ export function ReciprocityForm() {
           value={direction}
           onChange={(e) => setDirection(e.target.value as "out_of_az" | "into_az")}
         >
-          <option value="out_of_az">Transfer OUT of Arizona ($150 fee)</option>
+          {issued.length > 0 && <option value="out_of_az">Transfer OUT of Arizona ($150 fee)</option>}
           <option value="into_az">Transfer INTO Arizona (no fee)</option>
         </select>
       </label>
-      <label className="block"><span className={labelCls}>Credential</span><input name="credential" className={field} placeholder="e.g. CADAC" /></label>
+      {issued.length === 0 && <BlockedNote>{RECIPROCITY_OUT_NEEDS_CREDENTIAL}</BlockedNote>}
+      {/* Out of Arizona moves a credential the member HOLDS, so it is chosen
+          from their own ABCAC credentials rather than typed. An inbound notice
+          names another board's credential, which we cannot know — free text. */}
+      {isOut ? (
+        <label className="block"><span className={labelCls}>Credential to transfer *</span>
+          <select name="credential" className={field} defaultValue={issued[0]?.label ?? ""} required>
+            {issued.map((c) => <option key={c.value} value={c.label}>{c.label}</option>)}
+          </select>
+        </label>
+      ) : (
+        <label className="block"><span className={labelCls}>Credential</span><input name="credential" className={field} placeholder="e.g. CADAC" /></label>
+      )}
       <label className="block">
         <span className={labelCls}>{isOut ? "Destination board (where you're transferring TO)" : "Origin board (where you're transferring FROM)"}</span>
         <input name="destination" className={field} placeholder="e.g. Texas Certification Board" />

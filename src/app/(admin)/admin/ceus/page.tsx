@@ -35,7 +35,7 @@ export default async function AdminCeus() {
                 <td className="px-5 py-3 text-muted">{fmt(r.completion_date)}</td>
                 <td className="px-5 py-3">{r.certificate_url ? <ViewFileButton bucket="ceu-certificates" path={r.certificate_url} /> : "—"}</td>
                 <td className="px-5 py-3 capitalize text-muted">{r.status ?? "pending"}</td>
-                <td className="px-5 py-3"><ReviewActions table="ceu_records" id={r.id} status={r.status} /></td>
+                <td className="px-5 py-3"><ReviewActions table="ceu_records" id={r.id} status={r.status} memberId={r.member_id} courseName={r.course_name} hours={r.hours} /></td>
               </tr>
             ))}
           </tbody>

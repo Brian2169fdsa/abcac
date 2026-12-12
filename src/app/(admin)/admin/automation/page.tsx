@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { describeReminderDelivery, reminderSendConfig } from "@/lib/reminder-policy";
 import { formatDateTime } from "@/lib/format";
 import { AutomationQueue, type PendingRun } from "@/components/admin/automation-queue";
 import { EscalatedQueue, type EscalatedRun } from "./escalated-queue";
@@ -194,6 +195,15 @@ export default async function AdminAutomation({
         >
           {enabledCount} of {workflows.length} workflows enabled → config
         </Link>
+      </div>
+
+      {/* What the daily reminder run will actually do. The `reminders` workflow
+          flag only mirrors sends into the run history; REMINDER_SEND_MODE is
+          what decides whether a member hears anything, so staff must be able to
+          read it without guessing. */}
+      <div className="mt-3 rounded-xl border border-line bg-surface px-4 py-3 text-sm">
+        <span className="font-semibold">Member reminders:</span>{" "}
+        <span className="text-muted">{describeReminderDelivery(reminderSendConfig())}</span>
       </div>
 
       <div className="mt-4 mb-8 grid grid-cols-2 gap-4 lg:grid-cols-4">

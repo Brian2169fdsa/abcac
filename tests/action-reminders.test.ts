@@ -50,10 +50,19 @@ describe("runMemberReminders", () => {
 
   it("admin: calls the runner with the admin client, [memberId], and caller id", async () => {
     setup({ user: { id: "admin1" }, callerRole: "admin" });
-    runRemindersForMembers.mockResolvedValue({ remindersSent: 3, emailsSent: 2 });
+    runRemindersForMembers.mockResolvedValue({
+      membersProcessed: 1, remindersSent: 3, emailsSent: 2, mode: "live", recordedOnly: 0, capped: false,
+    });
 
     const res = await runMemberReminders("m1");
-    expect(res).toEqual({ ok: true, remindersSent: 3, emailsSent: 2 });
+    expect(res).toEqual({
+      ok: true,
+      remindersSent: 3,
+      emailsSent: 2,
+      mode: "live",
+      recordedOnly: 0,
+      note: "3 reminder(s) delivered, 2 email(s) sent.",
+    });
 
     expect(runRemindersForMembers).toHaveBeenCalledTimes(1);
     const [clientArg, membersArg, callerArg] = runRemindersForMembers.mock.calls[0];
@@ -66,15 +75,26 @@ describe("runMemberReminders", () => {
       admin_id: "admin1",
       action: "reminders_run",
       target_table: "reminder_log",
-      details: { member_id: "m1", reminders_sent: 3, emails_sent: 2 },
+      details: { member_id: "m1", reminders_sent: 3, emails_sent: 2, mode: "live", recorded_only: 0, capped: false },
     });
     expect(revalidatePath).toHaveBeenCalledWith("/admin/members/m1");
   });
 
   it("superadmin caller is allowed", async () => {
     setup({ user: { id: "s1" }, callerRole: "superadmin" });
-    runRemindersForMembers.mockResolvedValue({ remindersSent: 0, emailsSent: 0 });
-    expect(await runMemberReminders("m1")).toEqual({ ok: true, remindersSent: 0, emailsSent: 0 });
+    runRemindersForMembers.mockResolvedValue({
+      membersProcessed: 1, remindersSent: 0, emailsSent: 0, mode: "dry_run", recordedOnly: 2, capped: false,
+    });
+    // The shipped default is dry-run, and staff are told plainly that nothing
+    // was sent rather than being left to assume two reminders went out.
+    expect(await runMemberReminders("m1")).toEqual({
+      ok: true,
+      remindersSent: 0,
+      emailsSent: 0,
+      mode: "dry_run",
+      recordedOnly: 2,
+      note: "Dry-run mode: nothing was sent. 2 reminder(s) are due and were recorded in the reminder log.",
+    });
   });
 
   it("surfaces a runner failure as an error result", async () => {

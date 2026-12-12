@@ -155,8 +155,17 @@ describe("developer text in member settings", () => {
   });
 
   it("describes where each alert is delivered instead", () => {
-    expect(source).toContain('badge: "Email"');
+    // The two broadcast toggles name their channels outright.
     expect(source).toContain('badge: "Email + Messages"');
+    // The two reminder toggles cannot: whether a reminder is emailed at all
+    // depends on the engine's send mode and on RESEND_API_KEY, so their badge
+    // is resolved on the server (reminderChannelBadge) rather than hard-coded
+    // to "Email" — a member must not be badged "Email" while email is off.
+    // Chunk 15 (workstream M). The channel is still named, which is what this
+    // test is here to protect.
+    expect(source).toContain("t.badge ?? reminderBadge");
+    const policy = read("src/lib/reminder-policy.ts");
+    expect(policy).toContain('return config.emailConfigured ? "Email + Messages" : "Messages";');
   });
 });
 

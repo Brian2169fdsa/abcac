@@ -1,9 +1,15 @@
 // ABCAC — daily reminders cron (Vercel Cron → this route)
 //
-// Scheduled in vercel.json ("0 14 * * *" = 14:00 UTC ≈ 7am MST). Sends renewal
-// reminders (90/60/30 days), CEU-deadline alerts, document-request nudges, and
-// task-due reminders — each delivered once (deduped via reminder_log) as both an
-// in-portal message and an email (email no-op until RESEND_API_KEY is set).
+// Scheduled in vercel.json ("0 14 * * *" = 14:00 UTC ≈ 7am MST). This is the
+// ONLY thing that invokes the reminder engine automatically — migration 047
+// retired the pg_cron job that used to run the Supabase Edge Function.
+//
+// It covers renewal reminders (a month before, a week before, and on the day),
+// CEU-deadline alerts, document-request nudges and task-due reminders. Each is
+// delivered at most once (claimed in reminder_log before sending), and WHAT is
+// delivered is governed by REMINDER_SEND_MODE: nothing at all in the shipped
+// dry-run default, allowlisted test addresses in test mode, members in live
+// mode. The response carries `mode` so a cron log says which ran.
 //
 // Auth: Vercel attaches `Authorization: Bearer $CRON_SECRET` to cron requests.
 // We require it, so the endpoint can't be triggered anonymously. Returns 503

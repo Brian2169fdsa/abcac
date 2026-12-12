@@ -15,20 +15,21 @@ export interface AlertPrefs {
 const TOGGLES: {
   key: keyof AlertPrefs;
   label: string;
-  help: string;
+  /** Fixed copy. The two reminder toggles use the resolved promise instead. */
+  help?: string;
+  /** Fixed channel. The two reminder toggles use the resolved badge instead. */
   badge?: string;
 }[] = [
+  // The reminder toggles carry no fixed copy: what the engine actually sends
+  // depends on its send mode and on whether email is configured, and a member
+  // must not be promised an email that cannot leave the building.
   {
     key: "renewal_reminders",
     label: "Renewal reminders",
-    help: "Email alerts at 90, 60 and 30 days before your certification expires.",
-    badge: "Email",
   },
   {
     key: "ceu_deadline_alerts",
     label: "CEU deadline alerts",
-    help: "Email alerts when you are behind on CEU hours within 60 days of renewal.",
-    badge: "Email",
   },
   {
     key: "abcac_announcements",
@@ -47,9 +48,20 @@ const TOGGLES: {
 export function NotificationSettings({
   email,
   prefs,
+  reminderPromise,
+  reminderBadge,
 }: {
   email: string | null;
   prefs: AlertPrefs;
+  /**
+   * What the reminder engine will actually do, resolved on the server from
+   * src/lib/reminder-policy.ts. The page used to promise "email alerts at 90,
+   * 60 and 30 days" whatever the engine was set to; now the promise is whatever
+   * is true — the schedule is a month before, a week before, and on the day.
+   */
+  reminderPromise: string;
+  /** The channel that promise actually uses ("Email + Messages", "Messages", …). */
+  reminderBadge: string;
 }) {
   const [savingPrefs, setSavingPrefs] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
@@ -136,13 +148,13 @@ export function NotificationSettings({
             <span className="flex-1">
               <span className="block text-sm font-semibold">
                 {t.label}
-                {t.badge && (
+                {(t.badge ?? reminderBadge) && (
                   <span className="ml-2 rounded-full bg-brand/10 px-2 py-0.5 text-[11px] font-semibold text-brand">
-                    {t.badge}
+                    {t.badge ?? reminderBadge}
                   </span>
                 )}
               </span>
-              <span className="mt-0.5 block text-xs text-muted">{t.help}</span>
+              <span className="mt-0.5 block text-xs text-muted">{t.help ?? reminderPromise}</span>
             </span>
             <input
               type="checkbox"

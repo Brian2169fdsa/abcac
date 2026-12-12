@@ -2,6 +2,7 @@ import { RequestReviewActions } from "@/components/admin/request-review-actions"
 import { ViewFileButton } from "@/components/view-file-button";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { formatDate as fmt } from "@/lib/format";
+import { reciprocityStaffStatus } from "@/lib/request-rules";
 
 export const dynamic = "force-dynamic";
 function name(p: any) { return [p?.first_name, p?.last_name].filter(Boolean).join(" ") || p?.email || "—"; }
@@ -92,16 +93,29 @@ export default async function AdminRequests() {
           </tr></thead>
           <tbody>
             {(rec.data ?? []).length === 0 ? <tr><td colSpan={6} className="px-5 py-6 text-center text-muted">None.</td></tr> :
-              (rec.data ?? []).map((r: any) => (
+              (rec.data ?? []).map((r: any) => {
+                // An out-of-Arizona transfer whose $150 fee has not arrived is
+                // waiting on the member, not on a reviewer — it says so here
+                // instead of sitting in the queue looking like any other
+                // pending request.
+                const staffStatus = reciprocityStaffStatus(r);
+                return (
                 <tr key={r.id} className="border-b border-line last:border-0">
                   <td className="px-5 py-3">{name(r.profiles)}</td>
                   <td className="px-5 py-3 capitalize text-muted">{(r.direction ?? "").replace(/_/g, " ")}</td>
                   <td className="px-5 py-3 text-muted">{r.credential ?? "—"}</td>
                   <td className="px-5 py-3 text-muted">{r.destination ?? "—"}</td>
-                  <td className="px-5 py-3 capitalize text-muted">{r.status}</td>
+                  <td className="px-5 py-3">
+                    {staffStatus.awaitingPayment ? (
+                      <span className="rounded-full bg-amber-100 px-2.5 py-1 text-xs font-semibold text-amber-800">{staffStatus.label}</span>
+                    ) : (
+                      <span className="capitalize text-muted">{staffStatus.label}</span>
+                    )}
+                  </td>
                   <td className="px-5 py-3"><RequestReviewActions table="reciprocity_requests" id={r.id} status={r.status} /></td>
                 </tr>
-              ))}
+                );
+              })}
           </tbody>
         </table>
       </Card>

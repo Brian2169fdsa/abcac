@@ -4,6 +4,7 @@ import { PageHero } from "@/components/page-hero";
 import { NotificationSettings, type AlertPrefs } from "@/components/notification-settings";
 import { DirectoryListingSettings } from "@/components/directory-listing-settings";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { reminderChannelBadge, reminderPromise, reminderSendConfig } from "@/lib/reminder-policy";
 
 export const metadata = { title: "Account Settings" };
 export const dynamic = "force-dynamic";
@@ -47,7 +48,12 @@ export default async function SettingsPage() {
       <Section compact>
         <div className="space-y-6">
           <DirectoryListingSettings optOut={directoryOptOut} />
-          <NotificationSettings email={email} prefs={prefsData} />
+          <NotificationSettings
+            email={email}
+            prefs={prefsData}
+            reminderPromise={reminderPromise(reminderSendConfig())}
+            reminderBadge={reminderChannelBadge(reminderSendConfig())}
+          />
         </div>
       </Section>
     </>

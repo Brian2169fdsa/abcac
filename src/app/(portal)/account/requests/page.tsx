@@ -5,6 +5,7 @@ import { NameChangeForm, VerificationForm, ReciprocityForm, type VerifyCertOptio
 import { ViewFileButton } from "@/components/view-file-button";
 import { RequestsHistoryList, type RequestHistoryRow } from "@/components/account/requests-history-list";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { currentLegalName, reciprocityStaffStatus } from "@/lib/request-rules";
 
 export const metadata = { title: "Requests" };
 export const dynamic = "force-dynamic";
@@ -15,26 +16,32 @@ export default async function RequestsPage() {
   const uid = __authUserId;
 
   const [{ data: profile }, { data: nc }, { data: ver }, { data: rec }, { data: certs }, { data: otherCerts }] = await Promise.all([
-    supabase.from("profiles").select("first_name,last_name").eq("id", uid).maybeSingle(),
+    supabase.from("profiles").select("first_name,middle_name,last_name").eq("id", uid).maybeSingle(),
     supabase.from("name_change_requests").select("*").eq("member_id", uid).order("submitted_at", { ascending: false }),
     supabase.from("verification_requests").select("*").eq("member_id", uid).order("submitted_at", { ascending: false }),
     supabase.from("reciprocity_requests").select("*").eq("member_id", uid).order("submitted_at", { ascending: false }),
     supabase.from("certifications").select("id,cert_type,cert_number").eq("member_id", uid).order("issued_date", { ascending: false }),
     supabase.from("other_certifications").select("id,credential_title,issuing_board").eq("member_id", uid).order("issued_date", { ascending: false }),
   ]);
-  const currentName = [profile?.first_name, profile?.last_name].filter(Boolean).join(" ") || "";
+  // The name the portal holds today, or null when it holds none — the form
+  // refuses to file a name change it cannot state a "current" name for.
+  const currentName = currentLegalName(profile);
 
-  // Dynamic "Certification to verify" options: ALL member certs (issued + other).
+  // The credentials this member holds: ABCAC-issued certifications plus the
+  // ones they recorded from other boards. Verification may name any of them;
+  // an out-of-Arizona transfer may only move an ABCAC-issued one.
   const certOptions: VerifyCertOption[] = [
     ...(certs ?? []).map((c) => ({
       value: `cert:${c.id}`,
       label: [c.cert_type, c.cert_number].filter(Boolean).join(" · "),
       certId: c.id as string,
+      kind: "issued" as const,
     })),
     ...(otherCerts ?? []).map((c) => ({
       value: `other:${c.id}`,
       label: `${c.credential_title}${c.issuing_board ? ` (${c.issuing_board})` : ""}`,
       certId: null,
+      kind: "other" as const,
     })),
   ];
 
@@ -61,6 +68,7 @@ export default async function RequestsPage() {
   const reciprocityRows: RequestHistoryRow[] = (rec ?? []).map((r) => {
     const dir =
       r.direction === "out_of_az" ? "OUT of AZ" : r.direction === "into_az" ? "INTO AZ" : r.direction ?? "";
+    const staffStatus = reciprocityStaffStatus(r);
     const pay =
       r.direction === "out_of_az" && r.payment_status && r.payment_status !== "none"
         ? ` · fee ${r.payment_status}`
@@ -68,7 +76,9 @@ export default async function RequestsPage() {
     return {
       id: r.id,
       label: `${dir}: ${r.credential ?? "Credential"} → ${r.destination ?? ""}${pay}`,
-      status: r.status,
+      // Members see the same wait staff see: an unpaid transfer fee is what the
+      // request is waiting on, not the review.
+      status: staffStatus.label,
       submittedAt: r.submitted_at,
     };
   });
@@ -101,7 +111,7 @@ export default async function RequestsPage() {
 
       <Section compact id="reciprocity" title="IC&RC Reciprocity">
         <div className="rounded-xl border border-line bg-surface p-6">
-          <ReciprocityForm />
+          <ReciprocityForm certOptions={certOptions} />
           <RequestsHistoryList
             title="Reciprocity transfers"
             rows={reciprocityRows}
