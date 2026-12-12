@@ -69,8 +69,27 @@ export function CertificationSyncForm({
   const [busy, setBusy] = useState<"save" | "submit" | "pay" | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Whether `error` is a FAULT (a read or write that did not happen) rather
+  // than a refusal the member can act on. The save action says which; see the
+  // `unavailable` flag on CertificationSyncResult.
+  const [errorUnavailable, setErrorUnavailable] = useState(false);
 
   const pending = requestStatus === "submitted" || requestStatus === "under_review";
+
+  /**
+   * ABCAC's own split, as used by the page's load banner in ./page.tsx: amber
+   * for "we could not", red for something the member is being asked to fix.
+   * Rendering both in the same red line left the new wording as the only thing
+   * separating a database outage from a form error.
+   */
+  function errorNotice(margin: "mt-4" | "mt-5") {
+    if (!error) return null;
+    return errorUnavailable ? (
+      <p role="status" className={`${margin} rounded-xl border border-amber-300 bg-amber-50 px-5 py-4 text-sm text-amber-900`}>{error}</p>
+    ) : (
+      <p role="alert" className={`${margin} text-sm text-red-600`}>{error}</p>
+    );
+  }
 
   // Live preview computed the same way the server will compute it authoritatively
   // on save — nothing here is trusted for the actual charge.
@@ -128,6 +147,7 @@ export function CertificationSyncForm({
 
   async function save(status: "draft" | "submitted") {
     setError(null);
+    setErrorUnavailable(false);
     setMessage(null);
     if (status === "submitted" && mode === "digital" && !attested) {
       setError("Confirm the certification and signature statement before submitting.");
@@ -137,7 +157,15 @@ export function CertificationSyncForm({
     try {
       const uploaded = mode === "paper" ? await uploadPaperFile() : undefined;
       const result = await saveCertificationSync(payload(status, uploaded));
-      if (!result.ok) throw new Error(result.error);
+      // Not `throw new Error(result.error)`: the throw flattened a fault and a
+      // refusal into one red line, so "we could not check your certifications"
+      // looked exactly like "select at least two" and the member could only
+      // tell them apart by reading closely.
+      if (!result.ok) {
+        setError(result.error);
+        setErrorUnavailable(result.unavailable === true);
+        return null;
+      }
       setRequestId(result.id);
       setRequestStatus(result.status);
       setSavedPlan(result.plan);
@@ -145,6 +173,7 @@ export function CertificationSyncForm({
       return { id: result.id, plan: result.plan };
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Unable to save your request.");
+      setErrorUnavailable(false);
       return null;
     } finally {
       setBusy(null);
@@ -156,6 +185,7 @@ export function CertificationSyncForm({
     const months = plan?.totalMonths ?? savedPlan?.totalMonths;
     if (!months) return;
     setError(null);
+    setErrorUnavailable(false);
     setBusy("pay");
     try {
       const response = await fetch("/api/stripe/checkout", {
@@ -251,7 +281,7 @@ export function CertificationSyncForm({
         </div>
         {!paymentsEnabled && <div className="mt-6"><PaymentsPausedNotice compact /></div>}
         {message && <p className="mt-4 rounded-lg border border-line bg-surface p-3 text-sm text-muted">{message}</p>}
-        {error && <p className="mt-4 text-sm text-red-600">{error}</p>}
+        {errorNotice("mt-4")}
       </div>
     );
   }
@@ -327,7 +357,7 @@ export function CertificationSyncForm({
       )}
 
       {message && <p className="mt-5 rounded-lg border border-success/30 bg-success/5 p-3 text-sm text-muted">{message}</p>}
-      {error && <p className="mt-5 text-sm text-red-600">{error}</p>}
+      {errorNotice("mt-5")}
       <div className="mt-6 flex flex-col gap-3 sm:flex-row">
         <Button type="button" variant="outline" size="lg" onClick={() => save("draft")} disabled={busy !== null}>{busy === "save" ? <Loader2 className="h-5 w-5 animate-spin" aria-hidden /> : "Save draft"}</Button>
         <Button type="button" size="lg" onClick={submitAndPay} disabled={busy !== null || (mode === "digital" && !preview)}>

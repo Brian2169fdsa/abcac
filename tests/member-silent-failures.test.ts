@@ -789,10 +789,16 @@ function unguardedReads(): UnguardedRead[] {
  * tests/admin-action-token-copy.test.ts.
  */
 const ALLOWED_UNGUARDED: Record<string, string> = {
-  'src/app/(portal)/account/certification-sync/save-certification-sync.ts :: const { data: certs } = await admin.from("certifications").select("id,cert_type,cert_number,expiration_date,status").eq("member_id", memberId).in("id", certificationIds)':
-    "server ACTION, not a render: no page renders this as \"ABCAC holds nothing for you\". A failed read gives `certs ?? []`, buildCertSyncPlan then refuses, and a submit returns that refusal to the member. Verified: the refusal names the member's selection rather than the read, so the cause is wrong while the failure is explicit.",
-  'src/app/(portal)/account/certification-sync/save-certification-sync.ts :: const { data: existing } = await admin.from("applications").select("id,status").eq("id", input.id).eq("member_id", memberId).eq("app_type", "cert_sync").maybeSingle()':
-    "server ACTION pre-check: a failed read is indistinguishable from a missing row and takes the `if (!existing)` branch, which returns \"Certification Sync request not found.\" — an explicit refusal to a member who is saving, not an empty state on a page.",
+  // The two certification-sync save reads that used to sit here are gone: both
+  // now bind `error`. Their reasons conceded the defect — "the refusal names
+  // the member's selection rather than the read, so the cause is wrong" and "a
+  // failed read is indistinguishable from a missing row" — which is a wrong
+  // sentence told to a member confidently, not an exemption. The certifications
+  // read answers a failure with "we could not check your certifications" and
+  // the lookup with "we could not open your saved ... request", neither of
+  // which asserts anything about the selection or the record; "select at least
+  // two" and "request not found" are still returned where they are true. See
+  // tests/cert-sync-refusal-cause.test.ts.
   "src/app/(portal)/account/testing/testing-registration-form.tsx :: const { data: auth } = await supabase.auth.getUser()":
     "client component reading its own auth user before checkout; a failed read yields no user and the next line throws MemberMessageError(\"Your session expired...\"), which the form shows inline — it cannot read as an empty state.",
   'src/app/(portal)/account/forms/actions.ts :: const { data: testingRequest } = await admin.from("testing_requests").select("id").eq("id", input.testingRequestId).eq("member_id", memberId).maybeSingle()':
