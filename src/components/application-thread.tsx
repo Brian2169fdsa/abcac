@@ -25,6 +25,7 @@
 
 import { useState } from "react";
 import { Loader2, Send } from "lucide-react";
+import { ReadOnlyFieldset } from "@/components/admin/admin-capabilities";
 import { Button } from "@/components/ui/button";
 import { formatDateTime } from "@/lib/format";
 import {
@@ -143,6 +144,20 @@ export function ApplicationThread({
         </ol>
       )}
 
+      {/* The composer is the write region, so it is wrapped rather than hidden:
+          the conversation above it is record data and must stay on screen. See
+          the rule in src/components/admin/admin-capabilities.tsx — a container
+          that also shows record data keeps its controls and disables them.
+
+          WHY THIS IS SAFE ON THE MEMBER SIDE TOO. `CanWriteContext` defaults to
+          `true`, so outside the admin layout's provider this renders its
+          children and nothing else: a member's markup is byte-for-byte what it
+          would be without the wrapper. Inside the admin console the provider
+          narrows it for the limited-staff tier, which migration 076 grants
+          SELECT but not INSERT on this table — so the UI stops advertising a
+          reply the database would refuse, and there is still exactly one
+          definition of "may write". */}
+      <ReadOnlyFieldset action="Replying on an application thread">
       <form onSubmit={onSubmit} className="mt-5">
         <label htmlFor="application-thread-body" className="text-sm font-semibold text-ink">
           {side === "member" ? "Ask the administrator" : "Reply to the member"}
@@ -164,7 +179,9 @@ export function ApplicationThread({
         {error && <p className="mt-2 text-sm font-semibold text-red-600">{error}</p>}
         {sent && !error && (
           <p className="mt-2 text-sm font-semibold text-success">
-            Sent. The administrator will see it with this record.
+            {side === "member"
+              ? "Sent. The administrator will see it with this record."
+              : "Sent. The member sees it in their portal, with this record."}
           </p>
         )}
         <div className="mt-3">
@@ -181,6 +198,7 @@ export function ApplicationThread({
           </Button>
         </div>
       </form>
+      </ReadOnlyFieldset>
     </div>
   );
 }
