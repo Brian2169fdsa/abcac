@@ -6,6 +6,12 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
+import {
+  downloadPdf,
+  generateCertificatePdf,
+  generateWalletCardPdf,
+  type CertificatePdfData,
+} from "@/lib/certificate-pdf";
 import { todayInDisplayZone } from "@/lib/format";
 
 const SAVE_FAILED = "That could not be saved. Please try again, and contact ABCAC if it keeps happening.";
@@ -37,6 +43,20 @@ function addMonthsISO(dateISO: string, months: number): string {
   return d.toISOString().slice(0, 10);
 }
 
+/** Historical credential names can contain path separators ("CAC/ADC"). */
+function fileSafe(value: string | null | undefined) {
+  return (value ?? "credential").replace(/[^\w.-]+/g, "-");
+}
+
+/** The two documents generated at issue, held so the admin can download them. */
+interface IssuedDocuments {
+  credential: string;
+  certificate: Uint8Array;
+  walletCard: Uint8Array;
+  /** False when the documents could not be saved to the member's folder. */
+  stored: boolean;
+}
+
 function IssueCertFormControl({
   members,
   defaultMemberId,
@@ -58,6 +78,7 @@ function IssueCertFormControl({
   const [credential, setCredential] = useState("");
   const [issuedDate, setIssuedDate] = useState("");
   const [expirationDate, setExpirationDate] = useState("");
+  const [issued, setIssued] = useState<IssuedDocuments | null>(null);
 
   function quickIssue(app: PendingIssuance) {
     const issued = todayISO();
@@ -73,6 +94,7 @@ function IssueCertFormControl({
     e.preventDefault();
     setMsg(null);
     setIsError(false);
+    setIssued(null);
 
     const f = e.currentTarget;
     const memberId = (f.elements.namedItem("member") as HTMLSelectElement).value;
@@ -153,12 +175,86 @@ function IssueCertFormControl({
         });
       } catch { /* best-effort */ }
 
+      // Generate the official certificate and wallet card for the credential
+      // that was just issued, and save both into the member's own folder in the
+      // PRIVATE member-documents bucket (served only through short-lived signed
+      // URLs — the same bucket and policy that already carries certificate
+      // scans and verification letters). The member's Certificate & Wallet Card
+      // page then shows a certificate that actually exists instead of "ABCAC
+      // will attach it here when issued", and the admin can download both right
+      // away to print or mail.
+      //
+      // Best-effort: the certification itself is already issued, so a failure
+      // here is reported but never rolls the credential back. The member page
+      // can still generate both documents on demand from the same code.
+      let docs: IssuedDocuments | null = null;
+      try {
+        const certId = inserted?.id ?? null;
+        const { data: memberProfile } = await supabase
+          .from("profiles")
+          .select("first_name,last_name")
+          .eq("id", memberId)
+          .maybeSingle();
+        const memberName =
+          [memberProfile?.first_name, memberProfile?.last_name].filter(Boolean).join(" ") || "Member";
+
+        const pdfData: CertificatePdfData = {
+          memberName,
+          certType: credential,
+          certNumber: certNumber || null,
+          icRcLevel: icRcLevel || null,
+          issuedDate: issuedDate || null,
+          expirationDate: expirationDate || null,
+        };
+        const [certificate, walletCard] = await Promise.all([
+          generateCertificatePdf(pdfData),
+          generateWalletCardPdf(pdfData),
+        ]);
+        docs = { credential, certificate, walletCard, stored: false };
+
+        if (certId) {
+          const base = `${memberId}/certs/${certId}`;
+          const certPath = `${base}/certificate.pdf`;
+          const walletPath = `${base}/wallet-card.pdf`;
+          const [certUpload, walletUpload] = await Promise.all([
+            supabase.storage.from("member-documents").upload(certPath, certificate, {
+              contentType: "application/pdf",
+              upsert: true,
+            }),
+            supabase.storage.from("member-documents").upload(walletPath, walletCard, {
+              contentType: "application/pdf",
+              upsert: true,
+            }),
+          ]);
+          if (!certUpload.error && !walletUpload.error) {
+            const { error: pathErr } = await supabase
+              .from("certifications")
+              .update({
+                generated_certificate_path: certPath,
+                generated_wallet_card_path: walletPath,
+              })
+              .eq("id", certId);
+            docs.stored = !pathErr;
+          }
+        }
+      } catch {
+        /* generation is best-effort — the credential is already issued */
+      }
+      setIssued(docs);
+
       f.reset();
       setCredential("");
       setIssuedDate("");
       setExpirationDate("");
       setSourceApplicationId(null);
-      setMsg(`${credential} certification issued successfully.`);
+      setMsg(
+        docs?.stored
+          ? `${credential} certification issued. Certificate and wallet card generated and saved to the member's file.`
+          : `${credential} certification issued successfully.` +
+            (docs
+              ? " The certificate and wallet card were generated for download but could not be saved to the member's file."
+              : " The certificate and wallet card could not be generated here — the member can still download them from their portal."),
+      );
       setIsError(false);
       router.refresh();
     } finally {
@@ -241,6 +337,34 @@ function IssueCertFormControl({
 
       {msg && (
         <p className={`text-sm ${isError ? "text-destructive" : "text-muted"}`}>{msg}</p>
+      )}
+
+      {issued && (
+        <div className="rounded-lg border border-line bg-bg p-4">
+          <div className="text-sm font-semibold text-ink">Documents generated for this credential</div>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() =>
+                downloadPdf(issued.certificate, `ABCAC-Certificate-${fileSafe(issued.credential)}.pdf`)
+              }
+            >
+              Download certificate PDF
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() =>
+                downloadPdf(issued.walletCard, `ABCAC-Wallet-Card-${fileSafe(issued.credential)}.pdf`)
+              }
+            >
+              Download wallet card PDF
+            </Button>
+          </div>
+        </div>
       )}
 
       <Button type="submit" disabled={busy}>Issue Certification</Button>
