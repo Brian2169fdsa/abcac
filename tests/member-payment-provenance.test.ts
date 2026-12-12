@@ -65,6 +65,7 @@ import * as React from "react";
 import { makeClient, type FakeClient, type Op, type QueryResult } from "./helpers/supabase-fake";
 import { hasColumn, createdInMigration, MIGRATIONS_DIR } from "./helpers/db-schema";
 import { extractQueries } from "./helpers/supabase-queries";
+import { deepPrintedStrings } from "./helpers/element-walk";
 
 const ROOT = path.join(__dirname, "..");
 
@@ -182,40 +183,9 @@ const PROVENANCE_COLUMNS = [
 
 // ── Page harness ────────────────────────────────────────────────────────────
 
-/**
- * Every string the returned element tree would print.
- *
- * React elements are walked through `props`; a plain object (an ActivityEvent
- * handed to a timeline component as a prop) is walked through its values, so
- * the feed built for a child component is visible too even though the child is
- * never invoked.
- */
-function printedStrings(node: unknown, out: string[] = [], depth = 0): string[] {
-  if (depth > 80 || node == null || typeof node === "boolean") return out;
-  if (typeof node === "string") {
-    out.push(node);
-    return out;
-  }
-  if (typeof node === "number") {
-    out.push(String(node));
-    return out;
-  }
-  if (Array.isArray(node)) {
-    for (const child of node) printedStrings(child, out, depth + 1);
-    return out;
-  }
-  if (typeof node === "object") {
-    const element = node as { props?: Record<string, unknown> };
-    if (element.props) {
-      for (const value of Object.values(element.props)) printedStrings(value, out, depth + 1);
-      return out;
-    }
-    for (const value of Object.values(node as Record<string, unknown>)) {
-      if (typeof value !== "function") printedStrings(value, out, depth + 1);
-    }
-  }
-  return out;
-}
+// The walk is the shared deep one (tests/helpers/element-walk.ts): a child
+// component in the tree is RENDERED rather than read through its props, so
+// what a component itself prints is part of what this page is asserted to say.
 
 /** A fake whose `payments` read returns `rows` and whose other tables are empty. */
 function clientWithPayments(rows: unknown[], extra: (t: string, op: Op) => QueryResult = () => ({})) {
@@ -238,7 +208,7 @@ async function printedBy(
   extra?: (t: string, op: Op) => QueryResult,
 ): Promise<string> {
   active = clientWithPayments(rows, extra);
-  return printedStrings(await page({ searchParams: {} })).join("\u0000");
+  return deepPrintedStrings(await page({ searchParams: {} })).join("\u0000");
 }
 
 const SURFACES: {
@@ -291,9 +261,18 @@ describe("the page harness prints what the surface would print", () => {
 
   it("the dashboard prints the real row in BOTH the history table and the journey feed", async () => {
     const printed = await SURFACES[1].print([realRow({ stripe_session_id: HISTORY_CHARGE })]);
-    // The table renders the formatted amount; the feed renders an event id.
+    // The table renders the formatted amount in a cell of its own; the journey
+    // feed renders the row's detail line, "<product> · <status>", which nothing
+    // else on the page prints as one string.
+    //
+    // This used to assert on the feed's event id ("payment:pay-real"), which a
+    // member never sees: the id reaches the feed component as a prop and is
+    // never printed. The props-only walker this file carried could not tell the
+    // two apart, so the "AND the journey feed" half of this test was really
+    // asserting that the page had HANDED the row to the feed, not that the feed
+    // printed it.
     expect(printed).toContain(REAL_MONEY);
-    expect(printed).toContain("payment:pay-real");
+    expect(printed).toContain(`${REAL_PRODUCT} · Paid`);
   });
 
   it("/account/invoices prints the real row's Stripe reference on its receipt", async () => {

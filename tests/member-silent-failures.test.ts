@@ -49,6 +49,7 @@ import * as React from "react";
 
 import { makeClient, type FakeClient, type Op, type QueryResult } from "./helpers/supabase-fake";
 import { blankComments } from "./helpers/supabase-queries";
+import { deepPrintedStrings } from "./helpers/element-walk";
 import {
   collapse,
   resolveSourceAllowlist,
@@ -113,33 +114,9 @@ const DB_WORDS = /relation "|does not exist|constraint|PGRST|42P01|Failing state
 
 // ── Harness ────────────────────────────────────────────────────────────────
 
-/** Every string the returned element tree would print. */
-function printedStrings(node: unknown, out: string[] = [], depth = 0): string[] {
-  if (depth > 80 || node == null || typeof node === "boolean") return out;
-  if (typeof node === "string") {
-    out.push(node);
-    return out;
-  }
-  if (typeof node === "number") {
-    out.push(String(node));
-    return out;
-  }
-  if (Array.isArray(node)) {
-    for (const child of node) printedStrings(child, out, depth + 1);
-    return out;
-  }
-  if (typeof node === "object") {
-    const element = node as { props?: Record<string, unknown> };
-    if (element.props) {
-      for (const value of Object.values(element.props)) printedStrings(value, out, depth + 1);
-      return out;
-    }
-    for (const value of Object.values(node as Record<string, unknown>)) {
-      if (typeof value !== "function") printedStrings(value, out, depth + 1);
-    }
-  }
-  return out;
-}
+// The walk is the shared deep one (tests/helpers/element-walk.ts): a child
+// component in the tree is RENDERED rather than read through its props, so a
+// leak one component below the page is part of what this page is asserted to say.
 
 /**
  * A client where every table reads EMPTY and nothing fails, unless `resolve`
@@ -168,7 +145,7 @@ type MemberPage = (props: never) => Promise<unknown>;
 
 async function printedBy(page: MemberPage, c: typeof active, props: unknown = {}): Promise<string> {
   active = c;
-  return printedStrings(await page(props as never)).join("\u0000");
+  return deepPrintedStrings(await page(props as never)).join("\u0000");
 }
 
 // ── The surfaces, and the two sentences that must never be confused ────────
@@ -322,7 +299,7 @@ describe("the harness can see what a page prints, including a leak", () => {
     // The positive control for every `not.toContain(PG_MESSAGE)` below: if a
     // page did render the provider text, this walk would find it.
     const leaky = React.createElement("div", null, `Error: ${PG_MESSAGE}`);
-    expect(printedStrings(leaky).join("\u0000")).toContain(PG_MESSAGE);
+    expect(deepPrintedStrings(leaky).join("\u0000")).toContain(PG_MESSAGE);
     expect(DB_WORDS.test(PG_MESSAGE)).toBe(true);
   });
 

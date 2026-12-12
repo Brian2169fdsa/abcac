@@ -40,6 +40,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import * as React from "react";
 import { makeClient, type FakeClient, type Op, type QueryResult } from "./helpers/supabase-fake";
+import { deepPrintedStrings } from "./helpers/element-walk";
 
 (globalThis as unknown as { React: typeof React }).React = React;
 
@@ -104,29 +105,9 @@ const dbError = () => ({
   hint: null,
 });
 
-/** Every string the returned element tree would print. */
-function printedStrings(node: unknown, out: string[] = [], depth = 0): string[] {
-  if (depth > 80 || node == null || typeof node === "boolean") return out;
-  if (typeof node === "string" || typeof node === "number") {
-    out.push(String(node));
-    return out;
-  }
-  if (Array.isArray(node)) {
-    for (const child of node) printedStrings(child, out, depth + 1);
-    return out;
-  }
-  if (typeof node === "object") {
-    const element = node as { props?: Record<string, unknown> };
-    if (element.props) {
-      for (const value of Object.values(element.props)) printedStrings(value, out, depth + 1);
-      return out;
-    }
-    for (const value of Object.values(node as Record<string, unknown>)) {
-      if (typeof value !== "function") printedStrings(value, out, depth + 1);
-    }
-  }
-  return out;
-}
+// The walk is the shared deep one (tests/helpers/element-walk.ts): a child
+// component in the tree is RENDERED rather than read through its props, so
+// what a component itself prints is part of what this page is asserted to say.
 
 function client(resolve: (table: string, op: Op) => QueryResult = () => ({})): FakeClient {
   return makeClient({ id: MEMBER_ID }, (table, op) => {
@@ -136,7 +117,7 @@ function client(resolve: (table: string, op: Op) => QueryResult = () => ({})): F
 }
 
 async function printedBy(page: (props: never) => Promise<unknown>, props: unknown): Promise<string> {
-  return printedStrings(await page(props as never)).join("\u0000");
+  return deepPrintedStrings(await page(props as never)).join("\u0000");
 }
 
 const INPUT: TestingRequestInput = {
