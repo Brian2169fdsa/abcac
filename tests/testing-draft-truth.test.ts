@@ -1344,7 +1344,11 @@ describe("migration 077", () => {
     for (const taken of ["067", "069"]) {
       expect(names.filter((n) => n.startsWith(`${taken}_`))).toHaveLength(0);
     }
-    expect(Math.max(...names.map((n) => Number(n.slice(0, 3))))).toBe(77);
+    // "Next free" is a claim about what preceded 077, not a promise that no
+    // migration will ever follow it: asserting 077 is the highest number in the
+    // directory would fail the moment anything lands after it (078 did).
+    const numbers = names.map((n) => Number(n.slice(0, 3)));
+    expect(Math.max(...numbers.filter((n) => n < 77))).toBe(76);
   });
 
   it("the owner's paste-in script carries this migration VERBATIM, not a stale copy", () => {

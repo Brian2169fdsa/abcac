@@ -77,6 +77,14 @@ const TOKEN_MESSAGES: Readonly<Record<string, string>> = {
   missing_ceu_id: "This run no longer names the CEU record it was about. Reload the queue.",
   missing_invoice_id: "This run no longer names the invoice it was about. Reload the queue.",
 
+  // ── The database did not answer ────────────────────────────────────────────
+  // Distinct from `not_found` on purpose. supabase-js resolves a failed query,
+  // so a read that did not answer used to arrive looking like a row that is
+  // not there, and staff were told the record had been deleted. This sentence
+  // must never say the record is missing: nobody knows whether it is.
+  read_failed:
+    "ABCAC's database did not answer when this run looked the record up, so nothing was written. Nothing has changed. Try again in a minute, and tell the ABCAC office if it keeps happening.",
+
   // ── Nothing there to act on ────────────────────────────────────────────────
   not_found: "That record is no longer there. Reload the page.",
   invoice_not_found: "That invoice is no longer there. Reload the page.",
