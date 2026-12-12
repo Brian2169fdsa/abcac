@@ -143,3 +143,34 @@ export function getWorkflowFees(workflowKey: string) {
 export function getWorkflowForms(workflow: FormWorkflow) {
   return workflow.formKeys.map(getFormDefinition).filter((form): form is FormDefinition => Boolean(form));
 }
+
+/**
+ * The recertification workflow for a credential the member actually holds.
+ *
+ * The Certification hub offers five renewal packets and a member has to work
+ * out which one their credential belongs to — "CAC / CADAC / AADC — Counselor
+ * Recertification" is only obvious once you know CAC is a counselor credential.
+ * Picking the wrong packet means a submitted application staff have to reject,
+ * so the hub pre-selects from this map instead.
+ *
+ * Returns undefined for a credential with no renewal packet (an outside
+ * credential, or a cert_type nobody has mapped), so the caller simply offers no
+ * suggestion rather than a wrong one.
+ */
+const RENEWAL_WORKFLOW_FOR_CREDENTIAL: Record<string, string> = {
+  CAC: "renewal:counselor",
+  CADAC: "renewal:counselor",
+  AADC: "renewal:counselor",
+  CCS: "renewal:ccs",
+  CCJP: "renewal:ccjp",
+  CPRS: "renewal:cprs",
+  "CPRS-A": "renewal:cprs",
+  CPS: "renewal:cps",
+};
+
+export function renewalWorkflowForCredential(certType: string | null | undefined): string | undefined {
+  if (!certType) return undefined;
+  const key = certType.trim().toUpperCase();
+  const workflowKey = RENEWAL_WORKFLOW_FOR_CREDENTIAL[key];
+  return workflowKey && getFormWorkflow(workflowKey) ? workflowKey : undefined;
+}

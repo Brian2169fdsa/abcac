@@ -4,6 +4,7 @@ import { useEffect, useState, useCallback } from "react";
 import { Loader2 } from "lucide-react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
+import { logAndMask, MEMBER_LOAD_ERROR } from "@/lib/member-safe-error";
 import { formatDate } from "@/lib/format";
 
 interface Message {
@@ -22,13 +23,18 @@ export function MessagesPanel() {
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [sent, setSent] = useState(false);
 
   const load = useCallback(async () => {
     const supabase = createSupabaseBrowserClient();
     const { data: { user } } = await supabase.auth.getUser();
-    if (!user) { setLoading(false); return; }
-    const { data } = await supabase.from("messages").select("*").eq("member_id", user.id).order("created_at", { ascending: true });
+    if (!user) { setLoading(false); setLoadError("Your session has expired — please sign in again."); return; }
+    const { data, error: readError } = await supabase.from("messages").select("*").eq("member_id", user.id).order("created_at", { ascending: true });
+    // A failed read used to fall through to "No messages yet." — a member with
+    // an unanswered question then has no reason to look again, and emails the
+    // administrator instead.
+    setLoadError(readError ? logAndMask("account/messages:load", readError, MEMBER_LOAD_ERROR) : null);
     const rows = (data as Message[]) ?? [];
     setMessages(rows);
     setLoading(false);
@@ -70,7 +76,13 @@ export function MessagesPanel() {
       setSent(true);
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not send. Please try again.");
+      setError(
+        logAndMask(
+          "account/messages:send",
+          err,
+          "We could not send your message just now. Your text is still on this page — please try again, and contact ABCAC if it keeps happening.",
+        ),
+      );
     } finally {
       setSending(false);
     }
@@ -89,7 +101,11 @@ export function MessagesPanel() {
         <Button type="submit" disabled={sending}>{sending ? <Loader2 className="h-5 w-5 animate-spin" aria-hidden /> : "Send Message"}</Button>
       </form>
 
-      {loading ? (
+      {loadError ? (
+        <div className="rounded-xl border border-amber-300 bg-amber-50 px-5 py-4 text-sm text-amber-900">
+          {loadError}
+        </div>
+      ) : loading ? (
         <p className="text-muted">Loading messages…</p>
       ) : messages.length === 0 ? (
         <p className="text-muted">No messages yet.</p>

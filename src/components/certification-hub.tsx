@@ -27,10 +27,22 @@ const RENEWAL_CREDENTIALS: Array<{ value: string; label: string }> = [
   { value: "renewal:cps", label: "CPS — Prevention Specialist Recertification" },
 ];
 
-export function CertificationHub() {
+export function CertificationHub({
+  /** Path to open on, from what ABCAC actually holds for the member. */
+  initialPath = null,
+  /** Renewal workflow key matching the member's own credential, when known. */
+  suggestedWorkflow,
+}: {
+  initialPath?: "initial" | "renewal" | null;
+  suggestedWorkflow?: string;
+} = {}) {
   const router = useRouter();
-  const [path, setPath] = useState<"initial" | "renewal" | null>(null);
-  const [workflow, setWorkflow] = useState("");
+  const [path, setPath] = useState<"initial" | "renewal" | null>(initialPath);
+  // Pre-select the packet that matches the member's own credential, so they are
+  // not asked to identify it out of five similarly-named options.
+  const [workflow, setWorkflow] = useState(
+    initialPath === "renewal" && suggestedWorkflow ? suggestedWorkflow : "",
+  );
   const options = path === "initial" ? INITIAL_CREDENTIALS : RENEWAL_CREDENTIALS;
 
   return (
@@ -54,7 +66,7 @@ export function CertificationHub() {
         </button>
         <button
           type="button"
-          onClick={() => { setPath("renewal"); setWorkflow(""); }}
+          onClick={() => { setPath("renewal"); setWorkflow(suggestedWorkflow ?? ""); }}
           aria-pressed={path === "renewal"}
           className={cn(
             "rounded-2xl border-2 p-6 text-left shadow-sm transition hover:-translate-y-0.5 hover:shadow-md",
