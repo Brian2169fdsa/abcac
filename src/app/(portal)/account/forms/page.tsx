@@ -2,12 +2,23 @@ import { redirect } from "next/navigation";
 import { requireUserId } from "@/lib/auth/current-user";
 import { appTypeAliases, choosePacket, packetCandidates } from "@/lib/digital-packet-rows";
 import { getFormWorkflow, getWorkflowForms } from "@/lib/form-library";
-import { describeError } from "@/lib/member-safe-error";
+import { MEMBER_LOAD_ERROR, describeError, logAndMask } from "@/lib/member-safe-error";
 import { latestPaperExtractionJob, toPaperExtractionJobView } from "@/lib/paper-extraction-jobs";
 import { createSupabaseAdminClient } from "@/lib/supabase/server";
 import { DigitalApplicationWorkspace } from "@/components/digital-application-workspace";
+import Link from "next/link";
 import { PageHero } from "@/components/page-hero";
 import { Section } from "@/components/section";
+
+/**
+ * The columns a packet needs, named once.
+ *
+ * Two reads below ask for the same row — the bounded list, and the exact read
+ * of a `?application=<id>` the list did not reach. A column in one and not the
+ * other would arrive as `undefined` on whichever path happened to run.
+ */
+const PACKET_SELECT =
+  "id,status,member_notes,submitted_at,reviewed_at,admin_notes,est_completion,testing_request_id";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Applications & Forms" };
@@ -32,7 +43,7 @@ export default async function FormsPage({ searchParams }: { searchParams: { cred
   // "initial_certification" one, so a member's own saved packet is never missed.
   const { data: rows, error: rowsError } = await admin
     .from("applications")
-    .select("id,status,member_notes,submitted_at,reviewed_at,admin_notes,est_completion,testing_request_id")
+    .select(PACKET_SELECT)
     .eq("member_id", memberId)
     .in("app_type", appTypeAliases(workflow.appType))
     .eq("cert_type", workflow.certType)
@@ -50,7 +61,60 @@ export default async function FormsPage({ searchParams }: { searchParams: { cred
   // workflow is still in flight or half-typed, so a member cannot file a
   // duplicate, or orphan their own draft, by accident.
   const requestedId = searchParams.application ?? "";
-  const { packet: currentPacket, inFlight } = choosePacket({ candidates, requestedId, requestNew: searchParams.new === "1" });
+
+  // ?application=<id> MUST open that packet. The list above is bounded at ten,
+  // so a member with more than ten packets for one workflow could click a row
+  // in Application Status and be handed a different one — with the id they
+  // asked for still in the address bar and nothing on the page saying so. They
+  // would then type a whole application into the wrong record.
+  //
+  // So the id is read on its own terms when the list did not already carry it.
+  // `member_id` and the workflow are pinned as well, which is what makes a
+  // guessed id answer "not found" rather than open someone else's packet.
+  let requestedError: string | null = null;
+  let resolved = candidates;
+  if (requestedId && !candidates.some((candidate) => candidate.row.id === requestedId)) {
+    const { data: exact, error: exactError } = await admin
+      .from("applications")
+      .select(PACKET_SELECT)
+      .eq("id", requestedId)
+      .eq("member_id", memberId)
+      .in("app_type", appTypeAliases(workflow.appType))
+      .eq("cert_type", workflow.certType)
+      .maybeSingle();
+    // A failed read is NOT an absent packet. Saying "we have no application
+    // with that reference" to a member whose packet is sitting there would be
+    // the same lie in a politer form.
+    if (exactError) requestedError = logAndMask("account/forms:load-requested-packet", exactError, MEMBER_LOAD_ERROR);
+    else if (exact) resolved = [...packetCandidates([exact]), ...candidates];
+  }
+
+  const { packet: currentPacket, inFlight, requestedMissing } = choosePacket({ candidates: resolved, requestedId, requestNew: searchParams.new === "1" });
+  // Asked for a specific packet and we cannot produce it: say so and open
+  // nothing. The workspace below would otherwise be a blank packet or, worse,
+  // another one of theirs.
+  if (requestedId && (requestedError || requestedMissing)) {
+    return (
+      <>
+        <PageHero eyebrow="Digital application" title={workflow.title} />
+        <Section compact>
+          <div className="rounded-xl border border-line bg-surface p-8 text-center">
+            <p className="text-muted">
+              {requestedError
+                ? `${requestedError} We have not opened a different application in its place.`
+                : "We have no application with that reference on your account."}
+            </p>
+            <p className="mt-4">
+              <Link href="/account/applications" className="font-semibold text-brand underline">
+                Back to Application Status
+              </Link>
+            </p>
+          </div>
+        </Section>
+      </>
+    );
+  }
+
   const application = currentPacket?.row ?? null;
   const details = currentPacket?.details ?? null;
 
