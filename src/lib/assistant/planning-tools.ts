@@ -88,21 +88,34 @@ export interface PlanStep {
 
 export interface MemberStatusSummary {
   member_id: string;
-  name: string;
+  /**
+   * THE TABLES WHOSE READ DID NOT ANSWER. Always present, `[]` when every read
+   * answered.
+   *
+   * supabase-js RESOLVES a failed query (`{ data: null, error }`, nothing
+   * thrown), so `gather()`'s `?? []` used to turn each failure into an empty
+   * table and this summary stated the emptiness as fact: no active
+   * credentials, no open applications, no documents on file — about a member
+   * whose record the staff assistant simply could not read. Every field below
+   * whose read failed is null here, and null is never a stand-in for a figure.
+   */
+  unreadable: string[];
+  /** Null when `profiles` did not answer — never the "Member" placeholder. */
+  name: string | null;
   account_status: string | null;
   cert_status: string | null;
   active_credentials: Array<{
     credential: string | null;
     cert_number: string | null;
     expiration_date: string | null;
-  }>;
-  pending_credentials: number;
-  open_applications: Array<{ type: string | null; cert: string | null; status: string | null }>;
-  documents: { total: number; pending: number; approved: number; rejected: number };
+  }> | null;
+  pending_credentials: number | null;
+  open_applications: Array<{ type: string | null; cert: string | null; status: string | null }> | null;
+  documents: { total: number; pending: number; approved: number; rejected: number } | null;
   ceu: Pick<
     ComplianceResult,
     "totalApproved" | "remaining" | "ethicsRemaining" | "culturalRemaining" | "compliant" | "status"
-  >;
+  > | null;
   /**
    * WHETHER THE `ceu` FIGURES ABOVE MAY BE READ AS FACTS.
    *
@@ -158,7 +171,26 @@ function toIsoDate(d: Date): string {
 }
 
 /** Pure: classify a member's document set into counts by status. */
-export function summarizeDocuments(docs: DocRow[]): MemberStatusSummary["documents"] {
+/**
+ * WHAT THE STAFF ASSISTANT SAYS WHEN THE RECORD BEHIND A PLAN DID NOT ANSWER.
+ *
+ * A plan is a list of steps asserted about one member — documents still
+ * needed, hours still to earn, an application still to submit — and each step
+ * has a read behind it. On a failed read every step is a guess, and
+ * `draft_message` puts the guesses in a letter over ABCAC's signature. There
+ * is no honest degraded plan, so neither tool builds one.
+ *
+ * `cert_schedules` is NOT covered by this: #234 gave an unreadable renewal
+ * requirement a truthful form that keeps the rest of the plan, and both tools
+ * keep using it.
+ */
+export const PLANNER_RECORD_UNAVAILABLE_NOTE =
+  "ABCAC's record for this member could not be read just now, so no plan was built and nothing was changed. " +
+  "Try again in a minute; if it keeps happening, the portal's database read is failing and the office should be told.";
+
+export function summarizeDocuments(
+  docs: DocRow[],
+): NonNullable<MemberStatusSummary["documents"]> {
   const total = docs.length;
   const by = (s: string) => docs.filter((d) => (d.status ?? "").toLowerCase() === s).length;
   return { total, pending: by("pending"), approved: by("approved"), rejected: by("rejected") };
@@ -531,15 +563,23 @@ async function fetchSchedules(
 export function getPlanningExecutors(ctx: PlanningToolContext): Record<string, ToolExecutor> {
   const { sb } = ctx;
 
+  /**
+   * THE MEMBER'S RECORD, WITH WHICH OF ITS SIX READS ANSWERED.
+   *
+   * Five of the six dropped their error. supabase-js RESOLVES a failed query,
+   * so `?? []` made every failure look like an empty table and all three tools
+   * below spoke the emptiness: the summary reported no credentials and no
+   * documents, `create_plan` built a plan of steps the member may already have
+   * completed, and `draft_message` put both over ABCAC's signature addressed
+   * to the member.
+   *
+   * `unreadable` names the tables that did not answer. `cert_schedules` is
+   * reported separately, through `scheduleReadFailed`, because #234 gave it a
+   * truthful degraded form of its own that the callers keep.
+   */
   async function gather(memberId: string) {
-    const [
-      { data: profile },
-      { data: certs },
-      { data: ceus },
-      { data: docs },
-      { data: applications },
-      { schedules, readFailed: scheduleReadFailed },
-    ] = await Promise.all([
+    const [profileRead, certRead, ceuRead, docRead, appRead, scheduleRead] =
+      await Promise.all([
       sb.from("profiles").select("first_name,last_name,account_status,cert_status").eq("id", memberId).maybeSingle(),
       sb.from("certifications").select("cert_type,cert_number,status,expiration_date,ic_rc_level").eq("member_id", memberId),
       sb.from("ceu_records").select("hours,category,status").eq("member_id", memberId),
@@ -547,15 +587,36 @@ export function getPlanningExecutors(ctx: PlanningToolContext): Record<string, T
       sb.from("applications").select("app_type,cert_type,status,submitted_at").eq("member_id", memberId),
       fetchSchedules(sb),
     ]);
+    // console.error, not logAndMask: these tools answer the STAFF assistant and
+    // there is no member-facing page here. The Postgres text must not reach a
+    // tool result either way — the model would read it out to whoever asked.
+    const unreadable: string[] = [];
+    for (const [table, error] of [
+      ["profiles", profileRead.error],
+      ["certifications", certRead.error],
+      ["ceu_records", ceuRead.error],
+      ["documents", docRead.error],
+      ["applications", appRead.error],
+    ] as const) {
+      if (!error) continue;
+      console.error(`[assistant/planning-tools] ${table} read failed:`, error);
+      unreadable.push(table);
+    }
     return {
-      profile: profile ?? null,
-      certs: (certs as CertRow[]) ?? [],
-      ceus: (ceus as CeuLike[]) ?? [],
-      docs: (docs as DocRow[]) ?? [],
-      applications: (applications as ApplicationRow[]) ?? [],
-      schedules: schedules ?? [],
+      unreadable,
+      profileReadFailed: Boolean(profileRead.error),
+      profile: profileRead.error ? null : profileRead.data ?? null,
+      certsReadFailed: Boolean(certRead.error),
+      certs: (certRead.data as CertRow[]) ?? [],
+      ceusReadFailed: Boolean(ceuRead.error),
+      ceus: (ceuRead.data as CeuLike[]) ?? [],
+      docsReadFailed: Boolean(docRead.error),
+      docs: (docRead.data as DocRow[]) ?? [],
+      applicationsReadFailed: Boolean(appRead.error),
+      applications: (appRead.data as ApplicationRow[]) ?? [],
+      schedules: scheduleRead.schedules ?? [],
       /** True when the `cert_schedules` read reported an error. */
-      scheduleReadFailed,
+      scheduleReadFailed: scheduleRead.readFailed,
     };
   }
 
@@ -567,8 +628,8 @@ export function getPlanningExecutors(ctx: PlanningToolContext): Record<string, T
     async summarize_member_status(input) {
       const memberId = String(input.member_id ?? "");
       if (!memberId) throw new Error("member_id is required.");
-      const { profile, certs, ceus, docs, applications, schedules, scheduleReadFailed } =
-        await gather(memberId);
+      const record = await gather(memberId);
+      const { certs, ceus, docs, applications, schedules, scheduleReadFailed } = record;
 
       const activeCert = certs.find((c) => (c.status ?? "").toLowerCase() === "active");
       const schedule = findScheduleFor(schedules, activeCert?.cert_type);
@@ -576,34 +637,55 @@ export function getPlanningExecutors(ctx: PlanningToolContext): Record<string, T
 
       const summary: MemberStatusSummary = {
         member_id: memberId,
-        name: nameOf(profile),
-        account_status: profile?.account_status ?? null,
-        cert_status: profile?.cert_status ?? null,
-        active_credentials: certs
-          .filter((c) => (c.status ?? "").toLowerCase() === "active")
-          .map((c) => ({
-            credential: c.cert_type,
-            cert_number: c.cert_number ?? null,
-            expiration_date: c.expiration_date,
-          })),
-        pending_credentials: certs.filter((c) => (c.status ?? "").toLowerCase() === "pending").length,
-        open_applications: applications
-          .filter((a) => (a.status ?? "").toLowerCase() !== "approved")
-          .map((a) => ({ type: a.app_type, cert: a.cert_type, status: a.status })),
-        documents: summarizeDocuments(docs),
-        ceu: {
-          totalApproved: compliance.totalApproved,
-          remaining: compliance.remaining,
-          ethicsRemaining: compliance.ethicsRemaining,
-          culturalRemaining: compliance.culturalRemaining,
-          compliant: compliance.compliant,
-          status: compliance.status,
-        },
+        unreadable: record.unreadable,
+        // Each field below is null exactly when its own read failed. A table
+        // that answered is still reported, so one unreadable table does not
+        // blank a record the rest of which was read.
+        name: record.profileReadFailed ? null : nameOf(record.profile),
+        account_status: record.profileReadFailed ? null : record.profile?.account_status ?? null,
+        cert_status: record.profileReadFailed ? null : record.profile?.cert_status ?? null,
+        active_credentials: record.certsReadFailed
+          ? null
+          : certs
+              .filter((c) => (c.status ?? "").toLowerCase() === "active")
+              .map((c) => ({
+                credential: c.cert_type,
+                cert_number: c.cert_number ?? null,
+                expiration_date: c.expiration_date,
+              })),
+        pending_credentials: record.certsReadFailed
+          ? null
+          : certs.filter((c) => (c.status ?? "").toLowerCase() === "pending").length,
+        open_applications: record.applicationsReadFailed
+          ? null
+          : applications
+              .filter((a) => (a.status ?? "").toLowerCase() !== "approved")
+              .map((a) => ({ type: a.app_type, cert: a.cert_type, status: a.status })),
+        documents: record.docsReadFailed ? null : summarizeDocuments(docs),
+        // The hours are half of "how far along is this member", so an
+        // unreadable `ceu_records` leaves nothing here to score. An unreadable
+        // `certifications` takes the denominator with it: the schedule is found
+        // from the member's own active credential.
+        ceu:
+          record.ceusReadFailed || record.certsReadFailed
+            ? null
+            : {
+                totalApproved: compliance.totalApproved,
+                remaining: compliance.remaining,
+                ethicsRemaining: compliance.ethicsRemaining,
+                culturalRemaining: compliance.culturalRemaining,
+                compliant: compliance.compliant,
+                status: compliance.status,
+              },
         // Says whether the `ceu` block above is a score, a requirement ABCAC
         // has not set, or a read that never answered. Without it the three are
         // one shape.
         ceu_requirement_claim: requirementClaim({
-          readFailed: scheduleReadFailed,
+          // "unavailable" whenever ANY read the claim rests on failed — the
+          // helper's own rule. The credential list decides which schedule row
+          // applies and the hours decide the shortfall, so either one missing
+          // leaves the requirement unscoreable, not merely unpublished.
+          readFailed: scheduleReadFailed || record.ceusReadFailed || record.certsReadFailed,
           standing: governingCredential(certs).standing,
           status: compliance.status,
         }),
@@ -618,8 +700,19 @@ export function getPlanningExecutors(ctx: PlanningToolContext): Record<string, T
       if (goal !== "initial certification" && goal !== "renewal") {
         throw new Error("goal must be 'initial certification' or 'renewal'.");
       }
-      const { certs, ceus, docs, applications, schedules, scheduleReadFailed } =
-        await gather(memberId);
+      const record = await gather(memberId);
+      const { certs, ceus, docs, applications, schedules, scheduleReadFailed } = record;
+      // Every step of the plan rests on one of these four. `profiles` is not
+      // among them — the plan names no field of it — so an unreadable profile
+      // does not stop a plan that is otherwise sound.
+      const planBlockers = record.unreadable.filter((table) => table !== "profiles");
+      if (planBlockers.length > 0) {
+        return JSON.stringify({
+          plan_unavailable: true,
+          unreadable: planBlockers,
+          note: PLANNER_RECORD_UNAVAILABLE_NOTE,
+        });
+      }
       const activeCert = certs.find((c) => (c.status ?? "").toLowerCase() === "active");
       const schedule = findScheduleFor(schedules, activeCert?.cert_type) ?? null;
 
@@ -642,12 +735,31 @@ export function getPlanningExecutors(ctx: PlanningToolContext): Record<string, T
       if (!memberId) throw new Error("member_id is required.");
       if (!brief) throw new Error("brief is required.");
 
-      const { profile, certs, ceus, docs, applications, schedules, scheduleReadFailed } =
-        await gather(memberId);
+      const record = await gather(memberId);
+      const { profile, certs, ceus, docs, applications, schedules, scheduleReadFailed } = record;
+
+      // THIS DRAFT IS ADDRESSED TO THE MEMBER, over ABCAC's signature.
+      //
+      // An unreadable `profiles` meant `nameOf(null)` — the letter opened "Dear
+      // Member" and stated the rest as ABCAC's own account of their file. Any
+      // unreadable table behind a requested plan is worse: the letter would
+      // tell them to do work they may already have done, or omit work they owe.
+      const goalRaw = input.include_plan_goal ? String(input.include_plan_goal) : "";
+      const wantsPlan = goalRaw === "initial certification" || goalRaw === "renewal";
+      const blockers = wantsPlan
+        ? record.unreadable
+        : record.unreadable.filter((table) => table === "profiles");
+      if (blockers.length > 0) {
+        return JSON.stringify({
+          draft_only: true,
+          draft_unavailable: true,
+          unreadable: blockers,
+          note: PLANNER_RECORD_UNAVAILABLE_NOTE,
+        });
+      }
 
       let steps: PlanStep[] | undefined;
-      const goalRaw = input.include_plan_goal ? String(input.include_plan_goal) : "";
-      if (goalRaw === "initial certification" || goalRaw === "renewal") {
+      if (wantsPlan) {
         const activeCert = certs.find((c) => (c.status ?? "").toLowerCase() === "active");
         const schedule = findScheduleFor(schedules, activeCert?.cert_type) ?? null;
         steps = buildPlan({
