@@ -18,6 +18,7 @@ import { DAY_MS } from "./time";
 import { isPrintProduct, printTaskMarker, PRINT_PRODUCT_SLUG } from "./workflows/print-request";
 import { applyCertSyncPlan } from "./workflows/cert-sync-apply";
 import { writeLanded } from "@/lib/scoped-write";
+import { splitFullName } from "@/lib/person-name";
 
 export interface ExecResult {
   ok: boolean;
@@ -65,15 +66,18 @@ export function crossCheckArgs(args: Record<string, unknown>, ctx: RunContext): 
  * name(s), the final token is the surname. With 3+ parts the middle token(s)
  * land in middle_name; with 2 parts middle_name is cleared.
  */
+/**
+ * Split a full name into the three `profiles` columns.
+ *
+ * Kept as a named export because the automation registry's tests and callers
+ * use it, but the RULE now lives in @/lib/person-name and is shared with the
+ * admin console's own approve path. The two used to disagree — "Maria de la
+ * Cruz" came out as middle "de la", last "Cruz" here and middle "de", last "la
+ * Cruz" there — so the same approved request printed a different name
+ * depending on which path applied it.
+ */
 export function parseFullName(full: string): { first: string; middle: string | null; last: string } {
-  const parts = full.trim().split(/\s+/).filter(Boolean);
-  if (parts.length === 0) return { first: "", middle: null, last: "" };
-  if (parts.length === 1) return { first: parts[0], middle: null, last: "" };
-  return {
-    first: parts[0],
-    middle: parts.length > 2 ? parts.slice(1, -1).join(" ") : null,
-    last: parts[parts.length - 1],
-  };
+  return splitFullName(full);
 }
 
 async function setCeuStatus(admin: SupabaseClient, args: Record<string, unknown>, status: string): Promise<ExecResult> {

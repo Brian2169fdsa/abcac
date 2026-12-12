@@ -6,6 +6,7 @@ import { isAdminRole } from "@/lib/auth/roles";
 import { logAndMask } from "@/lib/member-safe-error";
 import { ADMIN_ACTION_FAILED } from "@/lib/admin-action-error";
 import { missedWrite } from "@/lib/scoped-write";
+import { nameColumns } from "@/lib/person-name";
 
 // Admin approve/deny decisions for the request tables that are NOT verification
 // (verification keeps its dedicated one-click decideVerification flow). This
@@ -96,24 +97,44 @@ export async function decideRequest(
   //     displayed/certificate name stays stale. `new_name` is a single full-name
   //     string; split it into first/last to match the profiles columns.
   //     Service-role write, already guarded by the admin re-check above.
+  // Set when the decision landed but the member's profile name did not. It is
+  // not an early return: the decision row IS written by this point, so the
+  // audit trail below must record it. What it does stop is the member's email,
+  // which would tell them their name had changed when it has not.
+  let nameWriteFailed: string | null = null;
   if (decision === "approve" && table === "name_change_requests" && row?.member_id) {
     const fullName = String(row.new_name ?? "").trim();
     if (fullName) {
-      // "First Last" → first/last, middle cleared. "First Middle Last…" → the
-      // second token is the middle name and the remainder is the last name
-      // (multi-word surnames are the less common case; staff can correct in the
-      // member cockpit). Always write middle_name so a stale one is not kept.
-      const parts = fullName.split(/\s+/);
-      const firstName = parts[0];
-      const middleName = parts.length > 2 ? parts[1] : null;
-      const lastName = parts.length > 2 ? parts.slice(2).join(" ") : parts.length > 1 ? parts.slice(1).join(" ") : "";
-      try {
-        await admin
-          .from("profiles")
-          .update({ first_name: firstName, middle_name: middleName, last_name: lastName })
-          .eq("id", row.member_id);
-      } catch (err) {
-        console.error("name change profile update skipped:", err);
+      // ONE rule, shared with the automation's apply_name_change — see
+      // src/lib/person-name.ts. This file used to carry its own split, and the
+      // two disagreed about "Maria de la Cruz", so the same approved request
+      // printed a different name on the certificate depending on which path
+      // applied it.
+      const patch = nameColumns(fullName);
+      const { data: updated, error: nameError } = await admin
+        .from("profiles")
+        .update(patch)
+        .eq("id", row.member_id)
+        .select("id")
+        .maybeSingle();
+      // THE OLD try/catch CAUGHT NOTHING. supabase-js RESOLVES a failed
+      // update: the error arrives in the result and no exception is ever
+      // thrown, so a refused or rowless write left the member's profile — and
+      // therefore their certificate — on the OLD name while the request was
+      // marked completed and the member was emailed that it had been approved.
+      // A zero-row update is not an error either, so the row is read back.
+      //
+      // The decision above has already been written and cannot be unwound
+      // here, so this does not pretend the approval failed. It tells staff
+      // exactly what did and did not happen, and names the one thing left to
+      // do. The sentence is staff-facing; logAndMask keeps the provider text
+      // in the server log.
+      if (nameError || !updated) {
+        if (nameError) logAndMask("admin/requests:decide-name-profile", nameError);
+        nameWriteFailed =
+          `The request is approved, but ${fullName} was not written to the member's profile, `
+          + "so their certificate name is unchanged. Set it by hand in the member's record, "
+          + "and tell the office if it will not save.";
       }
     }
   }
@@ -125,9 +146,17 @@ export async function decideRequest(
       action: `${table}_${status}`,
       target_table: table,
       target_id: id,
-      details: note ? { note } : null,
+      details:
+        note || nameWriteFailed
+          ? { ...(note ? { note } : {}), ...(nameWriteFailed ? { profile_name_write: "failed" } : {}) }
+          : null,
     });
   } catch { /* best-effort */ }
+
+  // The decision and the audit row are written. The member is NOT emailed that
+  // their name has changed when their profile still holds the old one — that
+  // email is the thing they would act on, and it would be false.
+  if (nameWriteFailed) return { ok: false, error: nameWriteFailed };
 
   // Reopen does not email anyone.
   if (decision === "reopen") return { ok: true };
