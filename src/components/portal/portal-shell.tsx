@@ -23,6 +23,7 @@ export function PortalShell({
   notificationCount = 0,
   notifications = [],
   notificationsUnavailable = false,
+  applicationThreadUnread,
   children,
 }: {
   memberName: string;
@@ -36,6 +37,13 @@ export function PortalShell({
   notifications?: Notification[];
   /** The notifications read failed, so an empty bell is not "nothing happened". */
   notificationsUnavailable?: boolean;
+  /**
+   * Unread replies on the member's application threads, for the sidebar badge.
+   * `undefined` means no count was offered, `null` means the count FAILED, and
+   * a number is the count. The sidebar draws a dash for null rather than
+   * nothing, because nothing would say "no replies are waiting".
+   */
+  applicationThreadUnread?: number | null;
   children: React.ReactNode;
 }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -74,7 +82,7 @@ export function PortalShell({
 
       <div className="flex">
         {/* Desktop sidebar (fixed) */}
-        <PortalSidebar isAdmin={isAdmin} restricted={restricted} approvalLabel={approval?.label ?? null} className="fixed bottom-0 left-0 top-[120px] z-30 hidden lg:block" />
+        <PortalSidebar isAdmin={isAdmin} restricted={restricted} approvalLabel={approval?.label ?? null} badges={{ applicationThreads: applicationThreadUnread }} className="fixed bottom-0 left-0 top-[120px] z-30 hidden lg:block" />
 
         {/* Mobile drawer + overlay */}
         {drawerOpen && (
@@ -91,7 +99,7 @@ export function PortalShell({
             drawerOpen ? "translate-x-0" : "-translate-x-full",
           )}
         >
-          <PortalSidebar isAdmin={isAdmin} restricted={restricted} approvalLabel={approval?.label ?? null} className="h-full" onClose={() => setDrawerOpen(false)} />
+          <PortalSidebar isAdmin={isAdmin} restricted={restricted} approvalLabel={approval?.label ?? null} badges={{ applicationThreads: applicationThreadUnread }} className="h-full" onClose={() => setDrawerOpen(false)} />
         </div>
 
         {/* Main content */}
