@@ -11,6 +11,7 @@ import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { rescheduleContentItem, skipContentItem, unskipContentItem } from "../actions";
 import { ReadOnlyFieldset } from "@/components/admin/admin-capabilities";
+import { adminActionMessage } from "@/lib/admin-action-error";
 
 const MESSAGES: Record<string, string> = {
   unauthorized: "Your session has expired — sign in again.",
@@ -26,7 +27,7 @@ const MESSAGES: Record<string, string> = {
   bad_request: "Something was missing from that request.",
 };
 
-const explain = (code: string) => MESSAGES[code] ?? code;
+const explain = (code: string) => MESSAGES[code] ?? adminActionMessage(code);
 
 export function ItemControls({
   itemId,

@@ -4,6 +4,7 @@ import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { linkLegacyRecord } from "@/app/(admin)/admin/approvals/link-legacy-record";
 import { ReadOnlyNotice, useCanWrite } from "@/components/admin/admin-capabilities";
+import { adminActionMessage } from "@/lib/admin-action-error";
 
 const MESSAGES: Record<string, string> = {
   unauthorized: "Your session expired — sign in again.",
@@ -47,7 +48,7 @@ function LinkLegacyRecordButtonControl({
     startTransition(async () => {
       const result = await linkLegacyRecord(memberId, legacyRecordId);
       if (result.ok) router.refresh();
-      else setError(MESSAGES[result.error] ?? "Could not link the record. Try again.");
+      else setError(MESSAGES[result.error] ?? adminActionMessage(result.error));
     });
   }
 

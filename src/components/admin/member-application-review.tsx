@@ -4,6 +4,7 @@ import { useState, useTransition } from "react";
 import { Button } from "@/components/ui/button";
 import { ReadOnlyFieldset } from "@/components/admin/admin-capabilities";
 import { setApplicationReview } from "@/app/(admin)/admin/members/[id]/billing-actions";
+import { adminActionMessage } from "@/lib/admin-action-error";
 
 const field =
   "h-9 w-full rounded-lg border border-line bg-bg px-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";
@@ -69,7 +70,7 @@ function ApplicationRow({ memberId, application }: { memberId: string; applicati
         admin_notes: notes,
         est_completion: est,
       });
-      setFeedback(res.ok ? { ok: true, text: "Review saved." } : { ok: false, text: "Failed: " + res.error });
+      setFeedback(res.ok ? { ok: true, text: "Review saved." } : { ok: false, text: adminActionMessage(res.error) });
     });
   }
 

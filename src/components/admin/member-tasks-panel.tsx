@@ -10,6 +10,7 @@ import {
   deleteMemberTask,
 } from "@/app/(admin)/admin/members/[id]/task-actions";
 import { formatDate } from "@/lib/format";
+import { adminActionMessage } from "@/lib/admin-action-error";
 
 const field =
   "h-11 w-full rounded-lg border border-line bg-bg px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";
@@ -151,7 +152,7 @@ function AddTaskForm({ memberId }: { memberId: string }) {
         form.reset();
         setFeedback({ ok: true, text: "Task added." });
       } else {
-        setFeedback({ ok: false, text: "Failed: " + res.error });
+        setFeedback({ ok: false, text: adminActionMessage(res.error) });
       }
     });
   }
@@ -203,7 +204,7 @@ function TaskRow({ task }: { task: MemberTask }) {
     setFeedback(null);
     startTransition(async () => {
       const res = await action();
-      if (!res.ok) setFeedback({ ok: false, text: "Failed: " + res.error });
+      if (!res.ok) setFeedback({ ok: false, text: adminActionMessage(res.error) });
     });
   }
 

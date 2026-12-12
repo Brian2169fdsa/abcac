@@ -9,6 +9,7 @@ import {
   deleteEmployment,
   type EmploymentInput,
 } from "@/app/(admin)/admin/members/[id]/records-actions";
+import { adminActionMessage } from "@/lib/admin-action-error";
 
 const field =
   "h-11 w-full rounded-lg border border-line bg-bg px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";
@@ -47,7 +48,7 @@ function EmploymentEditRow({ memberId, row }: { memberId: string; row: any }) {
         setFeedback({ ok: true, text: "Saved." });
         router.refresh();
       } else {
-        setFeedback({ ok: false, text: "Failed: " + res.error });
+        setFeedback({ ok: false, text: adminActionMessage(res.error) });
       }
     });
   }
@@ -60,7 +61,7 @@ function EmploymentEditRow({ memberId, row }: { memberId: string; row: any }) {
       if (res.ok) {
         router.refresh();
       } else {
-        setFeedback({ ok: false, text: "Failed: " + res.error });
+        setFeedback({ ok: false, text: adminActionMessage(res.error) });
       }
     });
   }
@@ -137,7 +138,7 @@ function AddEmploymentForm({ memberId }: { memberId: string }) {
         setFeedback({ ok: true, text: "Employment record added." });
         router.refresh();
       } else {
-        setFeedback({ ok: false, text: "Failed: " + res.error });
+        setFeedback({ ok: false, text: adminActionMessage(res.error) });
       }
     });
   }

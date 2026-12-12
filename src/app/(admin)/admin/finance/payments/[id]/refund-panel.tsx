@@ -8,6 +8,7 @@ import {
   REFUND_REFUSED_FABRICATED,
   REFUND_REFUSED_FABRICATED_TEXT,
 } from "@/lib/admin-payment-provenance";
+import { adminActionMessage } from "@/lib/admin-action-error";
 
 // Staff-facing refund control on the payment detail page. The amount box is
 // optional: left blank it refunds everything still outstanding on the charge,
@@ -71,7 +72,7 @@ export function RefundPanel({
         setAmount("");
         setNote("");
       } else {
-        setError(ERROR_TEXT[res.error] ?? res.error);
+        setError(ERROR_TEXT[res.error] ?? adminActionMessage(res.error));
       }
     });
   }

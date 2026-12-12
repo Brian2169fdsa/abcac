@@ -4,6 +4,7 @@ import { useState, useTransition } from "react";
 import { Button } from "@/components/ui/button";
 import { sendMemberMessage, requestMemberDocument } from "@/app/(admin)/admin/members/[id]/cockpit-actions";
 import { ReadOnlyNotice, useCanWrite } from "@/components/admin/admin-capabilities";
+import { adminActionMessage } from "@/lib/admin-action-error";
 
 const field =
   "h-11 w-full rounded-lg border border-line bg-bg px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";
@@ -46,7 +47,7 @@ function MessageCard({ memberId }: { memberId: string }) {
         form.reset();
         setFeedback({ ok: true, text: "Message sent." });
       } else {
-        setFeedback({ ok: false, text: "Failed: " + res.error });
+        setFeedback({ ok: false, text: adminActionMessage(res.error) });
       }
     });
   }
@@ -89,7 +90,7 @@ function DocumentCard({ memberId }: { memberId: string }) {
         form.reset();
         setFeedback({ ok: true, text: "Document requested." });
       } else {
-        setFeedback({ ok: false, text: "Failed: " + res.error });
+        setFeedback({ ok: false, text: adminActionMessage(res.error) });
       }
     });
   }
