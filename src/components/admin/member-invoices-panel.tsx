@@ -1,9 +1,11 @@
 import { InvoicesStatusChip } from "@/components/account/invoices-status-chip";
 import { formatDate as fmt } from "@/lib/format";
-import { invoicesOutstandingCents, memberTotalPaidCents } from "@/lib/figures";
+import { computeRevenue, invoicesOutstandingCents, memberTotalPaidCents } from "@/lib/figures";
+import { adminExclusionNote, adminPaymentFlag } from "@/lib/admin-payment-provenance";
+import { PaymentProvenanceBadge } from "@/components/admin/payment-provenance-badge";
 
 /**
- * ADMIN MIRROR — the member's Invoices & Payments exactly as they see them on
+ * ADMIN MIRROR — the member's Invoices & Payments as they see them on
  * /account/invoices, but read-only (no pay / receipt actions). Lets an admin
  * view the client's billing experience from the member detail page.
  *
@@ -15,6 +17,15 @@ import { invoicesOutstandingCents, memberTotalPaidCents } from "@/lib/figures";
  * writes both rows), included the seeded `cs_demo_*` fabrications, and ignored
  * refunds. "Amount due" used to be every invoice that was not paid, so a voided
  * or refunded invoice was still shown as owed.
+ *
+ * WHERE THE MIRROR DELIBERATELY STOPS MIRRORING. #205 taught
+ * /account/invoices to omit fabricated rows from the member's list, so this
+ * panel is no longer a pixel mirror: it keeps every row and labels the ones the
+ * member is not shown, because staff are the people who get a seeded row
+ * deleted and they cannot clear what they cannot see. The divergence is
+ * printed on the panel rather than left for someone to discover by comparing
+ * two screens. THE rule is stated once in
+ * src/lib/admin-payment-provenance.ts.
  */
 
 export interface MemberInvoice {
@@ -62,6 +73,13 @@ export function MemberInvoicesPanel({
   const openInvoices = invoices.filter((inv) => inv.status === "unpaid");
   const amountDue = invoicesOutstandingCents(invoices);
   const totalPaid = memberTotalPaidCents({ payments, invoices });
+  // What "Total paid" left out. `memberTotalPaidCents` runs the payments through
+  // `computeRevenue`, so this reads the exclusions out of the same call rather
+  // than re-deriving them.
+  const exclusionNote = adminExclusionNote(computeRevenue(payments));
+  const hiddenFromMember = payments.filter(
+    (p) => adminPaymentFlag(p)?.provenance === "fabricated",
+  ).length;
 
   return (
     <div className="space-y-6">
@@ -87,6 +105,22 @@ export function MemberInvoicesPanel({
           </div>
         </div>
       </div>
+
+      {/* Said here, beside the tiles, because "Total paid" is the number an
+          admin quotes to a member on the phone. */}
+      {exclusionNote && (
+        <p className="rounded-xl border border-accent/30 bg-accent/[0.04] px-4 py-3 text-xs font-semibold leading-5 text-accent">
+          {exclusionNote}
+          {hiddenFromMember > 0 && (
+            <>
+              {" "}
+              {hiddenFromMember} of them {hiddenFromMember === 1 ? "is" : "are"}{" "}
+              seeded and the member does not see {hiddenFromMember === 1 ? "it" : "them"} on
+              their own Invoices page, so their row count is lower than the one above.
+            </>
+          )}
+        </p>
+      )}
 
       {/* Invoices */}
       {invoices.length === 0 ? (
@@ -136,6 +170,7 @@ export function MemberInvoicesPanel({
                   <th className="px-5 py-3">Date</th>
                   <th className="px-5 py-3">Amount</th>
                   <th className="px-5 py-3">Status</th>
+                  <th className="px-5 py-3">Provenance</th>
                 </tr>
               </thead>
               <tbody>
@@ -146,6 +181,9 @@ export function MemberInvoicesPanel({
                     <td className="px-5 py-3 font-semibold text-ink">{money(p.amount_cents)}</td>
                     <td className="px-5 py-3">
                       <InvoicesStatusChip status={p.status} />
+                    </td>
+                    <td className="px-5 py-3 text-xs text-muted">
+                      {adminPaymentFlag(p) ? <PaymentProvenanceBadge row={p} /> : "Stripe"}
                     </td>
                   </tr>
                 ))}

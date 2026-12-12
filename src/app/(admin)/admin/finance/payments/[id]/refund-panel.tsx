@@ -4,6 +4,10 @@ import { useState, useTransition } from "react";
 import { Button } from "@/components/ui/button";
 import { issueRefund } from "./refund-actions";
 import { ReadOnlyFieldset } from "@/components/admin/admin-capabilities";
+import {
+  REFUND_REFUSED_FABRICATED,
+  REFUND_REFUSED_FABRICATED_TEXT,
+} from "@/lib/admin-payment-provenance";
 
 // Staff-facing refund control on the payment detail page. The amount box is
 // optional: left blank it refunds everything still outstanding on the charge,
@@ -27,6 +31,11 @@ const ERROR_TEXT: Record<string, string> = {
   amount_exceeds_remaining: "That is more than the amount still refundable.",
   no_stripe_reference:
     "This older record has no Stripe charge reference — refund it from the Stripe dashboard.",
+  // The server action refuses a seeded row before it ever reaches Stripe. The
+  // page normally blocks the whole panel for such a row, so this is the belt
+  // for the braces: a row re-classified between render and submit still reads
+  // as staff-facing copy rather than a Stripe API message.
+  [REFUND_REFUSED_FABRICATED]: REFUND_REFUSED_FABRICATED_TEXT,
 };
 
 function dollars(cents: number) {

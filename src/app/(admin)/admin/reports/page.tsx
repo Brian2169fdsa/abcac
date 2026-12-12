@@ -28,11 +28,14 @@ async function loadReportsData(): Promise<ReportsData> {
 
   const [certsRes, paymentsRes, totalProfiles, activeMembers, pendingApprovals, pendingCeus] = await Promise.all([
     sb.from("certifications").select("issued_date,cert_type,status").limit(20000),
-    // amount_refunded_cents + stripe_session_id are needed by the shared revenue
-    // definition: net of refunds, fabricated `cs_demo_` rows excluded.
+    // amount_refunded_cents + all four STRIPE_ID_FIELDS are needed by the
+    // shared revenue definition: net of refunds, fabricated rows excluded.
+    // Naming `stripe_session_id` alone dropped a genuine charge identified only
+    // by `stripe_charge_id` out of every bar on every chart on this page — see
+    // src/lib/admin-payment-provenance.ts.
     sb
       .from("payments")
-      .select("created_at,amount_cents,amount_refunded_cents,slug,product_name,status,stripe_session_id")
+      .select("created_at,amount_cents,amount_refunded_cents,slug,product_name,status,stripe_session_id,stripe_payment_intent,stripe_charge_id,stripe_event_id")
       .limit(20000),
     countOf(sb, "profiles"),
     countOf(sb, "profiles", (q) => q.eq("account_status", "approved")),
@@ -66,6 +69,16 @@ export default async function AdminReportsPage() {
           <a href="/api/admin/export/expiring" className={exportBtn}>Expiring CSV</a>
         </div>
       </div>
+
+      {/* What the revenue charts left out, said on the page rather than only in
+          the arithmetic. Printed above the dashboard because the bars are what
+          the reader takes away. See src/lib/admin-payment-provenance.ts. */}
+      {data?.exclusionNote && (
+        <p className="mb-4 rounded-xl border border-accent/30 bg-accent/[0.04] px-4 py-3 text-xs font-semibold leading-5 text-accent">
+          {data.exclusionNote} Every revenue figure below is computed without
+          them; Admin → Finance lists the rows themselves.
+        </p>
+      )}
 
       {data ? (
         <ReportsDashboard data={data} />

@@ -8,6 +8,8 @@ import {
   isRealPayment,
   type PaymentFigureRow,
 } from "@/lib/figures";
+import { adminExclusionNote, adminPaymentFlag } from "@/lib/admin-payment-provenance";
+import { PaymentProvenanceBadge } from "@/components/admin/payment-provenance-badge";
 
 export const dynamic = "force-dynamic";
 
@@ -16,7 +18,13 @@ export const dynamic = "force-dynamic";
 interface PaymentRow {
   id: string;
   payment_submission_id: string | null;
+  // All four id columns the provenance rule reads — see
+  // src/lib/admin-payment-provenance.ts. A row missing one of them classifies
+  // "unidentified" and drops out of every real-money figure on this page.
   stripe_session_id: string | null;
+  stripe_payment_intent: string | null;
+  stripe_charge_id: string | null;
+  stripe_event_id: string | null;
   amount_cents: number | null;
   amount_refunded_cents: number | null;
   status: string | null;
@@ -115,7 +123,15 @@ export default async function AdminFinancePage() {
       .from("payments")
       // member_id is selected for the unmatched-payments count below: a payment
       // with no member is one finance has to match to a person by hand.
-      .select("id,payment_submission_id,stripe_session_id,amount_cents,amount_refunded_cents,status,slug,product_name,created_at,member_id")
+      //
+      // All four STRIPE_ID_FIELDS are named because these rows are classified
+      // by `paymentProvenance` (src/lib/admin-payment-provenance.ts). This
+      // select used to name `stripe_session_id` alone, so a genuine charge
+      // identified only by `stripe_charge_id` — or a renewal whose
+      // `invoice.paid` handler wrote an empty session id and an `evt_…` event
+      // id — read as "unidentified" and vanished from net revenue, the paid
+      // transaction count, every product and month row AND the table.
+      .select("id,payment_submission_id,stripe_session_id,stripe_payment_intent,stripe_charge_id,stripe_event_id,amount_cents,amount_refunded_cents,status,slug,product_name,created_at,member_id")
       .order("created_at", { ascending: false }),
     sb
       .from("invoices")
@@ -139,12 +155,19 @@ export default async function AdminFinancePage() {
   // that is deliberate: migration 056 documents it as the signal that a second
   // Checkout session was paid for a record that was already settled, i.e. a
   // charge that needs refunding.
-  // Real rows only. This table is headed "Recent Stripe payments" and shows an
-  // amount per row, so a seeded demo row in it reads as a charge that happened.
-  // The excluded rows are not buried — they are counted under "Needs review"
-  // below and exported in full by /api/admin/export/payments?include=all.
+  // EVERY row, labelled — not real rows only.
+  //
+  // This table used to be filtered to `isRealPayment`, which fixed the reading
+  // but hid the fabrications from the only people who can clear them: a seeded
+  // row appeared nowhere except as a number in "Needs review", with no way to
+  // see which row it was. Staff now get the row, with
+  // `PaymentProvenanceBadge` beside its amount so it cannot be mistaken for a
+  // charge that happened. The money totals below still take `realPayments`
+  // only, and say what they excluded. See
+  // src/lib/admin-payment-provenance.ts for the rule.
   const realPayments = payments.filter((p) => isRealPayment(p as PaymentFigureRow));
-  const visiblePayments = realPayments.slice(0, 25);
+  const visiblePayments = payments.slice(0, 25);
+  const flaggedVisible = visiblePayments.filter((p) => adminPaymentFlag(p)).length;
   const submissionIds = Array.from(new Set(visiblePayments.map((p) => p.payment_submission_id).filter((id): id is string => Boolean(id))));
   const sessionIds = Array.from(new Set(visiblePayments.filter((p) => !p.payment_submission_id).map((p) => p.stripe_session_id).filter((id): id is string => Boolean(id))));
 
@@ -188,6 +211,11 @@ export default async function AdminFinancePage() {
   // above and is shown under its own label, never added to revenue.
   const invoicesPaidCents = invoicesMarkedPaidCents(invoices);
   const outstandingCents = invoicesOutstandingCents(invoices);
+
+  // What the revenue tile left out, in words, beside the tile. One sentence
+  // built from the SAME `computeRevenue` result the tile renders, so the number
+  // in the prose and the number in the tile cannot drift.
+  const exclusionNote = adminExclusionNote(revenue);
 
   // ── Rows that need a human, counted so filtering them is not the same as
   //    hiding them ─────────────────────────────────────────────────────────────
@@ -280,16 +308,13 @@ export default async function AdminFinancePage() {
           invoice paid through the portal is already counted in net revenue above.
           An invoice marked paid by hand — an office cheque — has no payment
           record, so it is not in revenue either; reconcile those by hand.
-          {revenue.excludedFabricatedCount > 0 && (
-            <>
-              {" "}
-              {money(revenue.excludedFabricatedCents)} across{" "}
-              {revenue.excludedFabricatedCount} seeded demo payment
-              {revenue.excludedFabricatedCount === 1 ? "" : "s"} is excluded from
-              every figure on this page.
-            </>
-          )}
         </p>
+        {exclusionNote && (
+          <p className="mt-2 text-xs font-semibold leading-5 text-accent">
+            {exclusionNote} Those rows are still listed below, labelled, so they
+            can be cleared.
+          </p>
+        )}
       </section>
 
       {/* ── Needs review: what was held out, and what has no member ── */}
@@ -300,8 +325,10 @@ export default async function AdminFinancePage() {
               Needs review — {needsReview} payment row{needsReview === 1 ? "" : "s"}
             </h2>
             <p className="mb-3 text-xs leading-5 text-muted">
-              None of these are in the revenue figures above. They are listed so
-              they get cleared rather than quietly filtered out forever.
+              None of these are in the revenue figures above. They are counted
+              here, and each one appears in the payments table below with a
+              label on it, so they get cleared rather than quietly filtered out
+              forever.
             </p>
             <ul className="space-y-1.5 text-sm text-ink">
               {revenue.excludedFabricatedCount > 0 && (
@@ -350,7 +377,21 @@ export default async function AdminFinancePage() {
       )}
 
       <section className="mb-8">
-        <SectionHeading>Recent Stripe payments and attached forms</SectionHeading>
+        <SectionHeading>Recent payment rows and attached forms</SectionHeading>
+        <p className="mb-3 text-xs leading-5 text-muted">
+          The newest {visiblePayments.length} row{visiblePayments.length === 1 ? "" : "s"} in the
+          payments ledger, real and seeded alike. A row that is not real money is
+          labelled beside its amount and is in none of the totals above.
+          {flaggedVisible > 0 && (
+            <>
+              {" "}
+              <span className="font-semibold text-accent">
+                {flaggedVisible} of these {visiblePayments.length} row
+                {visiblePayments.length === 1 ? "" : "s"} carries such a label.
+              </span>
+            </>
+          )}
+        </p>
         <div className="overflow-x-auto rounded-xl border border-line bg-surface">
           <table className="w-full text-sm">
             <thead>
@@ -365,7 +406,7 @@ export default async function AdminFinancePage() {
             </thead>
             <tbody>
               {visiblePayments.length === 0 ? (
-                <tr><td colSpan={6} className="px-5 py-6 text-center text-muted">No Stripe payments recorded.</td></tr>
+                <tr><td colSpan={6} className="px-5 py-6 text-center text-muted">No payments recorded.</td></tr>
               ) : visiblePayments.map((payment) => {
                 const submission = submissionFor(payment);
                 return (
@@ -376,7 +417,12 @@ export default async function AdminFinancePage() {
                     </td>
                     <td className="px-5 py-3">{payment.product_name || payment.slug || "Payment"}</td>
                     <td className="px-5 py-3 text-muted">{submission?.form_type || "Missing"}</td>
-                    <td className="px-5 py-3 tabular-nums">{money(payment.amount_cents ?? 0)}</td>
+                    <td className="px-5 py-3 tabular-nums">
+                      <div>{money(payment.amount_cents ?? 0)}</div>
+                      {/* Right under the dollar figure on purpose: this is the
+                          number a reader would otherwise take at face value. */}
+                      <div className="mt-1"><PaymentProvenanceBadge row={payment} /></div>
+                    </td>
                     <td className="px-5 py-3 capitalize">{payment.status || "unknown"}</td>
                     <td className="px-5 py-3">
                       <Link className="font-semibold text-brand hover:underline" href={`/admin/finance/payments/${payment.id}`}>View</Link>

@@ -41,6 +41,9 @@ import { isSuperadminRole, isPortalRole, type PortalRole } from "@/lib/auth/role
 import { directoryListingLabel } from "@/lib/directory";
 import { buildActivityFeed } from "@/lib/activity";
 import { ActivityTimeline } from "@/components/activity-timeline";
+import { computeRevenue, type PaymentFigureRow } from "@/lib/figures";
+import { adminExclusionNote, adminPaymentFlag } from "@/lib/admin-payment-provenance";
+import { PaymentProvenanceBadge } from "@/components/admin/payment-provenance-badge";
 import { formatDate as fmt, formatDateTimeWithYear as fmtDT } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
@@ -264,6 +267,18 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
       latestApp?.cert_type ?? null,
     ),
   });
+
+  // What this member's money totals left out, in one sentence. Built from the
+  // same `computeRevenue` the "Total paid" tile below goes through
+  // (`memberTotalPaidCents` → `computeRevenue`), so the prose and the number
+  // cannot drift. THE reason this exists: the member's own /account/invoices
+  // omits fabricated rows and keeps unidentified ones, while revenue admits
+  // only "stripe" — so an admin screen and a member screen can legitimately
+  // show different numbers for one member, and neither may do so silently.
+  // See src/lib/admin-payment-provenance.ts.
+  const memberPaymentExclusionNote = adminExclusionNote(
+    computeRevenue(payments as PaymentFigureRow[]),
+  );
 
   const fullName = [profile.first_name, profile.middle_name, profile.last_name].filter(Boolean).join(" ") || "—";
 
@@ -782,12 +797,26 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
         </div>
       </MemberDetailSection>
 
-      <MemberDetailSection title="Payments">
+      {/* Every one of this member's payment rows, real and seeded alike, each
+          labelled by the one rule in src/lib/admin-payment-provenance.ts. The
+          rows come from `select("*")`, so all four id columns the rule reads
+          are present — a narrower select would make a genuine charge read as
+          unverified here. Nothing is filtered out: staff are the people who
+          clear a seeded row, and this is where they find it. */}
+      <MemberDetailSection
+        title="Payments"
+        description={
+          memberPaymentExclusionNote
+            ? `${memberPaymentExclusionNote} Rows are listed below with a label; the member's own Invoices page omits the seeded ones entirely, so their total and this one can differ for exactly this reason.`
+            : "Every payment row on this member's record. Any row Stripe cannot account for is labelled and left out of the totals above."
+        }
+      >
         <DataTable
-          head={["Product", "Amount", "Mode", "Status", "Date"]}
+          head={["Product", "Amount", "Provenance", "Mode", "Status", "Date"]}
           rows={(payments as any[]).map((p) => [
             p.product_name ?? p.slug ?? "—",
             money(p.amount_cents),
+            adminPaymentFlag(p) ? <PaymentProvenanceBadge key="pv" row={p} /> : "Stripe",
             cap(p.mode),
             <StatusBadge key="s" status={p.status} />,
             fmt(p.created_at),

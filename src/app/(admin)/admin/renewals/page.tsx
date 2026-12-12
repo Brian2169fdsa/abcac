@@ -70,14 +70,20 @@ export default async function AdminRenewalsPage({
     // them into the pipeline as paid renewal "invoices" so members who paid
     // online advance to paid-processing without a manually issued invoice.
     //
-    // `stripe_session_id` is selected so the seeded `cs_demo_` rows can be
-    // dropped below: this query was the one revenue figure on the site that
-    // still read `payments` naively, so fabricated demo money was being added
-    // to "Collected renewal revenue" and fabricated members were being shown as
-    // paid-processing. See src/lib/figures.ts.
+    // All four STRIPE_ID_FIELDS are selected so `countsTowardRevenue` in
+    // ./helpers can classify these rows: this query was the one revenue figure
+    // on the site that still read `payments` naively, so fabricated demo money
+    // was being added to "Collected renewal revenue" and fabricated members
+    // were being shown as paid-processing.
+    //
+    // It then named `stripe_session_id` alone, which fixed the fabrications but
+    // introduced the opposite error — a genuine renewal fee identified only by
+    // `stripe_charge_id` read as "unidentified" and was dropped, taking a
+    // member who HAD paid back out of paid-processing and out of "Collected
+    // renewal revenue". See src/lib/admin-payment-provenance.ts.
     sb
       .from("payments")
-      .select("member_id,product_name,amount_cents,status,created_at,stripe_session_id")
+      .select("member_id,product_name,amount_cents,status,created_at,stripe_session_id,stripe_payment_intent,stripe_charge_id,stripe_event_id")
       .eq("slug", "certification-renewal-2-year-credential-renewal-fee")
       .eq("status", "paid"),
   ]);
