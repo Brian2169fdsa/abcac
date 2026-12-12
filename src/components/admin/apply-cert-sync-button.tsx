@@ -6,6 +6,7 @@ import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { applyCertSync } from "@/app/(admin)/admin/members/[id]/cert-actions";
 import { ReadOnlyNotice, useCanWrite } from "@/components/admin/admin-capabilities";
+import { adminActionMessage } from "@/lib/admin-action-error";
 
 /** One-click "Apply synchronized dates" for a paid/under-review cert_sync application. */
 function ApplyCertSyncButtonControl({ applicationId }: { applicationId: string }) {
@@ -18,7 +19,7 @@ function ApplyCertSyncButtonControl({ applicationId }: { applicationId: string }
     setBusy(true);
     setError(null);
     const result = await applyCertSync(applicationId);
-    if (!result.ok) setError(result.error);
+    if (!result.ok) setError(adminActionMessage(result.error));
     else router.refresh();
     setBusy(false);
   }

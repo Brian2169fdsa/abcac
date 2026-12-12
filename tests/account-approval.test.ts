@@ -74,11 +74,19 @@ describe("describeAccountApproval — what the member is shown", () => {
     expect(describeAccountApproval("approved")).toBeNull();
   });
 
-  it("tells a submitted account it is under review and points at its registration", () => {
+  it("tells a submitted account it is under review", () => {
     const notice = describeAccountApproval("under_review");
     expect(notice?.headline).toMatch(/awaiting ABCAC approval/i);
-    expect(notice?.actionHref).toBe("/account/onboarding");
     expect(notice?.label).toBe("Awaiting ABCAC approval");
+  });
+
+  it("points a member awaiting review at a human, not back at the page they are on", () => {
+    // /account/onboarding is the ONLY portal page the approval gate lets a
+    // pending account open, and the panel there replaces the form with a status
+    // message — so an action pointing at it was a link to the current page that
+    // showed none of what was submitted. tests/member-write-truth.test.ts holds
+    // the rest of the route out (the banner is no longer hidden there).
+    expect(describeAccountApproval("under_review")?.actionHref).toBe("/contact");
   });
 
   it("does not tell a rejected account it is awaiting approval", () => {

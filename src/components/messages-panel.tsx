@@ -5,6 +5,7 @@ import { Loader2 } from "lucide-react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
 import { logAndMask, MEMBER_LOAD_ERROR } from "@/lib/member-safe-error";
+import { rowsChanged, MESSAGES_MARK_READ_ERROR } from "@/lib/write-outcome";
 import { formatDate } from "@/lib/format";
 
 interface Message {
@@ -24,27 +25,46 @@ export function MessagesPanel() {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [markReadError, setMarkReadError] = useState<string | null>(null);
   const [sent, setSent] = useState(false);
 
   const load = useCallback(async () => {
     const supabase = createSupabaseBrowserClient();
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) { setLoading(false); setLoadError("Your session has expired — please sign in again."); return; }
-    const { data, error: readError } = await supabase.from("messages").select("*").eq("member_id", user.id).order("created_at", { ascending: true });
+    const { data, error: loadReadError } = await supabase.from("messages").select("*").eq("member_id", user.id).order("created_at", { ascending: true });
     // A failed read used to fall through to "No messages yet." — a member with
     // an unanswered question then has no reason to look again, and emails the
     // administrator instead.
-    setLoadError(readError ? logAndMask("account/messages:load", readError, MEMBER_LOAD_ERROR) : null);
+    setLoadError(loadReadError ? logAndMask("account/messages:load", loadReadError, MEMBER_LOAD_ERROR) : null);
     const rows = (data as Message[]) ?? [];
     setMessages(rows);
     setLoading(false);
     // Mark-as-read on view: flip every unread admin-authored message to read.
     // (Members' own messages don't carry a member-facing read receipt.)
     const unreadIds = rows.filter((m) => !m.is_read && m.sender_role !== "member").map((m) => m.id);
-    if (unreadIds.length > 0) {
-      await supabase.from("messages").update({ is_read: true }).in("id", unreadIds);
-      setMessages((prev) => prev.map((x) => (unreadIds.includes(x.id) ? { ...x, is_read: true } : x)));
+    if (unreadIds.length === 0) { setMarkReadError(null); return; }
+    // The page above this panel promises these are marked read automatically,
+    // and this write used to discard its error AND never ask whether it
+    // matched a row — a PostgREST UPDATE that changes nothing is not an error.
+    // The local rows were then flipped to read regardless, so the panel showed
+    // them read while the topbar badge went on counting them, and no action
+    // available to the member could clear it. Ask for the affected ids back,
+    // trust only those, and say plainly when the rest did not land.
+    const { data: marked, error: markError } = await supabase
+      .from("messages")
+      .update({ is_read: true })
+      .in("id", unreadIds)
+      .select("id");
+    const markedIds = new Set(((marked as { id: string }[] | null) ?? []).map((r) => r.id));
+    if (markedIds.size > 0) {
+      setMessages((prev) => prev.map((x) => (markedIds.has(x.id) ? { ...x, is_read: true } : x)));
     }
+    setMarkReadError(
+      markError || rowsChanged(marked) < unreadIds.length
+        ? logAndMask("account/messages:mark-read", markError ?? "update matched fewer rows than asked", MESSAGES_MARK_READ_ERROR)
+        : null,
+    );
   }, []);
 
   useEffect(() => { load(); }, [load]);
@@ -100,6 +120,12 @@ export function MessagesPanel() {
         {sent && <p className="text-sm text-success">Message sent to ABCAC.</p>}
         <Button type="submit" disabled={sending}>{sending ? <Loader2 className="h-5 w-5 animate-spin" aria-hidden /> : "Send Message"}</Button>
       </form>
+
+      {markReadError && !loadError && (
+        <div role="status" className="rounded-xl border border-amber-300 bg-amber-50 px-5 py-4 text-sm text-amber-900">
+          {markReadError}
+        </div>
+      )}
 
       {loadError ? (
         <div className="rounded-xl border border-amber-300 bg-amber-50 px-5 py-4 text-sm text-amber-900">

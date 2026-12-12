@@ -6,6 +6,7 @@ import { ReadOnlyFieldset } from "@/components/admin/admin-capabilities";
 import { InvoicesStatusChip } from "@/components/account/invoices-status-chip";
 import { setInvoiceStatus, updateInvoice } from "@/app/(admin)/admin/members/[id]/billing-actions";
 import { formatDate as fmt } from "@/lib/format";
+import { adminActionMessage } from "@/lib/admin-action-error";
 
 const field =
   "h-9 w-full rounded-lg border border-line bg-bg px-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";
@@ -65,7 +66,7 @@ function InvoiceRow({ memberId, invoice }: { memberId: string; invoice: any }) {
     setFeedback(null);
     startTransition(async () => {
       const res = await setInvoiceStatus(memberId, String(invoice.id), status);
-      setFeedback(res.ok ? { ok: true, text: `Marked ${status}.` } : { ok: false, text: "Failed: " + res.error });
+      setFeedback(res.ok ? { ok: true, text: `Marked ${status}.` } : { ok: false, text: adminActionMessage(res.error) });
     });
   }
 
@@ -83,7 +84,7 @@ function InvoiceRow({ memberId, invoice }: { memberId: string; invoice: any }) {
         setEditing(false);
         setFeedback({ ok: true, text: "Invoice updated." });
       } else {
-        setFeedback({ ok: false, text: "Failed: " + res.error });
+        setFeedback({ ok: false, text: adminActionMessage(res.error) });
       }
     });
   }

@@ -7,6 +7,7 @@ import {
   setMemberNotificationPrefs,
   type NotificationPrefsInput,
 } from "@/app/(admin)/admin/members/[id]/notify-actions";
+import { adminActionMessage } from "@/lib/admin-action-error";
 
 // Admin read+override view of a member's notification_preferences. The card
 // shows what the member currently has toggled (so staff can SEE what was opted
@@ -103,13 +104,7 @@ export function MemberNotifyPrefs({
       if (res.ok) {
         setFeedback({ ok: true, text: "Notification preferences saved." });
       } else {
-        const text =
-          res.error === "forbidden"
-            ? "Only an admin can override notification preferences."
-            : res.error === "unauthorized"
-              ? "Session expired — please sign in again."
-              : "Failed: " + res.error;
-        setFeedback({ ok: false, text });
+        setFeedback({ ok: false, text: adminActionMessage(res.error) });
       }
     });
   }

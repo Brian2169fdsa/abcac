@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { DISPLAY_TIME_ZONE } from "@/lib/format";
 import { updateContentSettings, type ContentSettingsInput } from "../actions";
 import { ReadOnlyFieldset } from "@/components/admin/admin-capabilities";
+import { adminActionMessage } from "@/lib/admin-action-error";
 
 const MESSAGES: Record<string, string> = {
   unauthorized: "Your session has expired — sign in again.",
@@ -46,7 +47,7 @@ export function ContentSettingsForm({
         setSaved(true);
         router.refresh();
       } else {
-        setError(MESSAGES[res.error] ?? res.error);
+        setError(MESSAGES[res.error] ?? adminActionMessage(res.error));
       }
     });
   }

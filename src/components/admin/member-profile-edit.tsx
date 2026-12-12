@@ -7,6 +7,7 @@ import {
   updateMemberProfile,
   type ProfileFields,
 } from "@/app/(admin)/admin/members/[id]/profile-actions";
+import { adminActionMessage } from "@/lib/admin-action-error";
 
 const field =
   "h-11 w-full rounded-lg border border-line bg-bg px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";
@@ -75,7 +76,7 @@ export function MemberProfileEdit({ memberId, profile }: MemberProfileEditProps)
       if (res.ok) {
         setFeedback({ ok: true, text: "Profile saved." });
       } else {
-        setFeedback({ ok: false, text: "Failed: " + res.error });
+        setFeedback({ ok: false, text: adminActionMessage(res.error) });
       }
     });
   }

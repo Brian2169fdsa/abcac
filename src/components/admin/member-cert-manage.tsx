@@ -10,6 +10,7 @@ import {
   toggleCertSync,
   revokeCertification,
 } from "@/app/(admin)/admin/members/[id]/cert-actions";
+import { adminActionMessage } from "@/lib/admin-action-error";
 
 const field =
   "h-10 w-full rounded-lg border border-line bg-bg px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";
@@ -20,6 +21,8 @@ const field =
 const STATUSES = ["active", "expired"] as const;
 type Status = (typeof STATUSES)[number];
 
+// Revoke-specific copy, kept local because it names this control and this
+// record; every other token on this row goes through adminActionMessage.
 const REVOKE_ERRORS: Record<string, string> = {
   reason_required: "Enter the reason for revoking this credential.",
   reason_too_long: "That reason is too long — please shorten it.",
@@ -121,7 +124,7 @@ function CertRow({ memberId, cert }: { memberId: string; cert: Cert }) {
         flash(true, "Saved.");
         router.refresh();
       } else {
-        flash(false, "Failed: " + res.error);
+        flash(false, adminActionMessage(res.error));
       }
     });
   }
@@ -148,7 +151,7 @@ function CertRow({ memberId, cert }: { memberId: string; cert: Cert }) {
         flash(true, next === "active" && isRevoked ? "Credential reinstated." : `Status set to ${next}.`);
         router.refresh();
       } else {
-        flash(false, "Failed: " + res.error);
+        flash(false, adminActionMessage(res.error));
       }
     });
   }
@@ -168,7 +171,7 @@ function CertRow({ memberId, cert }: { memberId: string; cert: Cert }) {
         flash(true, "Credential revoked.");
         router.refresh();
       } else {
-        flash(false, REVOKE_ERRORS[res.error] ?? "Failed: " + res.error);
+        flash(false, REVOKE_ERRORS[res.error] ?? adminActionMessage(res.error));
       }
     });
   }
@@ -182,7 +185,7 @@ function CertRow({ memberId, cert }: { memberId: string; cert: Cert }) {
         flash(true, next ? "Sync enabled." : "Sync disabled.");
         router.refresh();
       } else {
-        flash(false, "Failed: " + res.error);
+        flash(false, adminActionMessage(res.error));
       }
     });
   }

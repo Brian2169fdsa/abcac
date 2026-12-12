@@ -4,6 +4,7 @@ import { useState, useTransition } from "react";
 import { Button } from "@/components/ui/button";
 import { runSweepNow } from "./actions";
 import { ReadOnlyNotice, useCanWrite } from "@/components/admin/admin-capabilities";
+import { adminActionMessage } from "@/lib/admin-action-error";
 
 // Manual trigger for the cron sweep. Calls the admin-gated runSweepNow server
 // action and renders its per-workflow scanned/dispatched/skipped summary inline.
@@ -34,7 +35,7 @@ function SweepButtonControl() {
     startTransition(async () => {
       const res = await runSweepNow();
       if (res.ok) setResult(res.result);
-      else setError(res.error);
+      else setError(adminActionMessage(res.error));
     });
   }
 

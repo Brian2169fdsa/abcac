@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { updateCadence, type CadenceInput } from "../actions";
 import { ReadOnlyFieldset } from "@/components/admin/admin-capabilities";
 import { platformLabel } from "@/lib/content/display";
+import { adminActionMessage } from "@/lib/admin-action-error";
 
 const DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const NTH_NAMES = ["1st", "2nd", "3rd", "4th", "5th"];
@@ -47,7 +48,7 @@ function CadenceRow({ initial }: { initial: CadenceInput }) {
         setSaved(true);
         router.refresh();
       } else {
-        setError(MESSAGES[res.error] ?? res.error);
+        setError(MESSAGES[res.error] ?? adminActionMessage(res.error));
       }
     });
   }

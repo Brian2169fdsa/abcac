@@ -12,6 +12,7 @@ import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { updateFactValue, unverifyFact, verifyFact } from "../actions";
 import { ReadOnlyFieldset } from "@/components/admin/admin-capabilities";
+import { adminActionMessage } from "@/lib/admin-action-error";
 
 export interface FactRow {
   key: string;
@@ -54,7 +55,7 @@ function FactValue({ fact, onError }: { fact: FactRow; onError: (m: string | nul
         setEditing(false);
         router.refresh();
       } else {
-        onError(MESSAGES[res.error] ?? res.error);
+        onError(MESSAGES[res.error] ?? adminActionMessage(res.error));
       }
     });
   }
@@ -116,7 +117,7 @@ export function FactsTable({ rows }: { rows: FactRow[] }) {
     startTransition(async () => {
       const res = verified ? await verifyFact(key) : await unverifyFact(key);
       if (res.ok) router.refresh();
-      else setError(MESSAGES[res.error] ?? res.error);
+      else setError(MESSAGES[res.error] ?? adminActionMessage(res.error));
     });
   }
 

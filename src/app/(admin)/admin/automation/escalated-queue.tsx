@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { formatDateTime } from "@/lib/format";
 import { resolveEscalatedRun } from "./actions";
 import { ReadOnlyFieldset } from "@/components/admin/admin-capabilities";
+import { adminActionMessage } from "@/lib/admin-action-error";
 
 // Escalated runs the engine refused to act on. There is nothing to "approve" —
 // the admin handles the underlying record manually (member link / detail view)
@@ -30,7 +31,7 @@ function EscalatedCard({ run }: { run: EscalatedRun }) {
     startTransition(async () => {
       const res = await resolveEscalatedRun(run.id);
       if (res.ok) setDone(true);
-      else setError(res.error);
+      else setError(adminActionMessage(res.error));
     });
   }
 
