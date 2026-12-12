@@ -15,13 +15,16 @@
 // in-app notification. The member therefore saw the new status only if they
 // happened to reload the page.
 //
-// `ensureNotification` is the same pattern src/lib/document-decision.ts uses
-// for the fourth kind (document decisions), which additionally has migration
-// 048's trigger behind it: look for the row this event would have written
-// inside a short window, and insert it only if it is missing. That makes every
-// one of these call sites safe to run twice — a double-clicked Approve, a
-// retried server action, or a trigger that is already installed produces
-// exactly one notification, never two.
+// `ensureNotification` below is the ONE implementation of the rule: look for
+// the row this event would have written inside a short window, and insert it
+// only if it is missing. That makes every one of these call sites safe to run
+// twice — a double-clicked Approve, a retried server action, or a trigger that
+// is already installed produces exactly one notification, never two.
+//
+// The fourth kind, document decisions (src/lib/document-decision.ts, which
+// additionally has migration 048's trigger behind it), calls this function
+// too. It used to carry its own copy of the window; two copies of a dedupe
+// window drift, and drift here means a member notified twice.
 //
 // Pure builders are separate from the write so the "what does the member get
 // told" rules are unit-testable without a database (tests/notification-events.test.ts).

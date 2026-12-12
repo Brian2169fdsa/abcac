@@ -42,17 +42,24 @@ describe("date math", () => {
 
 describe("tierForDays", () => {
   it("maps thresholds to the right buckets", () => {
+    // Nothing is sent further out than a month, so there is no bucket for it.
     expect(tierForDays(120)).toBe("ok");
-    expect(tierForDays(90)).toBe("90-day");
-    expect(tierForDays(61)).toBe("90-day");
-    expect(tierForDays(60)).toBe("60-day");
-    expect(tierForDays(31)).toBe("60-day");
+    expect(tierForDays(90)).toBe("ok");
+    expect(tierForDays(61)).toBe("ok");
+    expect(tierForDays(60)).toBe("ok");
+    expect(tierForDays(31)).toBe("ok");
     expect(tierForDays(30)).toBe("30-day");
     expect(tierForDays(8)).toBe("30-day");
     expect(tierForDays(7)).toBe("7-day");
     expect(tierForDays(1)).toBe("7-day");
     expect(tierForDays(0)).toBe("due");
     expect(tierForDays(-1)).toBe("overdue");
+  });
+
+  it("offers no bucket the reminder engine does not send", () => {
+    const buckets = new Set<string>();
+    for (let d = -5; d <= 200; d += 1) buckets.add(tierForDays(d));
+    expect([...buckets].sort()).toEqual(["30-day", "7-day", "due", "ok", "overdue"]);
   });
 });
 
@@ -62,7 +69,9 @@ describe("isExactReminderDay", () => {
       expect(isExactReminderDay(d)).toBe(true);
     }
     expect(isExactReminderDay(45)).toBe(false);
-    expect(isExactReminderDay(0)).toBe(false);
+    expect(isExactReminderDay(90)).toBe(false);
+    // Day-of IS sent, so it is an exact reminder day.
+    expect(isExactReminderDay(0)).toBe(true);
   });
 });
 
@@ -71,9 +80,16 @@ describe("computeDueFromExpiration", () => {
     const res = computeDueFromExpiration(schedule, "2026-09-05", "2026-06-07");
     expect(res.nextDueDate).toBe("2026-09-05");
     expect(res.daysUntilDue).toBe(daysBetween("2026-06-07", "2026-09-05"));
-    expect(res.tier).toBe("90-day");
+    // 90 days out: no reminder is sent that far ahead, so there is no bucket.
+    expect(res.tier).toBe("ok");
     expect(res.lapsed).toBe(false);
     expect(res.inGracePeriod).toBe(false);
+  });
+
+  it("buckets a credential a month out, which is when the first reminder goes", () => {
+    const res = computeDueFromExpiration(schedule, "2026-07-07", "2026-06-07");
+    expect(res.daysUntilDue).toBe(30);
+    expect(res.tier).toBe("30-day");
   });
 
   it("flags grace period when past due but within grace window", () => {

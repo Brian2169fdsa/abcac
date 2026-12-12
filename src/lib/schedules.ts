@@ -6,12 +6,22 @@
  * of their last renewal), compute:
  *   • next_due_date  — when the credential is next due to renew
  *   • days_until_due — whole days from "today" to that due date (negative = past)
- *   • tier           — a coarse reminder bucket (90 / 60 / 30 / 7 / overdue / ok)
+ *   • tier           — the reminder bucket this credential falls in
+ *                      (30 / 7 / due / overdue / ok)
+ *
+ * The buckets are NOT a list of their own. They are derived from
+ * RENEWAL_TIERS in src/lib/reminders.ts, which is what actually sends — a
+ * month before, a week before, and on the day. The two used to be separate
+ * literals and had already drifted: this file offered 90-day and 60-day
+ * buckets for reminders no engine sends, and no bucket at all for the day-of
+ * reminder it does send.
  *
  * Supabase stays the single source of truth: these helpers only transform REAL
  * db state into computed values. They are intentionally side-effect-free so
  * they compile under the Next typecheck and are unit-testable.
  */
+
+import { RENEWAL_TIERS } from "@/lib/reminders";
 
 /**
  * Shape of a public.cert_schedules row (migration 016, widened by 066).
@@ -63,11 +73,30 @@ export function findScheduleFor(
   return schedules.find((s) => s.credential_type?.trim().toLowerCase() === key);
 }
 
-/** Reminder tiers, ordered most-distant → past. */
-export type DueTier = "90-day" | "60-day" | "30-day" | "7-day" | "due" | "overdue" | "ok";
+/**
+ * A bucket label for one of the reminder thresholds, e.g. "30-day". Written as
+ * a template type because the thresholds come from RENEWAL_TIERS rather than
+ * from a hand-kept list here.
+ */
+export type ReminderDayTier = `${number}-day`;
 
-/** The reminder-threshold days, descending. Mirrors scheduled-reminders. */
-export const REMINDER_TIER_DAYS = [90, 60, 30, 7] as const;
+/** Reminder buckets, ordered most-distant → past. */
+export type DueTier = ReminderDayTier | "due" | "overdue" | "ok";
+
+/**
+ * The reminder-threshold days, descending — [30, 7, 0] today.
+ *
+ * Derived from the sending engine's own RENEWAL_TIERS, so this cannot name a
+ * window the engine does not send on. 0 is the day-of reminder.
+ */
+export const REMINDER_TIER_DAYS: readonly number[] = RENEWAL_TIERS.map((t) => t.days).sort(
+  (a, b) => b - a,
+);
+
+/** The thresholds that are a number of days BEFORE the due date, ascending. */
+const ADVANCE_TIER_DAYS: readonly number[] = REMINDER_TIER_DAYS.filter((d) => d > 0).sort(
+  (a, b) => a - b,
+);
 
 export interface DueDateResult {
   /** The credential's next renewal due date (ISO yyyy-mm-dd). */
@@ -126,23 +155,25 @@ export function daysBetween(from: string | Date, to: string | Date): number {
   return Math.round((b - a) / 86_400_000);
 }
 
-/** Map a days-until-due value to a reminder tier. */
+/**
+ * Map a days-until-due value to a reminder bucket: the smallest threshold the
+ * credential has crossed, which is the same tier the engine would send on.
+ * "ok" means no renewal reminder is due yet.
+ */
 export function tierForDays(daysUntilDue: number): DueTier {
   if (daysUntilDue < 0) return "overdue";
-  if (daysUntilDue === 0) return "due";
-  if (daysUntilDue <= 7) return "7-day";
-  if (daysUntilDue <= 30) return "30-day";
-  if (daysUntilDue <= 60) return "60-day";
-  if (daysUntilDue <= 90) return "90-day";
-  return "ok";
+  if (daysUntilDue === 0) return "due"; // the day-of reminder
+  const threshold = ADVANCE_TIER_DAYS.find((d) => daysUntilDue <= d);
+  return threshold === undefined ? "ok" : (`${threshold}-day` as ReminderDayTier);
 }
 
 /**
  * True when `daysUntilDue` lands exactly on one of the reminder thresholds
- * (used by senders that fire only on the exact threshold day).
+ * (used by senders that fire only on the exact threshold day). Day-of (0) is
+ * one of them.
  */
 export function isExactReminderDay(daysUntilDue: number): boolean {
-  return (REMINDER_TIER_DAYS as readonly number[]).includes(daysUntilDue);
+  return REMINDER_TIER_DAYS.includes(daysUntilDue);
 }
 
 /**

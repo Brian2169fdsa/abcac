@@ -90,8 +90,13 @@ export function daysUntil(today: Date, date: string | Date): number {
  * lives in. `key` is the suffix of the reminder_log dedupe key; the 30-day key
  * keeps its old spelling so a member who already had the 30-day notice under
  * the previous 90/60/30 schedule is not sent it again.
+ *
+ * This is the ONE list of renewal reminder windows. It is exported because the
+ * display buckets in src/lib/schedules.ts are derived from it: a screen must
+ * not be able to offer a 90-day or 60-day bucket for a reminder this engine
+ * will never send, nor hide the day-of one it does send.
  */
-const RENEWAL_TIERS = [
+export const RENEWAL_TIERS = [
   { days: 0, type: "renewal_due", key: "0" },
   { days: 7, type: "renewal_7", key: "7" },
   { days: 30, type: "renewal_30", key: "30" },
