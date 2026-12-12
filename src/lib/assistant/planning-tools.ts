@@ -2,9 +2,13 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { AssistantTool, ToolExecutor } from "./run";
 import {
   computeCompliance,
+  governingCredential,
+  requirementClaim,
   requirementsFromSchedule,
+  REQUIREMENT_UNAVAILABLE_PLANNING_NOTE,
   type CeuLike,
   type ComplianceResult,
+  type RequirementClaim,
 } from "@/lib/ceu-compliance";
 import {
   CERT_SCHEDULE_SELECT,
@@ -99,6 +103,20 @@ export interface MemberStatusSummary {
     ComplianceResult,
     "totalApproved" | "remaining" | "ethicsRemaining" | "culturalRemaining" | "compliant" | "status"
   >;
+  /**
+   * WHETHER THE `ceu` FIGURES ABOVE MAY BE READ AS FACTS.
+   *
+   * `remaining: null` with `status: "unknown"` is what an unpublished
+   * requirement looks like AND what an unreadable `cert_schedules` looks like
+   * (supabase-js resolves a failed query with `data: null`, so the schedule
+   * list arrives empty either way). A model handed only those two fields
+   * narrates the first reading, which is a claim about ABCAC's configuration
+   * that nothing here checked. The claim is a separate field rather than a
+   * sentence inside one, because a tool result is parsed, not read: see
+   * `requirementClaim` in lib/ceu-compliance, whose "unavailable" outranks the
+   * other three for this reason.
+   */
+  ceu_requirement_claim: RequirementClaim;
 }
 
 export interface MemberPlan {
@@ -107,6 +125,17 @@ export interface MemberPlan {
   /** Date the plan was computed against (yyyy-mm-dd). */
   as_of: string;
   steps: PlanStep[];
+  /**
+   * Which claim about the CEU requirement this plan is entitled to make, on a
+   * renewal plan (an initial-certification plan reads no requirement at all,
+   * so the field is absent there rather than guessed).
+   *
+   * "unavailable" is the read failure, and it is a FIELD rather than wording
+   * inside `steps[].detail` so that the model cannot take the absence of CEU
+   * steps for a member who has nothing left to do: on a failed read every
+   * shortfall is null, which is byte-identical to a member in the clear.
+   */
+  ceu_requirement_claim?: RequirementClaim;
   /** A short flat note when no steps are needed (e.g. already compliant). */
   note?: string;
   /** IMPORTANT: this is a DRAFT plan; nothing was written to the database. */
@@ -170,12 +199,29 @@ export function buildPlan(args: {
   docs: DocRow[];
   applications: ApplicationRow[];
   schedule?: CertSchedule | null;
+  /**
+   * False when the caller's `cert_schedules` read REPORTED AN ERROR. Derived
+   * from that error, never from the emptiness of the data — `schedule` is
+   * null/undefined both for a credential ABCAC has not scheduled and for a
+   * table nobody could read, and only the caller can tell the two apart.
+   *
+   * Defaults to TRUE, so a caller that does not pass it keeps the meaning it
+   * had before. Mirrors `ceuRequirementReadable` on MemberPlanInput
+   * (lib/member-plan.ts), which #234 added to the member-facing plan for the
+   * same reason.
+   */
+  ceuRequirementReadable?: boolean;
   asOf?: string | Date;
 }): MemberPlan {
   const { memberId, goal, certs, ceus, docs, applications, schedule } = args;
   const asOf = args.asOf ? new Date(typeof args.asOf === "string" ? `${args.asOf.slice(0, 10)}T00:00:00Z` : args.asOf) : new Date();
   const asOfIso = toIsoDate(asOf);
   const steps: PlanStep[] = [];
+  // Set on the renewal path only; an initial-certification plan never reads a
+  // CEU requirement, so it makes no claim about one.
+  let claim: RequirementClaim | undefined;
+  /** The read-failure step, kept by reference so the dating loops skip it. */
+  let unavailableStep: PlanStep | undefined;
 
   // A monotonically spaced fallback due date for steps with no anchor date.
   let spacing = 0;
@@ -233,44 +279,74 @@ export function buildPlan(args: {
     const records = ceus;
     const compliance = computeCompliance(records, requirementsFromSchedule(schedule ?? undefined));
 
-    if (compliance.remaining !== null && compliance.remaining > 0) {
-      steps.push({
-        order: 0,
-        title: `Earn ${compliance.remaining} more CEU hour(s)`,
-        detail: `${compliance.totalApproved} of ${compliance.requiredTotal} approved CEU hours on file. ${compliance.remaining} more needed for renewal.`,
-        due_date: null,
-        category: "ceu",
-      });
-    }
-    if (compliance.ethicsRemaining !== null && compliance.ethicsRemaining > 0) {
-      steps.push({
-        order: 0,
-        title: `Earn ${compliance.ethicsRemaining} more Ethics CEU hour(s)`,
-        detail: `Ethics requirement is ${compliance.requiredEthics} hour(s); ${compliance.ethicsRemaining} still needed.`,
-        due_date: null,
-        category: "ceu",
-      });
-    }
-    if (compliance.culturalRemaining !== null && compliance.culturalRemaining > 0) {
-      steps.push({
-        order: 0,
-        title: `Earn ${compliance.culturalRemaining} more Cultural Diversity CEU hour(s)`,
-        detail: `Cultural Diversity requirement is ${compliance.requiredCultural} hour(s); ${compliance.culturalRemaining} still needed.`,
-        due_date: null,
-        category: "ceu",
-      });
-    }
+    // WHICH OF THE TWO THINGS A MISSING FIGURE MEANS IS NOT SOMETHING THIS
+    // FUNCTION CAN SEE. An unreadable `cert_schedules` and a credential ABCAC
+    // has not scheduled both arrive as `schedule == null` → UNSET_REQUIREMENTS
+    // → `unknownRequirements` full → the "not published" step below, which told
+    // staff ABCAC's own configuration was missing and sent them to re-enter
+    // figures that are probably already there. Only the caller's read knows
+    // which it was; "unavailable" outranks the rest, as in requirementClaim().
+    claim = requirementClaim({
+      readFailed: args.ceuRequirementReadable === false,
+      standing: governingCredential(certs).standing,
+      status: compliance.status,
+    });
 
-    // A requirement ABCAC has not published is not "nothing to do" — it is a
-    // blocker the admin needs to see, so it becomes its own step.
-    if (compliance.unknownRequirements.length > 0) {
-      steps.push({
+    if (claim === "unavailable") {
+      unavailableStep = {
         order: 0,
-        title: "CEU requirement not published for this credential",
-        detail: `ABCAC has not set the ${compliance.unknownRequirements.join(", ")} for this credential, so renewal readiness cannot be scored. ${compliance.totalApproved} approved hours are on file. Set the figures in Admin → Cert Schedules.`,
+        title: "CEU requirement could not be read",
+        // No figure of any kind: a read that did not answer scores nothing,
+        // and the hours in this plan come from the same gather() call.
+        detail: REQUIREMENT_UNAVAILABLE_PLANNING_NOTE,
+        // Stays null below, where the other CEU steps are dated: a date on
+        // this step would read as a deadline for work, and the only thing
+        // outstanding is a read that has to be tried again.
         due_date: null,
         category: "ceu",
-      });
+      };
+      steps.push(unavailableStep);
+    } else {
+      if (compliance.remaining !== null && compliance.remaining > 0) {
+        steps.push({
+          order: 0,
+          title: `Earn ${compliance.remaining} more CEU hour(s)`,
+          detail: `${compliance.totalApproved} of ${compliance.requiredTotal} approved CEU hours on file. ${compliance.remaining} more needed for renewal.`,
+          due_date: null,
+          category: "ceu",
+        });
+      }
+      if (compliance.ethicsRemaining !== null && compliance.ethicsRemaining > 0) {
+        steps.push({
+          order: 0,
+          title: `Earn ${compliance.ethicsRemaining} more Ethics CEU hour(s)`,
+          detail: `Ethics requirement is ${compliance.requiredEthics} hour(s); ${compliance.ethicsRemaining} still needed.`,
+          due_date: null,
+          category: "ceu",
+        });
+      }
+      if (compliance.culturalRemaining !== null && compliance.culturalRemaining > 0) {
+        steps.push({
+          order: 0,
+          title: `Earn ${compliance.culturalRemaining} more Cultural Diversity CEU hour(s)`,
+          detail: `Cultural Diversity requirement is ${compliance.requiredCultural} hour(s); ${compliance.culturalRemaining} still needed.`,
+          due_date: null,
+          category: "ceu",
+        });
+      }
+
+      // A requirement ABCAC has not published is not "nothing to do" — it is a
+      // blocker the admin needs to see, so it becomes its own step. Reachable
+      // only where the read ANSWERED and came back without a figure.
+      if (compliance.unknownRequirements.length > 0) {
+        steps.push({
+          order: 0,
+          title: "CEU requirement not published for this credential",
+          detail: `ABCAC has not set the ${compliance.unknownRequirements.join(", ")} for this credential, so renewal readiness cannot be scored. ${compliance.totalApproved} approved hours are on file. Set the figures in Admin → Cert Schedules.`,
+          due_date: null,
+          category: "ceu",
+        });
+      }
     }
 
     // Anchor renewal paperwork to the active credential's expiration date.
@@ -289,11 +365,13 @@ export function buildPlan(args: {
     if (renewalDue) {
       const ceuDue = daysBetween(asOfIso, renewalDue) > 30 ? addDays(renewalDue, -30) : asOfIso;
       for (const s of steps) {
-        if (s.category === "ceu") s.due_date = ceuDue;
+        if (s.category === "ceu" && s !== unavailableStep) s.due_date = ceuDue;
       }
     } else {
       for (const s of steps) {
-        if (s.category === "ceu" && s.due_date === null) s.due_date = nextSpacedDue();
+        if (s.category === "ceu" && s !== unavailableStep && s.due_date === null) {
+          s.due_date = nextSpacedDue();
+        }
       }
     }
 
@@ -318,7 +396,17 @@ export function buildPlan(args: {
     steps,
     draft_only: true,
   };
-  if (steps.length === 1 && goal === "renewal" && steps[0].category === "renewal") {
+  if (claim) plan.ceu_requirement_claim = claim;
+  // "CEU requirements appear satisfied" is a claim about the CEU requirement,
+  // so it is gated on the same claim as the step above: on a failed read the
+  // unavailable step is in `steps` and this cannot be reached anyway, but a
+  // future step-shuffle must not be able to turn a fault into "satisfied".
+  if (
+    steps.length === 1 &&
+    goal === "renewal" &&
+    steps[0].category === "renewal" &&
+    claim !== "unavailable"
+  ) {
     plan.note =
       "CEU requirements appear satisfied; only the renewal submission remains before the credential expires.";
   }
@@ -406,14 +494,37 @@ export function getPlanningTools(): AssistantTool[] {
   ];
 }
 
-async function fetchSchedules(client: SupabaseClient): Promise<CertSchedule[]> {
+/**
+ * The credentials' renewal rules, WITH whether the read failed.
+ *
+ * It used to be `const { data } = await …` inside a try/catch, which caught
+ * nothing a query error can throw: supabase-js RESOLVES a failed query with
+ * `{ data: null, error }` (postgrest-js only throws when `throwOnError` is set,
+ * which this repo never sets), so `?? []` turned an unreadable table into an
+ * empty one and the error was discarded unread. The catch is kept for a
+ * genuine transport throw, but it cannot be the only guard.
+ *
+ * Logged with `console.error` rather than `logAndMask`: nothing here is on a
+ * member's screen, so there is no member copy for logAndMask to return — the
+ * sentence a caller shows comes from lib/ceu-compliance, and only the server
+ * log gets the Postgres detail. Same shape and same reason as
+ * `fetchSchedules()` in lib/assistant/member-tools.ts.
+ */
+async function fetchSchedules(
+  client: SupabaseClient,
+): Promise<{ schedules: CertSchedule[]; readFailed: boolean }> {
   try {
-    const { data } = await client
+    const { data, error } = await client
       .from("cert_schedules")
       .select(CERT_SCHEDULE_SELECT);
-    return (data as CertSchedule[]) ?? [];
-  } catch {
-    return [];
+    if (error) {
+      console.error("[assistant/planning-tools] cert_schedules read failed:", error);
+      return { schedules: [], readFailed: true };
+    }
+    return { schedules: (data as CertSchedule[]) ?? [], readFailed: false };
+  } catch (err) {
+    console.error("[assistant/planning-tools] cert_schedules read threw:", err);
+    return { schedules: [], readFailed: true };
   }
 }
 
@@ -427,7 +538,7 @@ export function getPlanningExecutors(ctx: PlanningToolContext): Record<string, T
       { data: ceus },
       { data: docs },
       { data: applications },
-      schedules,
+      { schedules, readFailed: scheduleReadFailed },
     ] = await Promise.all([
       sb.from("profiles").select("first_name,last_name,account_status,cert_status").eq("id", memberId).maybeSingle(),
       sb.from("certifications").select("cert_type,cert_number,status,expiration_date,ic_rc_level").eq("member_id", memberId),
@@ -443,6 +554,8 @@ export function getPlanningExecutors(ctx: PlanningToolContext): Record<string, T
       docs: (docs as DocRow[]) ?? [],
       applications: (applications as ApplicationRow[]) ?? [],
       schedules: schedules ?? [],
+      /** True when the `cert_schedules` read reported an error. */
+      scheduleReadFailed,
     };
   }
 
@@ -454,7 +567,8 @@ export function getPlanningExecutors(ctx: PlanningToolContext): Record<string, T
     async summarize_member_status(input) {
       const memberId = String(input.member_id ?? "");
       if (!memberId) throw new Error("member_id is required.");
-      const { profile, certs, ceus, docs, applications, schedules } = await gather(memberId);
+      const { profile, certs, ceus, docs, applications, schedules, scheduleReadFailed } =
+        await gather(memberId);
 
       const activeCert = certs.find((c) => (c.status ?? "").toLowerCase() === "active");
       const schedule = findScheduleFor(schedules, activeCert?.cert_type);
@@ -485,6 +599,14 @@ export function getPlanningExecutors(ctx: PlanningToolContext): Record<string, T
           compliant: compliance.compliant,
           status: compliance.status,
         },
+        // Says whether the `ceu` block above is a score, a requirement ABCAC
+        // has not set, or a read that never answered. Without it the three are
+        // one shape.
+        ceu_requirement_claim: requirementClaim({
+          readFailed: scheduleReadFailed,
+          standing: governingCredential(certs).standing,
+          status: compliance.status,
+        }),
       };
       return JSON.stringify(summary);
     },
@@ -496,11 +618,21 @@ export function getPlanningExecutors(ctx: PlanningToolContext): Record<string, T
       if (goal !== "initial certification" && goal !== "renewal") {
         throw new Error("goal must be 'initial certification' or 'renewal'.");
       }
-      const { certs, ceus, docs, applications, schedules } = await gather(memberId);
+      const { certs, ceus, docs, applications, schedules, scheduleReadFailed } =
+        await gather(memberId);
       const activeCert = certs.find((c) => (c.status ?? "").toLowerCase() === "active");
       const schedule = findScheduleFor(schedules, activeCert?.cert_type) ?? null;
 
-      const plan = buildPlan({ memberId, goal, certs, ceus, docs, applications, schedule });
+      const plan = buildPlan({
+        memberId,
+        goal,
+        certs,
+        ceus,
+        docs,
+        applications,
+        schedule,
+        ceuRequirementReadable: !scheduleReadFailed,
+      });
       return JSON.stringify(plan);
     },
 
@@ -510,7 +642,8 @@ export function getPlanningExecutors(ctx: PlanningToolContext): Record<string, T
       if (!memberId) throw new Error("member_id is required.");
       if (!brief) throw new Error("brief is required.");
 
-      const { profile, certs, ceus, docs, applications, schedules } = await gather(memberId);
+      const { profile, certs, ceus, docs, applications, schedules, scheduleReadFailed } =
+        await gather(memberId);
 
       let steps: PlanStep[] | undefined;
       const goalRaw = input.include_plan_goal ? String(input.include_plan_goal) : "";
@@ -525,6 +658,10 @@ export function getPlanningExecutors(ctx: PlanningToolContext): Record<string, T
           docs,
           applications,
           schedule,
+          // This draft is addressed to the MEMBER. A step blaming ABCAC for a
+          // requirement it has in fact published would go out over ABCAC's own
+          // signature.
+          ceuRequirementReadable: !scheduleReadFailed,
         }).steps;
       }
 
