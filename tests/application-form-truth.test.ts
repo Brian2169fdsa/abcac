@@ -60,6 +60,7 @@ import path from "node:path";
 (globalThis as unknown as { React: typeof React }).React = React;
 
 import { makeClient, type FakeClient, type ResultFor } from "./helpers/supabase-fake";
+import { landedPacketRow } from "./helpers/packet-write-echo";
 import { blankComments } from "./helpers/supabase-queries";
 import { deepCollapsed, deepPrintedStrings } from "./helpers/element-walk";
 
@@ -194,10 +195,18 @@ function doc(formKey: string, value: string, completed: boolean): DigitalFormDoc
   };
 }
 
-/** A fake where the applications write succeeds and everything else is empty. */
+/**
+ * A fake where the applications write succeeds and everything else is empty.
+ *
+ * The write is answered with the row a database that STORED it would hand back
+ * (`landedPacketRow`), because `saveDigitalApplication` asks its own columns
+ * back in the writing statement and reports "saved" only when they come back
+ * holding this save. A bare `{ id }` is the shape of a write that matched a row
+ * and did not apply, which is a different test.
+ */
 const savesCleanly: ResultFor = (table, op) =>
   table === "applications" && (op === "insert" || op === "update")
-    ? { data: { id: APP_ID }, error: null }
+    ? landedPacketRow(active, op, APP_ID)
     : { data: null, error: null };
 
 beforeEach(() => {

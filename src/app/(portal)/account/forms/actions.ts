@@ -50,6 +50,118 @@ import { createSupabaseAdminClient } from "@/lib/supabase/server";
  */
 const DRAFT_WINDOW = 25;
 
+/**
+ * The columns the packet write asks for BACK, in the statement that writes them.
+ *
+ * `.single()` already turns a zero-row UPDATE into an error, so the row COUNT
+ * is proved. What a returned row does NOT prove is that it came back holding
+ * this save. Migration 029's `guard_application_write()` is a BEFORE
+ * INSERT/UPDATE trigger that pins `status` to OLD on an update, and to
+ * 'submitted' on an insert, for any caller that is not `is_admin()` or the
+ * service role — and a BEFORE trigger that rewrites NEW still counts as an
+ * affected row. PostgREST hands back one row, `error` is null, and the member
+ * reads "Application submitted to ABCAC for review." over a packet still
+ * sitting as a draft that nobody is reviewing, or "Draft saved. You can safely
+ * leave and return later." over a row the trigger stamped 'submitted' and
+ * which the save path will refuse to touch again from then on.
+ *
+ * This action runs on the service-role client, so the guard lets it through
+ * today. The proof is what keeps the member's sentence true the day that
+ * changes or `is_admin()` is widened — which migration 064's own header warns
+ * about in as many words.
+ *
+ * The timestamps this call mints (`submitted_at`, `attested_at`) are
+ * deliberately NOT asked back: comparing a timestamp against the one we just
+ * generated proves nothing and risks a false refusal.
+ *
+ * `member_notes` IS COMPARED AS A STRING, AND THAT IS A DECISION. It is TEXT
+ * (migration 005), so the JSON this action writes round trips character for
+ * character — including key order, which `JSON.stringify` fixes from the
+ * `details` literal in `saveDigitalApplication`. Comparing a parsed shape, a
+ * subset of it, or a hash of "the answers" was considered and rejected: every
+ * one of those passes a row whose stored text differs from what was asked for
+ * in some way the comparison ignores, which is the exact failure being guarded
+ * against here. A trigger or rule that rewrites the payload is not a tidier
+ * version of the payload.
+ *
+ * WHAT WOULD BREAK IT, AND WHAT TO DO THEN. If the column becomes `jsonb`, or
+ * anything normalises this JSON on the way in or out, the comparison starts
+ * failing for every member and every save is refused — which is worse than the
+ * defect it replaces, because that one at least let them save. The symptom is
+ * unmistakable and already logged by the call site: `-packet-not-applied` with
+ * `answers differ` on every save, with `status` matching. The fix then is to
+ * compare the parsed shape deliberately, with a test for it, NOT to loosen
+ * this line because it looks brittle. It is brittle on purpose: the strictest
+ * comparison the storage allows is the whole point, and the storage currently
+ * allows the strictest one there is.
+ *
+ * `APPLICATION_DECISION_PROOF_COLUMNS` in @/lib/application-decision is the
+ * worked example of this convention on the staff side.
+ */
+const PACKET_PROOF_COLUMNS = "id,status,member_notes";
+
+/**
+ * Did the row come back holding THIS save?
+ *
+ * Biased the way src/lib/scoped-write.ts is biased: a row shape that cannot be
+ * read as the row we asked for — no `status`, no `member_notes`, a count, a
+ * bare id — answers "not_applied" rather than success. Nothing here guesses in
+ * the direction of telling a member their answers are saved.
+ */
+function packetWriteApplied(row: unknown, expected: { status: string; notes: string }): boolean {
+  if (!row || typeof row !== "object") return false;
+  const written = row as { status?: unknown; member_notes?: unknown };
+  return written.status === expected.status && written.member_notes === expected.notes;
+}
+
+/**
+ * What a member reads when a packet with nothing on it was about to be written
+ * over a draft that has their answers in it.
+ *
+ * Says the three things: nothing was written, their work is still there, and
+ * what to do instead of typing it all again.
+ */
+const BLANK_OVER_SAVED_DRAFT =
+  "Nothing was saved, deliberately: this page had no answers on it and the draft on your account does have them, so "
+  + "saving would have cleared your work. Reload this page to get your draft back — nothing of yours has been lost. "
+  + "If it still comes back empty, contact ABCAC rather than filling the forms in again.";
+
+/**
+ * Does this packet carry anything a member would recognise as their work?
+ *
+ * Empty annotation arrays are the NORMAL shape of a packet nobody has typed
+ * into — the workspace builds exactly that from `initialDocuments: []` — so
+ * "blank" has to mean no answer with text in it, no form confirmed complete,
+ * and no uploaded paper packet. A ticked box counts as work: its annotation
+ * carries a value.
+ */
+function isBlankPacket(documents: DigitalFormDocument[] | undefined, paperDocumentPath?: string | null): boolean {
+  if (paperDocumentPath) return false;
+  for (const document of documents ?? []) {
+    if (document?.completed) return false;
+    for (const annotation of document?.annotations ?? []) {
+      if (String(annotation?.value ?? "").trim().length > 0) return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * What a member reads when the write matched a row that came back without
+ * their save in it.
+ *
+ * Says the three things that stop it being a mystery: nothing changed, their
+ * typing is still here, and what to do. It must never read as "saved" and must
+ * never read as "start again".
+ */
+function packetNotAppliedMessage(status: "draft" | "submitted"): string {
+  return (
+    `We could not save your ${status === "submitted" ? "application" : "draft"}: your record came back without this `
+    + "change in it, so nothing has changed and nothing was saved. Your entries are still on this page — please try "
+    + "again, and contact ABCAC if it keeps happening."
+  );
+}
+
 export type SaveDigitalApplicationInput = {
   id?: string | null;
   workflowKey: string;
@@ -138,12 +250,30 @@ export async function saveDigitalApplication(input: SaveDigitalApplicationInput)
   // to this member. Never trust the client's id past that ownership check.
   let testingRequestId: string | null = null;
   if (workflow.appType === "testing_accommodations" && input.testingRequestId) {
-    const { data: testingRequest } = await admin
+    const { data: testingRequest, error: testingRequestError } = await admin
       .from("testing_requests")
       .select("id")
       .eq("id", input.testingRequestId)
       .eq("member_id", memberId)
       .maybeSingle();
+    // `error` is BOUND. `maybeSingle()` answers `data: null, error: null` for
+    // zero rows and `data: null, error` for a read that did not answer, so
+    // while the error was dropped those two were ONE sentence — and that
+    // sentence told a member whose pre-registration is sitting there that they
+    // had not chosen one of their own, after refusing the save that carried a
+    // whole packet of typing. Two different things to say, and neither is the
+    // other. Same reasoning, and the same shape, as the signer reads below.
+    if (testingRequestError) {
+      return {
+        ok: false,
+        error: logAndMask(
+          "account/forms:find-testing-request",
+          testingRequestError,
+          "We could not check which exam this request is for just now, so nothing was saved. Your entries are still "
+            + "on this page — please try again in a moment, and contact ABCAC if it keeps happening.",
+        ),
+      };
+    }
     if (!testingRequest) return { ok: false, error: "Select one of your own exam pre-registrations." };
     testingRequestId = testingRequest.id;
   }
@@ -220,6 +350,37 @@ export async function saveDigitalApplication(input: SaveDigitalApplicationInput)
     // carrying the member's own free-text notes must not be overwritten.
     const openDraft = draftsNewestFirst(packetCandidates(draftRows))[0];
     if (openDraft) {
+      // THE BLIND OVERWRITE, and the reason this guard is here rather than on
+      // the page. Reusing the member's own draft is correct and stays — but it
+      // means this write lands on a row the CALLER never saw. When
+      // /account/forms cannot read a member's packets it still renders a fully
+      // editable workspace, with `applicationId = null` and
+      // `initialDocuments = []`; an empty packet then arrives here, this branch
+      // finds their REAL draft, and the update replaces every answer with
+      // nothing. The explicit Save draft button is the worse half: it prints
+      // "Draft saved. You can safely leave and return later." over work it has
+      // just cleared.
+      //
+      // Nothing visible from here can tell a failed page read from a member who
+      // has not typed yet. What IS visible is that a packet carrying no answer
+      // at all is about to be written over one that has them, through a reuse
+      // the caller never asked for by id. No member means that, so nothing is
+      // written and they are told where their draft is.
+      //
+      // BOTH DIRECTIONS. A member filing for the first time has no draft row,
+      // so this branch does not run at all and their save INSERTS — an empty
+      // first save is their normal state and must go through. A member whose
+      // saved draft is itself empty has nothing to lose, so their save goes
+      // through too. The distinguishing fact is what is already stored, never
+      // the emptiness of what arrived.
+      if (isBlankPacket(documents, input.paperDocumentPath) && !isBlankPacket(openDraft.details.documents, openDraft.details.paperDocumentPath)) {
+        console.error(
+          `[account/forms:blank-over-draft] refused a packet with no answers over draft ${openDraft.row.id} `
+            + `(member ${memberId}, workflow ${workflow.key}, status ${input.status}) — the caller passed no id, so `
+            + "this save would have reused and cleared a draft it had not read",
+        );
+        return { ok: false, error: BLANK_OVER_SAVED_DRAFT };
+      }
       targetId = openDraft.row.id;
       previousStatus = openDraft.row.status;
     } else if ((draftRows?.length ?? 0) >= DRAFT_WINDOW) {
@@ -237,6 +398,9 @@ export async function saveDigitalApplication(input: SaveDigitalApplicationInput)
     }
   }
 
+  // The member's answers as one string, held so the row that comes back can be
+  // compared against exactly what was asked for.
+  const notes = JSON.stringify(details);
   const row = {
     member_id: memberId,
     app_type: workflow.appType,
@@ -245,24 +409,41 @@ export async function saveDigitalApplication(input: SaveDigitalApplicationInput)
     // Drafts have not been submitted — leave the timestamp null so Application
     // Status does not show a "Submitted" date on an unsent packet.
     submitted_at: input.status === "submitted" ? new Date().toISOString() : null,
-    member_notes: JSON.stringify(details),
+    member_notes: notes,
     attested: input.status === "submitted" && submissionMode === "digital",
     attested_at: input.status === "submitted" && submissionMode === "digital" ? new Date().toISOString() : null,
     signature_name: documents.flatMap((document) => document.annotations).find((annotation) => annotation.type === "signature" && annotation.author === "applicant")?.value || null,
     ...(workflow.appType === "testing_accommodations" ? { testing_request_id: testingRequestId } : {}),
   };
+  // The write asks its own columns back, in the SAME statement, so "saved" is
+  // reported from the record as it now stands and not from the absence of an
+  // error (PACKET_PROOF_COLUMNS).
   const query = targetId
-    ? admin.from("applications").update(row).eq("id", targetId).eq("member_id", memberId).select("id").single()
-    : admin.from("applications").insert(row).select("id").single();
+    ? admin.from("applications").update(row).eq("id", targetId).eq("member_id", memberId).select(PACKET_PROOF_COLUMNS).single()
+    : admin.from("applications").insert(row).select(PACKET_PROOF_COLUMNS).single();
   const { data, error } = await query;
   // Raw Postgres text (check-constraint violations and the like) is logged, not
   // shown: see src/lib/member-safe-error.ts.
   if (error || !data?.id) {
     return { ok: false, error: logAndMask(`account/forms:${targetId ? "update" : "insert"}-packet`, error ?? "the database returned no row id", `We could not save your ${input.status === "submitted" ? "application" : "draft"} just now. Your entries are still on this page — please try again, and contact ABCAC if it keeps happening.`) };
   }
+  // A ROW CAME BACK IS NOT THE SAVE CAME BACK. Nothing below this line may
+  // report success, write the admin's review task, or move the member on: from
+  // here the member's sentence is only as true as this comparison.
+  if (!packetWriteApplied(data, { status: input.status, notes })) {
+    return {
+      ok: false,
+      error: logAndMask(
+        `account/forms:${targetId ? "update" : "insert"}-packet-not-applied`,
+        `the row came back without this save in it (asked status=${input.status}, got status=${String((data as { status?: unknown }).status)};`
+          + ` answers ${(data as { member_notes?: unknown }).member_notes === notes ? "match" : "differ"})`,
+        packetNotAppliedMessage(input.status),
+      ),
+    };
+  }
 
   if (input.status === "submitted" && previousStatus !== "submitted") {
-    await admin.from("member_tasks").insert({
+    const { error: taskError } = await admin.from("member_tasks").insert({
       member_id: memberId,
       title: `Review ${workflow.title}`,
       detail: `${submissionMode === "digital" ? "Digital" : "Uploaded paper"} packet ${data.id} submitted for admin review.`,
@@ -270,6 +451,15 @@ export async function saveDigitalApplication(input: SaveDigitalApplicationInput)
       status: "open",
       visible_to_member: false,
     });
+    // LOGGED, NOT SURFACED, and that is the whole decision. The packet itself
+    // is submitted and proved submitted above, /admin/applications reads the
+    // packet rather than this row, and `visible_to_member: false` means the
+    // member never sees it — so "Application submitted to ABCAC for review."
+    // stays true and there is nothing for them to do. What was wrong was that
+    // the error was not bound at all: a failed insert resolved, threw nothing,
+    // logged nothing, and the admin's reminder simply did not exist with no
+    // trace of why.
+    if (taskError) console.error(`[account/forms:insert-review-task] ${describeError(taskError)}`);
     void pushTaskToClickUp({
       title: `Review ${workflow.title}`,
       detail: `${submissionMode === "digital" ? "Digital" : "Uploaded paper"} application packet submitted.`,
@@ -294,7 +484,23 @@ export async function inviteApplicationSigner(input: {
 }): Promise<ActionResult> {
   const memberId = await requireUserId();
   const admin = createSupabaseAdminClient();
-  const { data: application } = await admin.from("applications").select("id,status,member_notes").eq("id", input.applicationId).eq("member_id", memberId).maybeSingle();
+  const { data: application, error: applicationError } = await admin.from("applications").select("id,status,member_notes").eq("id", input.applicationId).eq("member_id", memberId).maybeSingle();
+  // Bound, like the withdraw and re-send reads below it. "We could not look
+  // your packet up" is not "you have not saved it yet": a member whose packet
+  // is saved, being told to save it before inviting a signer, is sent round a
+  // loop they cannot leave — and the one thing they might try is starting the
+  // packet again.
+  if (applicationError) {
+    return {
+      ok: false,
+      error: logAndMask(
+        "account/forms:invite-signer:read",
+        applicationError,
+        "We could not open your application just now, so no invitation was sent. Nothing you have saved has been "
+          + "lost — try again in a moment, and contact ABCAC if it keeps happening.",
+      ),
+    };
+  }
   if (!application || !["draft", "submitted"].includes(application.status)) return { ok: false, error: "Save the application before inviting a signer." };
   let applicationFormKeys: string[] = [];
   try {
@@ -561,12 +767,26 @@ export async function startPaperExtraction(input: {
   // Only this member's own packet may be linked.
   let applicationId: string | null = null;
   if (input.applicationId) {
-    const { data: application } = await admin
+    const { data: application, error: applicationError } = await admin
       .from("applications")
       .select("id")
       .eq("id", input.applicationId)
       .eq("member_id", memberId)
       .maybeSingle();
+    // Bound for the same reason as the invite read: a member who HAS saved
+    // their packet must not be told to save it, least of all right after
+    // uploading the scan they want read into it.
+    if (applicationError) {
+      return {
+        ok: false,
+        error: logAndMask(
+          "account/forms:start-extraction:read",
+          applicationError,
+          "We could not open your packet just now, so we have not started reading your upload. Your upload is "
+            + "saved — please try again in a moment.",
+        ),
+      };
+    }
     if (!application) return { ok: false, error: "Save your packet before we read your upload into it." };
     applicationId = application.id;
   }

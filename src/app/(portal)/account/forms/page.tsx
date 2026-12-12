@@ -49,10 +49,52 @@ export default async function FormsPage({ searchParams }: { searchParams: { cred
     .eq("cert_type", workflow.certType)
     .order("submitted_at", { ascending: false, nullsFirst: true })
     .limit(10);
-  // A failed read must never pass as "you have nothing saved": log the real
-  // reason and tell the member their work is still there (see the notice in the
-  // workspace), instead of silently handing them a blank packet to redo.
-  if (rowsError) console.error(`[account/forms:load-packets] ${describeError(rowsError)}`);
+  // A failed read must never pass as "you have nothing saved": the real reason
+  // goes to the log and the member is told their work is still there, instead
+  // of being silently handed a blank packet to redo.
+  //
+  // AND IT MUST NOT PRODUCE A WRITABLE EMPTY FORM. That is why this returns,
+  // instead of carrying on with a banner.
+  //
+  // The workspace below is fully editable, and a save that carries no
+  // `applicationId` DELIBERATELY reuses the member's existing draft row for
+  // this workflow rather than filing a second one (saveDigitalApplication, the
+  // `else` branch — that reuse is correct and stays). Put those two together
+  // over a read that did not answer and the member is handed a blank packet,
+  // presses Save draft, the write lands on their REAL draft, and "Draft saved.
+  // You can safely leave and return later." is printed over answers that have
+  // just been replaced with nothing. Since PR #273 a single click on "Paper
+  // upload" is enough to start that save; it used to need a keystroke.
+  //
+  // `loadFailed` was the old answer and it is not enough: it prints a banner
+  // and nothing else — it does not stop the typing, the autosave or the button.
+  //
+  // BOTH DIRECTIONS, and this is the trap. `data: null` and `[]` are not the
+  // same thing. A member filing for the first time genuinely has no packet row
+  // and must reach the workspace exactly as before, blank and saveable; the
+  // fact that separates them is `rowsError`, never the emptiness. So the
+  // refusal is keyed on the bound error alone.
+  if (rowsError) {
+    console.error(`[account/forms:load-packets] ${describeError(rowsError)}`);
+    return (
+      <>
+        <PageHero eyebrow="Digital application" title={workflow.title} />
+        <Section compact>
+          <div className="rounded-xl border border-line bg-surface p-8 text-center">
+            <p className="text-muted">
+              {MEMBER_LOAD_ERROR} We have not opened a blank application in its place, because saving one would
+              write over the answers you already have.
+            </p>
+            <p className="mt-4">
+              <Link href="/account/applications" className="font-semibold text-brand underline">
+                Back to Application Status
+              </Link>
+            </p>
+          </div>
+        </Section>
+      </>
+    );
+  }
   const candidates = packetCandidates(rows);
   const packets = candidates.map((candidate) => candidate.row);
 
@@ -137,6 +179,9 @@ export default async function FormsPage({ searchParams }: { searchParams: { cred
   if (signersError) {
     console.error(`[account/forms:load-signers] ${describeError(signersError)}`);
   }
+  // Which of the secondary reads did not answer. ALWAYS an array: `[]` is
+  // "every read answered", and nothing below may treat it as optional.
+  const unreadable: string[] = signersError ? ["application_signer_requests"] : [];
   const feeStateUnknown = Boolean(paidSubmissionsError);
   const feePaid = !feeStateUnknown && (paidSubmissions ?? []).length > 0;
 
@@ -168,6 +213,7 @@ export default async function FormsPage({ searchParams }: { searchParams: { cred
     // off as that.
     if (testingRequestsError) {
       console.error(`[account/forms:load-testing-requests] ${describeError(testingRequestsError)}`);
+      unreadable.push("testing_requests");
     }
     testingRequests = (memberTestingRequests ?? []).map((r) => ({ id: r.id, examCode: r.exam_code, testingMode: r.testing_mode, status: r.status }));
     const requestedTestingRequestId = searchParams.testingRequestId ?? "";
@@ -176,10 +222,23 @@ export default async function FormsPage({ searchParams }: { searchParams: { cred
       (requestedTestingRequestId && testingRequests.some((r) => r.id === requestedTestingRequestId) ? requestedTestingRequestId : null);
   }
 
+  const readNotice = unreadableNotice(unreadable);
+
   return (
     <>
       <PageHero eyebrow="Digital application" title={workflow.title} intro="Complete the unchanged ABCAC forms online, save your draft, return later, and invite supervisors or attestors when their signatures are required." />
       <Section>
+        {/*
+          Rendered HERE, by the page, rather than handed to the workspace as a
+          prop. The sentence is about reads this page made, and a string that
+          only ever reaches a component as a prop is a string nobody can prove
+          reached the screen.
+        */}
+        {readNotice && (
+          <div className="mb-6 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm font-semibold text-amber-900">
+            {readNotice}
+          </div>
+        )}
         <DigitalApplicationWorkspace
           workflowKey={workflow.key}
           workflowTitle={workflow.title}
@@ -198,6 +257,10 @@ export default async function FormsPage({ searchParams }: { searchParams: { cred
           submittedAt={application?.submitted_at ?? null}
           canStartNew={canStartNew}
           savedAt={details?.savedAt ?? null}
+          // Always false by the time this renders — the page returns above on a
+          // failed packet read rather than handing over an empty one. Left in
+          // place as the workspace's own second line of defence, and because
+          // the prop is its contract, not this page's.
           loadFailed={Boolean(rowsError)}
           extractionJob={extractionJob}
           otherPackets={packets.filter((row) => row.id !== application?.id).map((row) => ({ id: row.id, status: row.status ?? "draft", submittedAt: row.submitted_at ?? null }))}
@@ -206,5 +269,58 @@ export default async function FormsPage({ searchParams }: { searchParams: { cred
         />
       </Section>
     </>
+  );
+}
+
+/**
+ * The two secondary reads on this page, by the surface a member would see them
+ * as.
+ *
+ * The packet read itself is told apart from an empty one above: on its bound
+ * error the page returns and renders no form. These two were logged and then
+ * DROPPED into the shapes that read as "none":
+ *
+ *   * `application_signer_requests` → `signers ?? []`, which the workspace
+ *     prints as "No outside signers invited yet." A member who has invited a
+ *     supervisor, and whose invitation list simply could not be read, reads
+ *     that and invites them again — a second email to the supervisor and a
+ *     second signature line reserved on the form.
+ *   * `testing_requests` → an empty picker, which reads as "you have no exam
+ *     pre-registrations", and silently drops a `?testingRequestId=` the member
+ *     arrived with.
+ *
+ * A failed `select` resolves in supabase-js with `data: null` and the error
+ * discarded unless it is bound, so `?? []` is where a refused read becomes an
+ * empty one. The shape below is `unreadable: string[]` — ALWAYS present, `[]`
+ * when every read answered — as in @/lib/admin-read-truth and `unreadable` in
+ * @/lib/assistant/member-tools, so a caller cannot read it as "probably fine"
+ * by forgetting to look.
+ *
+ * It sits BELOW the component on purpose. `tests/forms-requested-packet.test.ts`
+ * proves the `?application=<id>` refusal returns before any later read runs by
+ * comparing where each read's table name first appears in this file, and a
+ * label table naming those tables above the refusal would satisfy that test
+ * with text that is not a read. The lookup runs at render time, long after the
+ * module has evaluated.
+ */
+const SURFACE_LABELS: Record<string, string> = {
+  application_signer_requests: "the outside signers invited on this packet",
+  testing_requests: "your exam pre-registrations",
+};
+
+/**
+ * The sentence for the reads that did not answer, or null when they all did.
+ *
+ * Null for `[]` is as much a requirement as the sentence is: a member with no
+ * signers and no pre-registrations must keep the ordinary empty copy, or the
+ * warning that matters becomes the one they have learned to scroll past.
+ */
+function unreadableNotice(unreadable: string[]): string | null {
+  const named = unreadable.map((key) => SURFACE_LABELS[key]).filter(Boolean);
+  if (named.length === 0) return null;
+  return (
+    `We could not load ${named.length === 2 ? `${named[0]} or ${named[1]}` : named[0]} just now, so this page cannot `
+    + "show you what is there. Everything you have saved is safe. Refresh in a moment rather than re-entering "
+    + "anything, and do not re-invite a signer you have already invited — they may already have your form."
   );
 }
