@@ -2,6 +2,8 @@
 // out, and the rule that each event produces exactly one notification.
 
 import { describe, it, expect, vi } from "vitest";
+import { readFileSync } from "fs";
+import { blankComments } from "./helpers/supabase-queries";
 import {
   applicationStatusNotification,
   ceuDecisionNotification,
@@ -107,7 +109,9 @@ describe("every category used is one migration 034 allows", () => {
 
 type Existing = { id: string } | null;
 
-function fakeClient(opts: { existing?: Existing; insertError?: unknown; selectThrows?: boolean } = {}) {
+function fakeClient(
+  opts: { existing?: Existing; insertError?: unknown; selectThrows?: boolean; selectError?: unknown } = {},
+) {
   const calls: { table: string; op: string; payload?: unknown; filters: Record<string, unknown> }[] = [];
   const client = {
     from(table: string) {
@@ -126,6 +130,10 @@ function fakeClient(opts: { existing?: Existing; insertError?: unknown; selectTh
         maybeSingle: async () => {
           calls.push({ table, op: "select", filters });
           if (opts.selectThrows) throw new Error("network down");
+          // A FAILED select resolves as `{ data: null, error }` — it does not
+          // throw and it does not return []. That is the whole shape under
+          // test, so `data` stays null whenever an error is supplied.
+          if (opts.selectError) return { data: null, error: opts.selectError };
           return { data: opts.existing ?? null, error: null };
         },
         insert: async (payload: unknown) => {
@@ -151,14 +159,14 @@ const ROW = {
 describe("ensureNotification", () => {
   it("inserts when there is nothing there", async () => {
     const { client, calls } = fakeClient();
-    expect(await ensureNotification(client, ROW, "test")).toEqual({ notified: true });
+    expect(await ensureNotification(client, ROW, "test")).toEqual({ notified: true, dedupeChecked: true });
     expect(calls.filter((c) => c.op === "insert")).toHaveLength(1);
     expect(calls[1].payload).toEqual(ROW);
   });
 
   it("does not write a second notification for the same event", async () => {
     const { client, calls } = fakeClient({ existing: { id: "n1" } });
-    expect(await ensureNotification(client, ROW, "test")).toEqual({ notified: true });
+    expect(await ensureNotification(client, ROW, "test")).toEqual({ notified: true, dedupeChecked: true });
     expect(calls.filter((c) => c.op === "insert")).toHaveLength(0);
   });
 
@@ -174,7 +182,9 @@ describe("ensureNotification", () => {
 
   it("does nothing at all for an event that notifies no one", async () => {
     const { client, calls } = fakeClient();
-    expect(await ensureNotification(client, null, "test")).toEqual({ notified: false });
+    // dedupeChecked is false because nothing was looked up — there was no
+    // event to deduplicate. `notified: false` is what callers read.
+    expect(await ensureNotification(client, null, "test")).toEqual({ notified: false, dedupeChecked: false });
     expect(calls).toHaveLength(0);
   });
 
@@ -188,5 +198,145 @@ describe("ensureNotification", () => {
     const threw = fakeClient({ selectThrows: true });
     expect((await ensureNotification(threw.client, ROW, "test")).notified).toBe(false);
     spy.mockRestore();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The dedupe read's own error.
+//
+// This function is the ONE implementation of "each event produces exactly one
+// notification". Its check used to discard the read's error:
+//
+//     const { data: existing } = await sb.from("notifications")...
+//
+// supabase-js resolves a failed query instead of throwing, so a failed read
+// arrived as `data: null` — the same shape as "no such notification" — and the
+// enclosing try/catch never saw it either. The function inserted, and the
+// member was told twice. The check meant to prevent a duplicate was the thing
+// producing it.
+//
+// The fix does NOT refuse to notify. The two failure modes are not equal: a
+// member told twice is an annoyance; a member never told their application was
+// approved is the portal failing at its job, and the decision itself is
+// already written to its own table by the time this runs. So the insert still
+// happens, and the RESULT stops implying the rule was enforced.
+// ---------------------------------------------------------------------------
+
+describe("ensureNotification \u2014 when the dedupe read does not answer", () => {
+  const READ_FAILED = { code: "57014", message: "canceling statement due to statement timeout" };
+
+  it("still tells the member, rather than losing the notification", async () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { client, calls } = fakeClient({ selectError: READ_FAILED });
+    const result = await ensureNotification(client, ROW, "test");
+    expect(result.notified).toBe(true);
+    expect(calls.filter((c) => c.op === "insert")).toHaveLength(1);
+    expect(calls.find((c) => c.op === "insert")!.payload).toEqual(ROW);
+    spy.mockRestore();
+  });
+
+  it("reports that the one-write rule was NOT enforced", async () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { client } = fakeClient({ selectError: READ_FAILED });
+    const result = await ensureNotification(client, ROW, "test");
+    expect(result.dedupeChecked).toBe(false);
+    expect(result.dedupeError).toBeTruthy();
+    expect(result.dedupeError).toContain("statement timeout");
+    spy.mockRestore();
+  });
+
+  it("keeps the failed dedupe read apart from a failed insert", async () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    // Read failed AND insert failed: both are reported, under their own keys,
+    // and `notified` is false because nothing was written.
+    const { client } = fakeClient({ selectError: READ_FAILED, insertError: { code: "42501", message: "permission denied" } });
+    const result = await ensureNotification(client, ROW, "test");
+    expect(result.notified).toBe(false);
+    expect(result.dedupeChecked).toBe(false);
+    expect(result.dedupeError).toContain("statement timeout");
+    expect(result.error).toContain("permission denied");
+    expect(result.error).not.toContain("statement timeout");
+    spy.mockRestore();
+  });
+
+  it("logs the real reason under its own context, so the log says which read failed", async () => {
+    const lines: string[] = [];
+    const spy = vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => {
+      lines.push(args.map((a) => (typeof a === "string" ? a : JSON.stringify(a))).join(" "));
+    });
+    const { client } = fakeClient({ selectError: READ_FAILED });
+    await ensureNotification(client, ROW, "approve-ceu");
+    expect(lines.some((line) => line.includes("approve-ceu:dedupe-read"))).toBe(true);
+    spy.mockRestore();
+  });
+
+  // ── the other direction ──────────────────────────────────────────────────
+  //
+  // Reporting a broken dedupe rule when it was not broken is as much a bug as
+  // hiding a broken one. Every path where the read ANSWERED must say so.
+
+  it("says the rule WAS enforced when the read answered and found nothing", async () => {
+    const { client } = fakeClient();
+    expect(await ensureNotification(client, ROW, "test")).toMatchObject({ notified: true, dedupeChecked: true });
+    expect(await ensureNotification(client, ROW, "test")).not.toHaveProperty("dedupeError");
+  });
+
+  it("says the rule WAS enforced when the read answered and found the row", async () => {
+    const { client } = fakeClient({ existing: { id: "n1" } });
+    const result = await ensureNotification(client, ROW, "test");
+    expect(result).toMatchObject({ notified: true, dedupeChecked: true });
+    expect(result.dedupeError).toBeUndefined();
+  });
+
+  it("says the rule WAS enforced when the read answered and only the insert failed", async () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { client } = fakeClient({ insertError: { code: "42501", message: "permission denied" } });
+    const result = await ensureNotification(client, ROW, "test");
+    expect(result.notified).toBe(false);
+    expect(result.dedupeChecked).toBe(true);
+    expect(result.dedupeError).toBeUndefined();
+    spy.mockRestore();
+  });
+
+  it("a zero-row read is NOT a failed read \u2014 maybeSingle() sets data null, error null", async () => {
+    // The trap this whole change is about: these two are the same `data: null`
+    // and only the bound error tells them apart.
+    const { client } = fakeClient({ existing: null });
+    expect(await ensureNotification(client, ROW, "test")).toEqual({ notified: true, dedupeChecked: true });
+  });
+
+  it("every return path carries dedupeChecked \u2014 it is never left undefined", async () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const paths = [
+      await ensureNotification(fakeClient().client, null, "test"),
+      await ensureNotification(fakeClient().client, ROW, "test"),
+      await ensureNotification(fakeClient({ existing: { id: "n1" } }).client, ROW, "test"),
+      await ensureNotification(fakeClient({ insertError: { message: "x" } }).client, ROW, "test"),
+      await ensureNotification(fakeClient({ selectError: READ_FAILED }).client, ROW, "test"),
+      await ensureNotification(fakeClient({ selectError: READ_FAILED, insertError: { message: "x" } }).client, ROW, "test"),
+      await ensureNotification(fakeClient({ selectThrows: true }).client, ROW, "test"),
+    ];
+    for (const path of paths) expect(typeof path.dedupeChecked).toBe("boolean");
+    spy.mockRestore();
+  });
+});
+
+describe("the source binds the dedupe read's error", () => {
+  const source = blankComments(readFileSync("src/lib/notification-events.ts", "utf8"));
+
+  it("no longer discards it", () => {
+    expect(source).not.toContain("const { data: existing } = await sb");
+  });
+
+  it("binds it", () => {
+    expect(source).toContain("const { data: existing, error: existingError } = await sb");
+  });
+
+  it("branches on it in code, not in a comment", () => {
+    expect(source).toMatch(/if \(existingError\) \{/);
+  });
+
+  it("logs it under a context that names the read", () => {
+    expect(source).toContain(":dedupe-read");
   });
 });

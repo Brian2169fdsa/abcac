@@ -172,8 +172,20 @@ export function examRegistrationNotification(
 export interface EnsureNotificationResult {
   /** True when the member has (or already had) a notification for this event. */
   notified: boolean;
-  /** Staff-facing detail; these call sites run in the admin panel. */
+  /** Staff-facing detail of a failed INSERT; these call sites run in the admin panel. */
   error?: string;
+  /**
+   * Whether the dedupe read actually answered.
+   *
+   * ALWAYS present, never optional — the whole point of this field is that a
+   * caller cannot read it as "probably fine" by forgetting to look. `false`
+   * means the one-write rule was NOT enforced for this call: either there was
+   * nothing to do (a null notification), or the `notifications` read failed
+   * and nobody knows whether the member already had this message.
+   */
+  dedupeChecked: boolean;
+  /** Staff-facing detail of a failed dedupe read. Distinct from `error`. */
+  dedupeError?: string;
 }
 
 /**
@@ -191,10 +203,18 @@ export async function ensureNotification(
   context = "notify",
   now: Date = new Date(),
 ): Promise<EnsureNotificationResult> {
-  if (!notification) return { notified: false };
+  if (!notification) return { notified: false, dedupeChecked: false };
   const since = new Date(now.getTime() - NOTIFICATION_DEDUPE_WINDOW_MS).toISOString();
   try {
-    const { data: existing } = await sb
+    // The dedupe read's error used to be DISCARDED here (`const { data: existing }`).
+    // supabase-js resolves a failed query rather than throwing — postgrest-js
+    // only throws under `throwOnError`, which this repo never sets — so the
+    // enclosing try/catch never saw it either, and a failed read arrived as
+    // `data: null`: the same shape as "no such notification". The function then
+    // inserted, and the member got the same message twice. That is precisely
+    // the outcome this file exists to prevent, produced by the check meant to
+    // prevent it.
+    const { data: existing, error: existingError } = await sb
       .from("notifications")
       .select("id")
       .eq("member_id", notification.member_id)
@@ -202,13 +222,27 @@ export async function ensureNotification(
       .gte("created_at", since)
       .limit(1)
       .maybeSingle();
-    if (existing) return { notified: true };
+
+    if (existingError) {
+      // Still insert. The two ways to be wrong here are not equal: a member
+      // told twice is an annoyance, a member never told that their application
+      // was approved is the portal failing at its job, and the decision itself
+      // has already been written to its own table by the time we get here. So
+      // the member is told — and the result says plainly that the one-write
+      // rule was not enforced, instead of implying it was.
+      const dedupeError = logDetail(`${context}:dedupe-read`, existingError);
+      const { error } = await sb.from("notifications").insert(notification);
+      if (error) return { notified: false, dedupeChecked: false, dedupeError, error: logDetail(context, error) };
+      return { notified: true, dedupeChecked: false, dedupeError };
+    }
+
+    if (existing) return { notified: true, dedupeChecked: true };
 
     const { error } = await sb.from("notifications").insert(notification);
-    if (error) return { notified: false, error: logDetail(context, error) };
-    return { notified: true };
+    if (error) return { notified: false, dedupeChecked: true, error: logDetail(context, error) };
+    return { notified: true, dedupeChecked: true };
   } catch (err) {
-    return { notified: false, error: logDetail(context, err) };
+    return { notified: false, dedupeChecked: false, error: logDetail(context, err) };
   }
 }
 
