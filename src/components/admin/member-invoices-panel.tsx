@@ -1,5 +1,6 @@
 import { InvoicesStatusChip } from "@/components/account/invoices-status-chip";
 import { formatDate as fmt } from "@/lib/format";
+import { invoicesOutstandingCents, memberTotalPaidCents } from "@/lib/figures";
 
 /**
  * ADMIN MIRROR — the member's Invoices & Payments exactly as they see them on
@@ -7,6 +8,13 @@ import { formatDate as fmt } from "@/lib/format";
  * view the client's billing experience from the member detail page.
  *
  * Data shapes mirror src/app/(portal)/account/invoices/page.tsx.
+ *
+ * The two money tiles come from src/lib/figures.ts rather than being added up
+ * here. "Total paid" used to be `paid invoices + paid payments`, which counted
+ * every invoice the member settled through the portal TWICE (the Stripe webhook
+ * writes both rows), included the seeded `cs_demo_*` fabrications, and ignored
+ * refunds. "Amount due" used to be every invoice that was not paid, so a voided
+ * or refunded invoice was still shown as owed.
  */
 
 export interface MemberInvoice {
@@ -17,14 +25,22 @@ export interface MemberInvoice {
   status: string | null;
   paid_at: string | null;
   created_at: string | null;
+  /** Present when the member paid this invoice through the portal (migration 068). */
+  stripe_session_id?: string | null;
+  stripe_payment_intent?: string | null;
 }
 
 export interface MemberPayment {
   id: string;
   product_name: string | null;
   amount_cents: number | null;
+  amount_refunded_cents?: number | null;
   status: string | null;
   created_at: string | null;
+  stripe_session_id?: string | null;
+  stripe_payment_intent?: string | null;
+  stripe_charge_id?: string | null;
+  stripe_event_id?: string | null;
 }
 
 function money(c: number | null | undefined) {
@@ -41,11 +57,11 @@ export function MemberInvoicesPanel({
   invoices: MemberInvoice[];
   payments: MemberPayment[];
 }) {
-  const openInvoices = invoices.filter((inv) => !isPaid(inv.status));
-  const amountDue = openInvoices.reduce((s, inv) => s + (inv.amount_cents ?? 0), 0);
-  const totalPaid =
-    invoices.filter((inv) => isPaid(inv.status)).reduce((s, inv) => s + (inv.amount_cents ?? 0), 0) +
-    payments.filter((p) => isPaid(p.status)).reduce((s, p) => s + (p.amount_cents ?? 0), 0);
+  // "Open" has to mean the same thing as the money beside it: `unpaid`. It used
+  // to be "not paid", which counted a voided or refunded invoice as owed.
+  const openInvoices = invoices.filter((inv) => inv.status === "unpaid");
+  const amountDue = invoicesOutstandingCents(invoices);
+  const totalPaid = memberTotalPaidCents({ payments, invoices });
 
   return (
     <div className="space-y-6">
@@ -61,7 +77,7 @@ export function MemberInvoicesPanel({
         <div className="rounded-xl border border-line bg-surface p-5">
           <div className="text-xs font-semibold uppercase tracking-wide text-muted">Total paid</div>
           <div className="mt-1 font-display text-2xl font-bold text-brand">{money(totalPaid)}</div>
-          <div className="mt-1 text-sm text-muted">across invoices &amp; payments</div>
+          <div className="mt-1 text-sm text-muted">money received, net of refunds</div>
         </div>
         <div className="rounded-xl border border-line bg-surface p-5">
           <div className="text-xs font-semibold uppercase tracking-wide text-muted">Invoices on file</div>

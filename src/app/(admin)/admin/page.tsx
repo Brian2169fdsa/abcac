@@ -4,6 +4,10 @@ import { AdminOverview, type OverviewStat } from "@/components/admin/admin-overv
 import { AttentionQueue, type AttentionItem } from "@/components/admin/attention-queue";
 import { ContentEnginePanel } from "./content/overview-panel";
 import { formatDate as fmt, todayInDisplayZone } from "@/lib/format";
+import {
+  CERTIFICATION_MEMBER_EMBED,
+  RECIPROCITY_MEMBER_EMBED,
+} from "@/lib/profile-embed";
 
 export const dynamic = "force-dynamic";
 
@@ -104,13 +108,18 @@ export default async function AdminDashboard() {
       .limit(QUEUE_LIMIT),
     sb
       .from("reciprocity_requests")
-      .select("id,direction,credential,submitted_at,profiles(first_name,last_name,email)")
+      // reciprocity_requests has TWO FKs into profiles (member_id since 001,
+      // reviewed_by since 017), so a bare `profiles(...)` embed is ambiguous
+      // and PostgREST refuses the whole query. See src/lib/profile-embed.ts.
+      .select(`id,direction,credential,submitted_at,${RECIPROCITY_MEMBER_EMBED}`)
       .eq("status", "pending")
       .order("submitted_at", { ascending: true })
       .limit(QUEUE_LIMIT),
     sb
       .from("certifications")
-      .select("cert_type,expiration_date,member_id,profiles(first_name,last_name)")
+      // certifications gained a second FK into profiles (revoked_by) in
+      // migration 062, so this embed must name the one it means.
+      .select(`cert_type,expiration_date,member_id,${CERTIFICATION_MEMBER_EMBED}`)
       .eq("status", "active")
       .gte("expiration_date", today)
       .lte("expiration_date", in60)

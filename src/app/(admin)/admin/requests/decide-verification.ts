@@ -4,6 +4,8 @@ import { createSupabaseServerClient, createSupabaseAdminClient } from "@/lib/sup
 import { siteConfig } from "@/lib/site-config";
 import { isAdminRole } from "@/lib/auth/roles";
 import { generateVerificationLetterPdf } from "@/lib/verification-letter-pdf";
+import { logAndMask } from "@/lib/member-safe-error";
+import { ADMIN_ACTION_FAILED } from "@/lib/admin-action-error";
 
 type DecisionResult = { ok: true } | { ok: false; error: string };
 
@@ -56,7 +58,7 @@ export async function decideVerification(
     )
     .maybeSingle();
 
-  if (error) return { ok: false, error: error.message };
+  if (error) return { ok: false, error: logAndMask("admin/requests:decide-verification", error, ADMIN_ACTION_FAILED) };
 
   // 3. Best-effort audit log.
   try {

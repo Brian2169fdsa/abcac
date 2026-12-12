@@ -3,6 +3,8 @@
 import { revalidatePath } from "next/cache";
 import { createSupabaseServerClient, createSupabaseAdminClient } from "@/lib/supabase/server";
 import { isAdminRole } from "@/lib/auth/roles";
+import { logAndMask } from "@/lib/member-safe-error";
+import { ADMIN_ACTION_FAILED } from "@/lib/admin-action-error";
 
 // Per-member task actions — the ClickUp replacement. Admins create/edit/complete/
 // delete tasks on a member's record. Every action RE-CHECKS the caller's
@@ -85,7 +87,7 @@ export async function createMemberTask(
     })
     .select("id")
     .maybeSingle();
-  if (error) return { ok: false, error: error.message };
+  if (error) return { ok: false, error: logAndMask("admin/member:task", error, ADMIN_ACTION_FAILED) };
 
   try {
     await admin.from("admin_audit_log").insert({
@@ -127,7 +129,7 @@ export async function setMemberTaskStatus(
     .update({ status })
     .eq("id", taskId)
     .eq("member_id", memberId);
-  if (error) return { ok: false, error: error.message };
+  if (error) return { ok: false, error: logAndMask("admin/member:task", error, ADMIN_ACTION_FAILED) };
 
   try {
     await admin.from("admin_audit_log").insert({
@@ -172,7 +174,7 @@ export async function updateMemberTask(
     })
     .eq("id", taskId)
     .eq("member_id", memberId);
-  if (error) return { ok: false, error: error.message };
+  if (error) return { ok: false, error: logAndMask("admin/member:task", error, ADMIN_ACTION_FAILED) };
 
   try {
     await admin.from("admin_audit_log").insert({
@@ -209,7 +211,7 @@ export async function deleteMemberTask(
     .delete()
     .eq("id", taskId)
     .eq("member_id", memberId);
-  if (error) return { ok: false, error: error.message };
+  if (error) return { ok: false, error: logAndMask("admin/member:task", error, ADMIN_ACTION_FAILED) };
 
   try {
     await admin.from("admin_audit_log").insert({

@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { siteConfig } from "@/lib/site-config";
 import { formatDateLong as fmtDate } from "@/lib/format";
@@ -32,13 +33,17 @@ function money(c: number | null | undefined): string {
   return "$" + ((c ?? 0) / 100).toFixed(2);
 }
 
-function openPrint(html: string) {
+/** Opens the printable receipt. Returns false when the browser blocked the
+ *  pop-up, so the caller can say so in the page instead of in an alert() the
+ *  member dismisses and cannot read again. */
+function openPrint(html: string): boolean {
   const w = window.open("", "_blank");
-  if (!w) return alert("Please allow pop-ups to download your receipt.");
+  if (!w) return false;
   w.document.write(html);
   w.document.close();
   w.focus();
   setTimeout(() => w.print(), 400);
+  return true;
 }
 
 function buildReceiptHtml(data: ReceiptData): string {
@@ -118,9 +123,21 @@ export function ReceiptDownload({
   size?: "sm" | "default" | "lg";
   variant?: "primary" | "outline" | "ghost" | "accent";
 }) {
+  const [blocked, setBlocked] = useState(false);
   return (
-    <Button variant={variant} size={size} onClick={() => openPrint(buildReceiptHtml(receipt))}>
-      {label}
-    </Button>
+    <span className="inline-flex flex-col items-start gap-1">
+      <Button
+        variant={variant}
+        size={size}
+        onClick={() => setBlocked(!openPrint(buildReceiptHtml(receipt)))}
+      >
+        {label}
+      </Button>
+      {blocked && (
+        <span className="text-xs text-red-600" role="alert">
+          Your browser blocked the receipt window. Allow pop-ups for this site, then try again.
+        </span>
+      )}
+    </span>
   );
 }

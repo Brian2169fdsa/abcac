@@ -1,3 +1,14 @@
+// ── Why these now expect ADMIN_ACTION_FAILED ────────────────────────────────
+// These actions used to answer `{ ok: false, error: error.message }`, and the
+// admin console prints that string. A refused write therefore put raw Postgres
+// text ("new row for relation ... violates check constraint ...") in front of
+// staff. The actions now run the failure through logAndMask: the real detail
+// goes to the server log, and the caller gets one plain sentence. What matters
+// is still asserted — the action fails, nothing is audited, nothing is
+// revalidated — plus the new guarantee that the provider's words never travel
+// to the browser.
+import { ADMIN_ACTION_FAILED } from "@/lib/admin-action-error";
+
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { makeClient, type ResultFor, type QueryResult } from "./helpers/supabase-fake";
 
@@ -84,7 +95,7 @@ describe("sendMemberMessage", () => {
     const adminResult: ResultFor = (table, op): QueryResult =>
       table === "messages" && op === "insert" ? { error: { message: "nope" } } : { data: null };
     setup({ user: { id: "admin1" }, callerRole: "admin", adminResult });
-    expect(await sendMemberMessage("m1", "Hello", "x")).toEqual({ ok: false, error: "nope" });
+    expect(await sendMemberMessage("m1", "Hello", "x")).toEqual({ ok: false, error: ADMIN_ACTION_FAILED });
   });
 });
 
@@ -214,7 +225,7 @@ describe("changeMemberRole", () => {
     adminRef.current = makeClient({ id: "s1" }, () => ({ data: null }));
     expect(
       await changeMemberRole("m1", "admin", { confirmEscalation: true }),
-    ).toEqual({ ok: false, error: "guard denied" });
+    ).toEqual({ ok: false, error: ADMIN_ACTION_FAILED });
   });
 
   // ── Confirmation before granting write access (workstream O) ───────────────

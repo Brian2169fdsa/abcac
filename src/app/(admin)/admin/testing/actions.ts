@@ -5,6 +5,8 @@ import { isAdminRole } from "@/lib/auth/roles";
 import { sendEmail } from "@/lib/email";
 import { createSupabaseAdminClient, createSupabaseServerClient } from "@/lib/supabase/server";
 import { ensureNotification, examRegistrationNotification } from "@/lib/notification-events";
+import { logAndMask } from "@/lib/member-safe-error";
+import { ADMIN_ACTION_FAILED } from "@/lib/admin-action-error";
 import {
   canConfirmAzbbheApproval,
   canMarkExamPreRegistered,
@@ -14,6 +16,35 @@ import {
 
 type TestingDecision = "processing" | "pre_registered" | "on_hold" | "cancelled";
 type Result = { ok: true } | { ok: false; error: string };
+
+/**
+ * Best-effort admin_audit_log write — never blocks or fails the decision.
+ *
+ * updateTestingRequest has always written one; its three siblings did not, so
+ * confirming an AZBBHE letter, attaching one, and recording a pass/fail exam
+ * score all changed a member's permanent record with no trail, while the status
+ * change next to them was logged. On the Audit Log page that reads as though
+ * those decisions never happened.
+ */
+async function audit(
+  admin: ReturnType<typeof createSupabaseAdminClient>,
+  adminId: string,
+  action: string,
+  id: string,
+  details: Record<string, unknown>,
+): Promise<void> {
+  try {
+    await admin.from("admin_audit_log").insert({
+      admin_id: adminId,
+      action,
+      target_table: "testing_requests",
+      target_id: id,
+      details,
+    });
+  } catch {
+    /* best-effort */
+  }
+}
 
 async function adminIdentity() {
   const sb = createSupabaseServerClient();
@@ -50,7 +81,7 @@ export async function updateTestingRequest(id: string, status: TestingDecision, 
   if (smtCandidateId.trim()) patch.smt_candidate_id = smtCandidateId.trim();
   if (status === "pre_registered") patch.preregistered_at = new Date().toISOString();
   const { error } = await admin.from("testing_requests").update(patch).eq("id", id);
-  if (error) return { ok: false, error: error.message };
+  if (error) return { ok: false, error: logAndMask("admin/testing:update", error, ADMIN_ACTION_FAILED) };
 
   // The member's in-app notification and the copy for the portal message +
   // email all come from one place (src/lib/notification-events.ts), and the
@@ -120,6 +151,10 @@ export async function confirmAzbbheApproval(id: string): Promise<Result> {
     .eq("id", id);
   if (error) return { ok: false, error: "Could not record the AZBBHE confirmation." };
 
+  await audit(admin, adminId, "testing_request_azbbhe_confirmed", id, {
+    azbbhe_reference: request.azbbhe_reference ?? null,
+  });
+
   revalidatePath(`/admin/testing/${id}`);
   return { ok: true };
 }
@@ -147,6 +182,13 @@ export async function attachAzbbheLetterForStaff(id: string, path: string, name:
     .update({ azbbhe_letter_path: path, azbbhe_letter_name: name.trim().slice(0, 255) || "AZBBHE approval letter", azbbhe_verified_at: null, azbbhe_verified_by: null })
     .eq("id", id);
   if (error) return { ok: false, error: "Could not attach the AZBBHE approval letter." };
+
+  // The file NAME, not the storage path: the path is a member-scoped location
+  // in a private bucket and the audit log is read by every admin.
+  await audit(admin, adminId, "testing_request_azbbhe_letter_attached", id, {
+    file_name: name.trim().slice(0, 255) || "AZBBHE approval letter",
+    reconfirmation_required: true,
+  });
 
   revalidatePath(`/admin/testing/${id}`);
   revalidatePath("/account/testing");
@@ -197,6 +239,12 @@ export async function recordExamResult(id: string, input: ExamResultInput): Prom
 
   const { error } = await admin.from("testing_requests").update(patch).eq("id", id);
   if (error) return { ok: false, error: "Could not save the exam result." };
+
+  await audit(admin, adminId, "testing_request_exam_result_recorded", id, {
+    exam_result: input.examResult,
+    exam_date: input.examDate,
+    score_report_attached: Boolean(input.scoreReportPath),
+  });
 
   const passed = input.examResult === "pass";
   await ensureNotification(

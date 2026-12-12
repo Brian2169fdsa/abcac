@@ -7,10 +7,11 @@ import { RenewalCertStatus } from "@/components/account/renewals-cert-status";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import {
   computeCompliance,
+  governingCredential,
   requirementLabel,
   requirementsFromSchedule,
+  standingNote,
   REQUIREMENT_PROVISIONAL_NOTE,
-  REQUIREMENT_UNSET_NOTE,
 } from "@/lib/ceu-compliance";
 import {
   CERT_SCHEDULE_SELECT,
@@ -64,11 +65,17 @@ export default async function RenewalsPage() {
   const __authUserId = await requireUserId();
 
   const [{ data: certsData }, { data: ceuData }, { data: scheduleData }] = await Promise.all([
+    // EVERY credential, not only the active ones. The "Active certifications"
+    // table below still shows only active rows, but CEU readiness must be
+    // scored against the credential that GOVERNS the member, and roughly 144 of
+    // the 260 live certifications are recorded expired — the legacy roster
+    // being invited in. Reading active-only told every one of those members
+    // that the requirement for a CAC "is not yet set", which is false, blames
+    // ABCAC, and sits on the page they opened in order to reinstate.
     supabase
       .from("certifications")
       .select("*")
-      .eq("member_id", __authUserId)
-      .eq("status", "active"),
+      .eq("member_id", __authUserId),
     supabase.from("ceu_records").select("*").eq("member_id", __authUserId),
     // Reference rules — read-only to any authenticated member. Degrade gracefully
     // if the table/rows are absent: a credential with no row reads as "requirement
@@ -78,11 +85,15 @@ export default async function RenewalsPage() {
       .select(CERT_SCHEDULE_SELECT),
   ]);
 
-  const certs: Cert[] = (certsData ?? []).sort((a, b) => {
-    const aDate = a.expiration_date ? new Date(a.expiration_date).getTime() : Infinity;
-    const bDate = b.expiration_date ? new Date(b.expiration_date).getTime() : Infinity;
-    return aDate - bDate;
-  });
+  const allCerts: Cert[] = (certsData ?? []) as Cert[];
+  // The table below is headed "Active certifications" and keeps that meaning.
+  const certs: Cert[] = allCerts
+    .filter((c) => c.status === "active")
+    .sort((a, b) => {
+      const aDate = a.expiration_date ? new Date(a.expiration_date).getTime() : Infinity;
+      const bDate = b.expiration_date ? new Date(b.expiration_date).getTime() : Infinity;
+      return aDate - bDate;
+    });
 
   const schedules: CertSchedule[] = (scheduleData as CertSchedule[]) ?? [];
 
@@ -91,10 +102,18 @@ export default async function RenewalsPage() {
   // cert_schedules row — the same row the CEU tracker and the admin Compliance
   // screen read. Where ABCAC has not set a requirement, this page says so
   // instead of scoring the member against the counselor 40/3/3.
-  const primaryCredential = certs[0]?.cert_type ?? null;
+  // WHICH credential governs, and which of the three member states this is,
+  // are decided by governingCredential() — the one definition, read by the
+  // dashboard, /account/ceus and /account/certification too. A second copy of
+  // the rule here would let this page and /account/ceus tell the same member
+  // two different things about the same credential.
+  const { credential: governing, standing } = governingCredential(allCerts);
+  const primaryCredential = governing?.cert_type ?? null;
   const primarySchedule = findScheduleFor(schedules, primaryCredential);
   const compliance = computeCompliance(ceuRecords, requirementsFromSchedule(primarySchedule));
   const unknown = compliance.status === "unknown";
+  /** The one state where "ABCAC has not published it yet" is actually true. */
+  const unsetForHolder = unknown && standing === "active";
 
   return (
     <>
@@ -109,7 +128,11 @@ export default async function RenewalsPage() {
         <div className="rounded-xl border border-line bg-surface p-6">
           <div className="flex items-center justify-between gap-4">
             <h2 className="font-display text-lg font-bold">CEU readiness for renewal</h2>
-            {unknown ? (
+            {standing === "none" ? (
+              <span className="inline-flex items-center rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-700">
+                No credential to renew yet
+              </span>
+            ) : unknown ? (
               <span className="inline-flex items-center rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-700">
                 Requirement not yet set
               </span>
@@ -123,12 +146,20 @@ export default async function RenewalsPage() {
               </span>
             )}
           </div>
-          {unknown && (
+          {unknown ? (
             <p className="mt-3 text-sm text-muted">
-              {REQUIREMENT_UNSET_NOTE} Your approved hours are listed below and will be scored as
-              soon as ABCAC publishes the requirement for {primaryCredential ?? "your credential"}.
+              {standingNote(standing)}
+              {unsetForHolder ? (
+                <>
+                  {" "}
+                  Your approved hours are listed below and will be scored as soon as ABCAC
+                  publishes the requirement for {primaryCredential ?? "your credential"}.
+                </>
+              ) : null}
             </p>
-          )}
+          ) : standing === "expired" ? (
+            <p className="mt-3 text-sm text-muted">{standingNote(standing)}</p>
+          ) : null}
           {!unknown && !compliance.requirementsConfirmed && (
             <p className="mt-3 text-sm text-muted">{REQUIREMENT_PROVISIONAL_NOTE}</p>
           )}
@@ -167,8 +198,9 @@ export default async function RenewalsPage() {
           </div>
           {/* Clinical Supervision only applies to credentials whose schedule
               asks for it (CCS: 6 hours). Shown when the row says so, or when
-              the row leaves it unset, never as a bare "0 / 0". */}
-          {compliance.requiredClinicalSupervision !== 0 && (
+              the row leaves it unset, never as a bare "0 / 0" and never to
+              someone with no credential on file (same gate as /account/ceus). */}
+          {compliance.requiredClinicalSupervision !== 0 && standing !== "none" && (
             <div className="mt-4 border-t border-line pt-4">
               <div className="text-sm text-muted">Clinical Supervision</div>
               <div className="mt-1 font-display text-2xl font-bold text-ink">
@@ -197,14 +229,42 @@ export default async function RenewalsPage() {
           <h2 className="mb-3 font-display text-lg font-bold">Active certifications</h2>
           {certs.length === 0 ? (
             <div className="rounded-xl border border-line bg-surface p-8 text-center">
-              <p className="text-muted">You have no active certifications at this time.</p>
-              <p className="mt-2 text-sm text-muted">
-                Ready to get certified?{" "}
-                <Link href="/account/apply" className="font-semibold text-brand hover:underline">
-                  Start an application
-                </Link>
-                .
-              </p>
+              {/* A lapsed holder also has no ACTIVE certification, but telling
+                  them to start an initial application contradicts
+                  /account/certification, which pre-selects recertification to
+                  reinstate. Roughly 144 of the 260 live certifications are
+                  recorded expired, so this is the common case, not the edge. */}
+              {standing === "expired" ? (
+                <>
+                  <p className="text-muted">
+                    Your {primaryCredential ?? "ABCAC credential"} has expired
+                    {governing?.expiration_date ? ` (${fmt(governing.expiration_date)})` : ""}, so
+                    there is nothing in the renewal window right now.
+                  </p>
+                  <p className="mt-2 text-sm text-muted">
+                    Recertification reinstates it — you do not need a new initial application.
+                    ABCAC will confirm any additional reinstatement steps for your credential.{" "}
+                    <Link
+                      href="/account/certification"
+                      className="font-semibold text-brand hover:underline"
+                    >
+                      Start recertification
+                    </Link>
+                    .
+                  </p>
+                </>
+              ) : (
+                <>
+                  <p className="text-muted">You have no active certifications at this time.</p>
+                  <p className="mt-2 text-sm text-muted">
+                    Ready to get certified?{" "}
+                    <Link href="/account/apply" className="font-semibold text-brand hover:underline">
+                      Start an application
+                    </Link>
+                    .
+                  </p>
+                </>
+              )}
             </div>
           ) : (
             <>

@@ -8,8 +8,13 @@ import { Button } from "@/components/ui/button";
 import { decideVerification } from "@/app/(admin)/admin/requests/decide-verification";
 import { decideRequest } from "@/app/(admin)/admin/requests/decide-request";
 import { logAndMask } from "@/lib/member-safe-error";
+import { adminActionMessage } from "@/lib/admin-action-error";
 
-const UPDATE_FAILED = "That change could not be saved. Please try again, and contact ABCAC if it keeps happening.";
+// Staff-facing copy. Names the operation, never the table, column, constraint
+// or error code — staff forward screenshots to the administrator. The provider
+// detail goes to the browser console via logAndMask.
+const UPDATE_FAILED =
+  "This request could not be updated. Please try again, and contact ABCAC if it keeps happening.";
 
 // Approve/deny a member request (name change, verification, reciprocity).
 //
@@ -29,6 +34,17 @@ const SERVER_DECISION = new Set(["name_change_requests", "reciprocity_requests"]
 function RequestReviewActionsControl({ table, id, status }: { table: string; id: string; status: string | null }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
+  // Cleared at the start of every attempt, so a successful retry does not leave
+  // a stale failure under the buttons.
+  const [notice, setNotice] = useState<string | null>(null);
+
+  /** Buttons plus the inline notice, so every branch below reports failures the same way. */
+  const shell = (controls: React.ReactNode) => (
+    <div className="flex flex-col gap-1">
+      <div className="flex gap-2">{controls}</div>
+      {notice && <p className="text-xs text-red-600">{notice}</p>}
+    </div>
+  );
 
   // ─── Name change + reciprocity: admin-gated server decision (write + audit + email) ───
   if (SERVER_DECISION.has(table)) {
@@ -39,32 +55,40 @@ function RequestReviewActionsControl({ table, id, status }: { table: string; id:
         note = entered.trim() || undefined;
       }
       setBusy(true);
+      setNotice(null);
       try {
         const res = await decideRequest(table, id, decision, note);
-        if (!res.ok) { alert("Update failed: " + res.error); return; }
+        // decideRequest returns either a machine token (forbidden, bad_request)
+        // or a sentence it wrote for staff; adminActionMessage turns the first
+        // into English and passes the second through. It never returns provider
+        // text — the action masks that itself.
+        if (!res.ok) { setNotice(adminActionMessage(res.error)); return; }
         router.refresh();
       } finally {
         setBusy(false);
       }
     };
     if (status === "pending" || status == null) {
-      return (
-        <div className="flex gap-2">
+      return shell(
+        <>
           <Button size="sm" onClick={() => decide("approve")} disabled={busy}>Approve</Button>
           <Button size="sm" variant="outline" onClick={() => decide("deny")} disabled={busy}>Deny</Button>
-        </div>
+        </>,
       );
     }
-    return <Button size="sm" variant="ghost" onClick={() => decide("reopen")} disabled={busy}>Reopen</Button>;
+    return shell(
+      <Button size="sm" variant="ghost" onClick={() => decide("reopen")} disabled={busy}>Reopen</Button>,
+    );
   }
 
   // ─── Verification: one-click decision via admin-gated server action ───
   if (table === "verification_requests") {
     const decide = async (result: "verified" | "not_verified") => {
       setBusy(true);
+      setNotice(null);
       try {
         const res = await decideVerification(id, result);
-        if (!res.ok) { alert("Update failed: " + res.error); return; }
+        if (!res.ok) { setNotice(adminActionMessage(res.error)); return; }
         router.refresh();
       } finally {
         setBusy(false);
@@ -73,13 +97,14 @@ function RequestReviewActionsControl({ table, id, status }: { table: string; id:
 
     const reopen = async () => {
       setBusy(true);
+      setNotice(null);
       try {
         const supabase = createSupabaseBrowserClient();
         const { error } = await supabase
           .from("verification_requests")
           .update({ status: "pending", completed_at: null, verification_result: null, verified_at: null })
           .eq("id", id);
-        if (error) { alert(logAndMask("admin-request-review", error, UPDATE_FAILED)); return; }
+        if (error) { setNotice(logAndMask("admin-request-reopen", error, UPDATE_FAILED)); return; }
         router.refresh();
       } finally {
         setBusy(false);
@@ -87,26 +112,27 @@ function RequestReviewActionsControl({ table, id, status }: { table: string; id:
     };
 
     if (status === "pending") {
-      return (
-        <div className="flex gap-2">
+      return shell(
+        <>
           <Button size="sm" onClick={() => decide("verified")} disabled={busy}>Verified</Button>
           <Button size="sm" variant="outline" onClick={() => decide("not_verified")} disabled={busy}>Not Verified</Button>
-        </div>
+        </>,
       );
     }
-    return <Button size="sm" variant="ghost" onClick={reopen} disabled={busy}>Reopen</Button>;
+    return shell(<Button size="sm" variant="ghost" onClick={reopen} disabled={busy}>Reopen</Button>);
   }
 
   // ─── All other request tables: generic Complete/Reject ───
   async function set(next: string) {
     setBusy(true);
+    setNotice(null);
     try {
       const supabase = createSupabaseBrowserClient();
       const patch: Record<string, unknown> = { status: next };
       // All non-verification request tables track the review time via reviewed_at.
       patch.reviewed_at = next === "pending" ? null : new Date().toISOString();
       const { error } = await supabase.from(table).update(patch).eq("id", id);
-      if (error) { alert(logAndMask("admin-request-review", error, UPDATE_FAILED)); return; }
+      if (error) { setNotice(logAndMask("admin-request-review", error, UPDATE_FAILED)); return; }
       try {
         const { data: { user } } = await supabase.auth.getUser();
         await supabase.from("admin_audit_log").insert({
@@ -124,14 +150,14 @@ function RequestReviewActionsControl({ table, id, status }: { table: string; id:
   }
 
   if (status === "pending") {
-    return (
-      <div className="flex gap-2">
+    return shell(
+      <>
         <Button size="sm" onClick={() => set("completed")} disabled={busy}>Complete</Button>
         <Button size="sm" variant="outline" onClick={() => set("rejected")} disabled={busy}>Reject</Button>
-      </div>
+      </>,
     );
   }
-  return <Button size="sm" variant="ghost" onClick={() => set("pending")} disabled={busy}>Reopen</Button>;
+  return shell(<Button size="sm" variant="ghost" onClick={() => set("pending")} disabled={busy}>Reopen</Button>);
 }
 
 /**

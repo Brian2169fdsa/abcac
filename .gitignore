@@ -13,3 +13,7 @@ npm-debug.log*
 
 # Claude Code local state (agent worktrees, local settings)
 .claude/
+
+# Build caches an agent pointed at a path inside the repo. Never committed:
+# a webpack cache pack can exceed GitHub's 100MB file limit on its own.
+/tmp/
