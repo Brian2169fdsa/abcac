@@ -309,3 +309,96 @@ export function computeCompliance(
     inServiceMax: requirements.inServiceMax,
   };
 }
+
+// ── Which of the member's credentials the requirement is read from ───────────
+//
+// WORKSTREAM I, part two. Every CEU surface picked its schedule row the same
+// way: the soonest-expiring credential whose `status` is "active". That is
+// right for a current holder and wrong for the two states ABCAC actually has
+// most of. Of the 260 live certifications roughly 144 are recorded EXPIRED —
+// the legacy roster now being invited into the portal — and those members were
+// shown "ABCAC has not published this requirement yet" for a CAC, whose
+// schedule has been published for years. The sentence is false, it tells the
+// member to wait for ABCAC, and reinstating is exactly the thing they came to
+// the portal to do.
+//
+// And a member with NO credential at all got the same sentence, which is also
+// false: nothing is unpublished, they simply have nothing to renew yet.
+//
+// So the choice of row and the member's standing are decided HERE, once, and
+// every surface reads both from this function. A revoked credential is never
+// governing — its requirement is not the member's to meet.
+export type CredentialStanding = "none" | "active" | "expired";
+
+/** The fields this module needs off a `certifications` row. */
+export interface CredentialLike {
+  cert_type?: string | null;
+  status?: string | null;
+  expiration_date?: string | null;
+}
+
+export interface GoverningCredential {
+  /** The credential whose cert_schedules row sets the requirement, or null. */
+  credential: CredentialLike | null;
+  /** Which of the three member states this is — drives the on-screen copy. */
+  standing: CredentialStanding;
+}
+
+/** Credentials that can never set a renewal requirement for their holder. */
+const NON_GOVERNING_STATUSES = new Set(["revoked"]);
+
+function expiryTime(c: CredentialLike): number {
+  const value = c.expiration_date;
+  if (!value) return Number.NaN;
+  const time = new Date(value.length <= 10 ? `${value}T00:00:00Z` : value).getTime();
+  return Number.isNaN(time) ? Number.NaN : time;
+}
+
+/** Soonest-expiring first; a credential with no expiration date sorts last. */
+function bySoonestExpiry(a: CredentialLike, b: CredentialLike): number {
+  const aT = expiryTime(a);
+  const bT = expiryTime(b);
+  return (Number.isNaN(aT) ? Infinity : aT) - (Number.isNaN(bT) ? Infinity : bT);
+}
+
+/**
+ * Pick the credential whose CE schedule governs this member, and say which of
+ * the three member states they are in.
+ *
+ * - An ACTIVE credential governs; where there are several, the soonest-expiring
+ *   one does (that is the next renewal the member has to be ready for).
+ * - With no active credential, the most recently expired one still governs:
+ *   ABCAC has published its schedule, so the member can see what reinstating
+ *   costs them instead of a sentence blaming ABCAC.
+ * - With nothing on file, nothing governs and the caller must say so — not
+ *   "requirement not published".
+ */
+export function governingCredential(certs: CredentialLike[]): GoverningCredential {
+  const usable = certs.filter(
+    (c) => c && !NON_GOVERNING_STATUSES.has(String(c.status ?? "").toLowerCase()),
+  );
+  const active = usable.filter((c) => c.status === "active");
+  if (active.length > 0) {
+    return { credential: active.slice().sort(bySoonestExpiry)[0], standing: "active" };
+  }
+  // Most recently expired first: their latest credential, not their first.
+  const former = usable.slice().sort(bySoonestExpiry).reverse();
+  if (former.length > 0) return { credential: former[0], standing: "expired" };
+  return { credential: null, standing: "none" };
+}
+
+/**
+ * The sentence to print in place of a progress figure, by member standing.
+ * `REQUIREMENT_UNSET_NOTE` is only correct for a member who HOLDS a credential
+ * whose requirement ABCAC has not set; the other two states need their own
+ * sentence, and this is the one place they are written.
+ */
+export function standingNote(standing: CredentialStanding): string {
+  if (standing === "none") {
+    return "You do not hold an ABCAC credential yet, so there is no renewal requirement to track. Hours you log now are kept on your record and count once your credential is issued.";
+  }
+  if (standing === "expired") {
+    return "Your ABCAC credential has expired. The hours below are measured against the schedule for the credential you held, so you can see what reinstating it needs.";
+  }
+  return REQUIREMENT_UNSET_NOTE;
+}

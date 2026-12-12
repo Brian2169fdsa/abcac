@@ -12,6 +12,13 @@ import { PlatformBadge } from "./badges";
 import { AiNotice } from "./ai-notice";
 import { ContentTabs } from "./content-tabs";
 import { PlannerButton } from "./planner-button";
+import {
+  CONTENT_LOAD_ERROR,
+  CONTENT_NOT_SET_UP_BODY,
+  CONTENT_NOT_SET_UP_TITLE,
+  isMissingTable,
+} from "@/lib/content/setup-state";
+import { logAndMask } from "@/lib/member-safe-error";
 
 export const dynamic = "force-dynamic";
 
@@ -103,10 +110,16 @@ export default async function AdminContentCalendar({
       ) : null}
 
       {error ? (
-        <p className="mb-6 rounded-xl border border-accent/30 bg-accent/[0.06] px-4 py-3 text-sm font-semibold text-accent">
-          Could not load the calendar: {error.message}
-          {/* Most likely cause: migrations 070-072 have not been applied yet. */}
-        </p>
+        isMissingTable(error.message) ? (
+          <div className="mb-6 rounded-xl border border-line bg-surface px-4 py-3 text-sm">
+            <p className="font-semibold text-ink">{CONTENT_NOT_SET_UP_TITLE}</p>
+            <p className="mt-1 text-muted">{CONTENT_NOT_SET_UP_BODY}</p>
+          </div>
+        ) : (
+          <p className="mb-6 rounded-xl border border-accent/30 bg-accent/[0.06] px-4 py-3 text-sm font-semibold text-accent">
+            {logAndMask("admin/content:calendar", error, CONTENT_LOAD_ERROR)}
+          </p>
+        )
       ) : null}
 
       <div className="mb-8 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">

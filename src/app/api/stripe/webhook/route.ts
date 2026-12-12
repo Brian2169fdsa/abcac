@@ -6,6 +6,8 @@ import { pushTaskToClickUp } from "@/lib/clickup";
 import { sendEmail } from "@/lib/email";
 import { siteConfig } from "@/lib/site-config";
 import { RECORD_TABLE_BY_FORM_TYPE, isStampableTable } from "@/lib/payment-linkage";
+import { ensureNotification } from "@/lib/notification-events";
+import { applicationFeeNotification, examPaymentNotification } from "@/lib/payment-notifications";
 
 // Stripe requires the raw request body to verify the signature.
 export const runtime = "nodejs";
@@ -335,13 +337,19 @@ async function handleCheckoutCompleted(admin: Admin, event: Stripe.Event): Promi
         priority: "high",
         adminUrl: `${process.env.NEXT_PUBLIC_SITE_URL ?? ""}/admin/testing/${testingRequestId}`,
       });
-      await admin.from("notifications").insert({
-        member_id: memberId,
-        category: "application",
-        title: "Exam registration payment received",
-        body: "ABCAC received your payment and your request is ready for staff pre-registration with SMT.",
-        link: "/account/testing",
-      });
+      // Through ensureNotification, never a bare insert: Stripe can deliver
+      // checkout.session.completed and checkout.session.async_payment_succeeded
+      // for the SAME session (and a redelivery is only stopped by the payments
+      // insert, which a partially-failed first run has already written), so a
+      // direct insert here is how a member ends up with the same "payment
+      // received" notice twice. The title carries the request's reference so
+      // two seats paid for inside the de-dupe window stay two notifications —
+      // see src/lib/payment-notifications.ts.
+      await ensureNotification(
+        admin,
+        examPaymentNotification({ memberId, testingRequestId, examCode: meta.exam_code }),
+        "webhook:testing-payment",
+      );
     } catch (err) {
       console.error("testing request payment reconciliation skipped:", err);
     }
@@ -396,13 +404,11 @@ async function handleCheckoutCompleted(admin: Admin, event: Stripe.Event): Promi
         .eq("id", applicationId)
         .eq("member_id", memberId)
         .eq("status", "submitted");
-      await admin.from("notifications").insert({
-        member_id: memberId,
-        category: "application",
-        title: "Application fee received",
-        body: "ABCAC received your application fee. Your packet is now in the review queue.",
-        link: "/account/applications",
-      });
+      await ensureNotification(
+        admin,
+        applicationFeeNotification({ memberId, applicationId, productName: meta.product_name }),
+        "webhook:application-fee",
+      );
     } catch (err) {
       console.error("application fee reconciliation skipped:", err);
     }

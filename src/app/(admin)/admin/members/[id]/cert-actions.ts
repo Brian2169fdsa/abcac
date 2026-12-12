@@ -5,6 +5,8 @@ import { createSupabaseServerClient, createSupabaseAdminClient } from "@/lib/sup
 import { isAdminRole } from "@/lib/auth/roles";
 import { applyCertSyncPlan } from "@/lib/automation/workflows/cert-sync-apply";
 import { REVOKE_REASON_MAX } from "@/lib/cert-revocation";
+import { logAndMask } from "@/lib/member-safe-error";
+import { ADMIN_ACTION_FAILED } from "@/lib/admin-action-error";
 
 // Certification lifecycle actions for the member-detail page. Closes parity gap
 // B5: admins can ISSUE a cert (issue-cert-form) but previously could not
@@ -97,7 +99,7 @@ export async function updateCertification(
     .update(patch)
     .eq("id", id)
     .eq("member_id", memberId);
-  if (error) return { ok: false, error: error.message };
+  if (error) return { ok: false, error: logAndMask("admin/member:certification", error, ADMIN_ACTION_FAILED) };
 
   try {
     await admin.from("admin_audit_log").insert({
@@ -150,7 +152,7 @@ export async function setCertStatus(
     .update({ status })
     .eq("id", id)
     .eq("member_id", memberId);
-  if (error) return { ok: false, error: error.message };
+  if (error) return { ok: false, error: logAndMask("admin/member:certification", error, ADMIN_ACTION_FAILED) };
 
   // Clearing the revocation stamp is a SECOND write on purpose. The three
   // columns arrive with migration 062, and PostgREST rejects a whole statement
@@ -232,7 +234,7 @@ export async function revokeCertification(
     })
     .eq("id", id)
     .eq("member_id", memberId);
-  if (error) return { ok: false, error: error.message };
+  if (error) return { ok: false, error: logAndMask("admin/member:certification", error, ADMIN_ACTION_FAILED) };
 
   try {
     await admin.from("admin_audit_log").insert({
@@ -271,7 +273,7 @@ export async function toggleCertSync(
     .update({ sync_enabled: enabled })
     .eq("id", id)
     .eq("member_id", memberId);
-  if (error) return { ok: false, error: error.message };
+  if (error) return { ok: false, error: logAndMask("admin/member:certification", error, ADMIN_ACTION_FAILED) };
 
   try {
     await admin.from("admin_audit_log").insert({

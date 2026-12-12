@@ -15,17 +15,25 @@ import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { getContentSettings } from "@/lib/content/settings";
 import { platformLabel, zonedDateTime } from "@/lib/content/display";
 import { ContentStatusBadge, PlatformBadge } from "./badges";
+import {
+  CONTENT_LOAD_ERROR,
+  CONTENT_NOT_SET_UP_BODY,
+  CONTENT_NOT_SET_UP_TITLE,
+  isMissingTable,
+} from "@/lib/content/setup-state";
+import { logAndMask } from "@/lib/member-safe-error";
 
 const UPCOMING = 6;
 const DAY_MS = 86_400_000;
 
 /**
- * Postgres 42P01 / PostgREST PGRST205 — the engine's migrations have not been
- * applied here yet. Exported so the "an unapplied migration must not take the
- * command center down" guarantee is covered by a test rather than just claimed.
+ * Re-exported from @/lib/content/setup-state, which is where the four
+ * /admin/content pages read it from too — one definition of "not installed
+ * yet", not five. Kept exported here because the guarantee that an unapplied
+ * migration must not take the command center down is covered by a test against
+ * this module.
  */
-export const isMissingTable = (message: string | undefined) =>
-  Boolean(message && /relation .* does not exist|could not find the table/i.test(message));
+export { isMissingTable };
 
 function Shell({ children, action }: { children: React.ReactNode; action?: React.ReactNode }) {
   return (
@@ -56,21 +64,18 @@ export async function ContentEnginePanel() {
       return (
         <Shell>
           <div className="px-5 py-5 text-sm">
-            <p className="font-semibold text-ink">Not set up on this database yet.</p>
-            <p className="mt-1 text-muted">
-              The content engine&apos;s tables come from migrations{" "}
-              <span className="font-mono text-xs">070</span>–
-              <span className="font-mono text-xs">072</span>. Once those are applied, this panel
-              shows what is going out next.
-            </p>
+            <p className="font-semibold text-ink">{CONTENT_NOT_SET_UP_TITLE}</p>
+            <p className="mt-1 text-muted">{CONTENT_NOT_SET_UP_BODY}</p>
           </div>
         </Shell>
       );
     }
+    // Any other failure: the Postgres text goes to the server log, never onto
+    // /admin, which is the first screen staff see.
     return (
       <Shell>
         <p className="px-5 py-5 text-sm font-semibold text-accent">
-          Could not load the content calendar: {upcoming.error.message}
+          {logAndMask("admin/content:panel", upcoming.error, CONTENT_LOAD_ERROR)}
         </p>
       </Shell>
     );

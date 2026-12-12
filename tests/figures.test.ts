@@ -5,6 +5,11 @@ import {
   countCredentialHolders,
   computeMemberFigures,
   isFabricatedPayment,
+  isRealPayment,
+  isRealStripeReference,
+  isUnidentifiedPayment,
+  paymentProvenance,
+  memberTotalPaidCents,
   countsTowardRevenue,
   computeRevenue,
   invoicesMarkedPaidCents,
@@ -126,26 +131,30 @@ describe("isFabricatedPayment", () => {
 });
 
 describe("countsTowardRevenue", () => {
-  it("counts a paid row", () => {
-    expect(countsTowardRevenue({ status: "paid" })).toBe(true);
+  it("counts a paid row Stripe can account for", () => {
+    expect(countsTowardRevenue({ status: "paid", stripe_session_id: "cs_live_syn1" })).toBe(true);
   });
 
   it("does not count anything that is not paid", () => {
     for (const status of ["unpaid", "refunded", "failed", "pending", "", null]) {
-      expect(countsTowardRevenue({ status })).toBe(false);
+      expect(countsTowardRevenue({ status, stripe_session_id: "cs_live_syn1" })).toBe(false);
     }
   });
 
   it("never counts a fabricated row, even when it says paid", () => {
     expect(countsTowardRevenue({ status: "paid", stripe_session_id: "cs_demo_1" })).toBe(false);
   });
+
+  it("never counts a paid row with no Stripe reference at all", () => {
+    expect(countsTowardRevenue({ status: "paid" })).toBe(false);
+  });
 });
 
 describe("computeRevenue", () => {
   it("sums paid rows", () => {
     const r = computeRevenue([
-      { amount_cents: 10000, status: "paid", created_at: "2026-06-01" },
-      { amount_cents: 2500, status: "paid", created_at: "2026-06-02" },
+      { amount_cents: 10000, status: "paid", created_at: "2026-06-01", stripe_session_id: "cs_live_syn1" },
+      { amount_cents: 2500, status: "paid", created_at: "2026-06-02", stripe_session_id: "cs_live_syn2" },
     ]);
     expect(r.grossCents).toBe(12500);
     expect(r.netCents).toBe(12500);
@@ -154,7 +163,13 @@ describe("computeRevenue", () => {
 
   it("SUBTRACTS REFUNDS — no surface used to do this", () => {
     const r = computeRevenue([
-      { amount_cents: 10000, amount_refunded_cents: 2500, status: "paid", created_at: "2026-06-01" },
+      {
+        amount_cents: 10000,
+        amount_refunded_cents: 2500,
+        status: "paid",
+        created_at: "2026-06-01",
+        stripe_session_id: "cs_live_syn1",
+      },
     ]);
     expect(r.grossCents).toBe(10000);
     expect(r.refundedCents).toBe(2500);
@@ -163,7 +178,13 @@ describe("computeRevenue", () => {
 
   it("gives a fully refunded row no weight", () => {
     const r = computeRevenue([
-      { amount_cents: 5000, amount_refunded_cents: 5000, status: "refunded", created_at: "2026-06-01" },
+      {
+        amount_cents: 5000,
+        amount_refunded_cents: 5000,
+        status: "refunded",
+        created_at: "2026-06-01",
+        stripe_session_id: "cs_live_syn1",
+      },
     ]);
     expect(r.netCents).toBe(0);
     expect(r.transactions).toBe(0);
@@ -171,7 +192,7 @@ describe("computeRevenue", () => {
 
   it("EXCLUDES fabricated rows and reports what it excluded", () => {
     const r = computeRevenue([
-      { amount_cents: 10000, status: "paid", created_at: "2026-06-01" },
+      { amount_cents: 10000, status: "paid", created_at: "2026-06-01", stripe_session_id: "cs_live_syn1" },
       { amount_cents: 8825, status: "paid", created_at: "2026-06-02", stripe_session_id: "cs_demo_1" },
     ]);
     expect(r.netCents).toBe(10000);
@@ -190,8 +211,8 @@ describe("computeRevenue", () => {
 
   it("ignores non-numeric and missing amounts instead of producing NaN", () => {
     const r = computeRevenue([
-      { amount_cents: null, status: "paid", created_at: "2026-06-01" },
-      { status: "paid", created_at: "2026-06-02" },
+      { amount_cents: null, status: "paid", created_at: "2026-06-01", stripe_session_id: "cs_live_syn1" },
+      { status: "paid", created_at: "2026-06-02", stripe_session_id: "cs_live_syn2" },
     ]);
     expect(r.netCents).toBe(0);
     expect(Number.isFinite(r.netCents)).toBe(true);
@@ -206,14 +227,16 @@ describe("computeRevenue", () => {
       transactions: 0,
       excludedFabricatedCount: 0,
       excludedFabricatedCents: 0,
+      excludedUnidentifiedCount: 0,
+      excludedUnidentifiedCents: 0,
     });
   });
 
   describe("with a period window", () => {
     const rows = [
-      { amount_cents: 1000, status: "paid", created_at: "2026-06-10T00:00:00Z" },
-      { amount_cents: 2000, status: "paid", created_at: "2026-05-10T00:00:00Z" },
-      { amount_cents: 4000, status: "paid", created_at: "2025-06-10T00:00:00Z" },
+      { amount_cents: 1000, status: "paid", created_at: "2026-06-10T00:00:00Z", stripe_session_id: "cs_live_syn1" },
+      { amount_cents: 2000, status: "paid", created_at: "2026-05-10T00:00:00Z", stripe_session_id: "cs_live_syn2" },
+      { amount_cents: 4000, status: "paid", created_at: "2025-06-10T00:00:00Z", stripe_session_id: "cs_live_syn3" },
     ];
 
     it("restricts to one month", () => {
@@ -227,11 +250,183 @@ describe("computeRevenue", () => {
     });
 
     it("excludes a row with no timestamp, which cannot be placed in a window", () => {
-      const undated = [{ amount_cents: 999, status: "paid", created_at: null }];
+      const undated = [
+        { amount_cents: 999, status: "paid", created_at: null, stripe_session_id: "cs_live_syn1" },
+      ];
       expect(computeRevenue(undated, inYear(2026)).netCents).toBe(0);
       // With no window it still counts: the figure is "all time".
       expect(computeRevenue(undated).netCents).toBe(999);
     });
+  });
+});
+
+// ── The predicate: a POSITIVE test for real money ────────────────────────────
+//
+// Every fixture here is synthetic: made-up ids, made-up amounts, no member
+// names or emails of any kind.
+
+describe("isRealStripeReference (the known-good grammar)", () => {
+  it("accepts every id shape a real writer actually produces", () => {
+    // Checkout — /api/stripe/webhook checkout.session.completed.
+    expect(isRealStripeReference("cs_live_syn1")).toBe(true);
+    expect(isRealStripeReference("cs_test_syn1")).toBe(true);
+    // Subscription renewal — invoice.paid stores the INVOICE id as the session.
+    expect(isRealStripeReference("in_syn1")).toBe(true);
+    // Pre-portal history import — charge ids, and its synthetic event id.
+    expect(isRealStripeReference("ch_syn1")).toBe(true);
+    expect(isRealStripeReference("py_syn1")).toBe(true);
+    expect(isRealStripeReference("stripe_history:ch_syn1")).toBe(true);
+    // Intents and events.
+    expect(isRealStripeReference("pi_syn1")).toBe(true);
+    expect(isRealStripeReference("evt_syn1")).toBe(true);
+  });
+
+  it("rejects the seeded demo marker and anything else fabricated", () => {
+    expect(isRealStripeReference("cs_demo_syn1")).toBe(false);
+    // The point of a positive test: a NEW flavour of fake needs no new rule.
+    expect(isRealStripeReference("cs_sample_syn1")).toBe(false);
+    expect(isRealStripeReference("seed-1")).toBe(false);
+    expect(isRealStripeReference("TEST")).toBe(false);
+    expect(isRealStripeReference("")).toBe(false);
+    expect(isRealStripeReference(null)).toBe(false);
+    expect(isRealStripeReference(12345)).toBe(false);
+  });
+});
+
+describe("paymentProvenance", () => {
+  it("is 'stripe' when any one id column vouches for the row", () => {
+    expect(paymentProvenance({ stripe_session_id: "cs_live_syn1" })).toBe("stripe");
+    // A subscription renewal: the session column holds an invoice id.
+    expect(paymentProvenance({ stripe_session_id: "in_syn1" })).toBe("stripe");
+    // An imported historical charge: session column holds the charge id.
+    expect(paymentProvenance({ stripe_session_id: "ch_syn1", stripe_charge_id: "ch_syn1" })).toBe("stripe");
+    // Only the event id was selected — still enough.
+    expect(paymentProvenance({ stripe_event_id: "evt_syn1" })).toBe("stripe");
+  });
+
+  it("is 'fabricated' when ids are present but none could come from Stripe", () => {
+    expect(paymentProvenance({ stripe_session_id: "cs_demo_syn1" })).toBe("fabricated");
+    expect(paymentProvenance({ stripe_session_id: "cs_sample_syn1" })).toBe("fabricated");
+    expect(paymentProvenance({ stripe_session_id: "cs_demo_syn1", stripe_event_id: "evt_demo_syn1" })).toBe(
+      "fabricated",
+    );
+  });
+
+  it("lets a seeder's marker in ANY id column condemn the whole row", () => {
+    // Without this, a fake stamped `evt_demo_…` would ride in on the `evt_`
+    // prefix. A real charge has no reason to carry a marker in any column.
+    expect(paymentProvenance({ stripe_session_id: "cs_live_syn1", stripe_event_id: "evt_demo_syn1" })).toBe(
+      "fabricated",
+    );
+  });
+
+  it("is 'unidentified' when the row carries no id at all", () => {
+    expect(paymentProvenance({})).toBe("unidentified");
+    expect(paymentProvenance({ stripe_session_id: null, stripe_event_id: "" })).toBe("unidentified");
+  });
+
+  it("tolerates casing and padding from the database", () => {
+    expect(paymentProvenance({ stripe_session_id: "  CS_LIVE_SYN1  " })).toBe("stripe");
+  });
+});
+
+describe("isRealPayment / isFabricatedPayment / isUnidentifiedPayment", () => {
+  const real = { stripe_session_id: "cs_live_syn1" };
+  const fake = { stripe_session_id: "cs_demo_syn1" };
+  const bare = {};
+
+  it("puts every row in exactly one bucket", () => {
+    expect([isRealPayment(real), isFabricatedPayment(real), isUnidentifiedPayment(real)]).toEqual([
+      true, false, false,
+    ]);
+    expect([isRealPayment(fake), isFabricatedPayment(fake), isUnidentifiedPayment(fake)]).toEqual([
+      false, true, false,
+    ]);
+    expect([isRealPayment(bare), isFabricatedPayment(bare), isUnidentifiedPayment(bare)]).toEqual([
+      false, false, true,
+    ]);
+  });
+});
+
+describe("computeRevenue holds out what it cannot attribute", () => {
+  // The mixed fixture every aggregate is pinned against: real money, the known
+  // seeded fake, a NEW flavour of fake, and a row with no reference at all.
+  const MIXED = [
+    { amount_cents: 15000, status: "paid", created_at: "2026-06-01", stripe_session_id: "cs_live_syn1" },
+    { amount_cents: 2500, status: "paid", created_at: "2026-06-02", stripe_session_id: "in_syn2" },
+    { amount_cents: 1000, status: "paid", created_at: "2026-06-03", stripe_session_id: "ch_syn3" },
+    { amount_cents: 8825, status: "paid", created_at: "2026-06-04", stripe_session_id: "cs_demo_syn4" },
+    { amount_cents: 4444, status: "paid", created_at: "2026-06-05", stripe_session_id: "cs_sample_syn5" },
+    { amount_cents: 777, status: "paid", created_at: "2026-06-06" },
+  ];
+
+  it("counts only the real rows", () => {
+    const r = computeRevenue(MIXED);
+    expect(r.netCents).toBe(15000 + 2500 + 1000);
+    expect(r.transactions).toBe(3);
+  });
+
+  it("reports both kinds of exclusion rather than hiding them", () => {
+    const r = computeRevenue(MIXED);
+    // Both fakes, the known marker and the new flavour.
+    expect(r.excludedFabricatedCount).toBe(2);
+    expect(r.excludedFabricatedCents).toBe(8825 + 4444);
+    // The row with no reference is held out under its own counter, not silently.
+    expect(r.excludedUnidentifiedCount).toBe(1);
+    expect(r.excludedUnidentifiedCents).toBe(777);
+  });
+
+  it("accounts for every paid cent as counted or explicitly excluded", () => {
+    const r = computeRevenue(MIXED);
+    const everyPaidCent = MIXED.reduce((s, p) => s + (p.amount_cents ?? 0), 0);
+    expect(r.grossCents + r.excludedFabricatedCents + r.excludedUnidentifiedCents).toBe(everyPaidCent);
+  });
+});
+
+describe("memberTotalPaidCents (one member's 'total paid')", () => {
+  it("never double-counts an invoice the member settled through the portal", () => {
+    // The webhook writes BOTH rows for a portal-paid invoice. Adding the two
+    // 'paid' totals — which both surfaces used to do — showed $300 for $150.
+    const total = memberTotalPaidCents({
+      payments: [{ amount_cents: 15000, status: "paid", stripe_session_id: "cs_live_syn1" }],
+      invoices: [{ amount_cents: 15000, status: "paid", stripe_session_id: "cs_live_syn1" }],
+    });
+    expect(total).toBe(15000);
+  });
+
+  it("adds an invoice marked paid by hand, which has no payment row behind it", () => {
+    const total = memberTotalPaidCents({
+      payments: [{ amount_cents: 15000, status: "paid", stripe_session_id: "cs_live_syn1" }],
+      invoices: [{ amount_cents: 5000, status: "paid" }], // office cheque
+    });
+    expect(total).toBe(20000);
+  });
+
+  it("excludes fabricated payments and nets refunds", () => {
+    const total = memberTotalPaidCents({
+      payments: [
+        { amount_cents: 15000, amount_refunded_cents: 2500, status: "paid", stripe_session_id: "cs_live_syn1" },
+        { amount_cents: 8825, status: "paid", stripe_session_id: "cs_demo_syn2" },
+      ],
+      invoices: [],
+    });
+    expect(total).toBe(12500);
+  });
+
+  it("ignores unpaid and voided invoices", () => {
+    expect(
+      memberTotalPaidCents({
+        payments: [],
+        invoices: [
+          { amount_cents: 9999, status: "unpaid" },
+          { amount_cents: 1111, status: "void" },
+        ],
+      }),
+    ).toBe(0);
+  });
+
+  it("is zero for a member with no money on record", () => {
+    expect(memberTotalPaidCents({ payments: [], invoices: [] })).toBe(0);
   });
 });
 

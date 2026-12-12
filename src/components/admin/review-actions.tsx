@@ -9,7 +9,12 @@ import { Button } from "@/components/ui/button";
 import { logAndMask } from "@/lib/member-safe-error";
 import { useCanWrite, ReadOnlyNotice } from "@/components/admin/admin-capabilities";
 
-const UPDATE_FAILED = "That change could not be saved. Please try again, and contact ABCAC if it keeps happening.";
+// Staff-facing copy. Names the operation, never the table, column, constraint
+// or error code: staff forward screenshots to the administrator, and a
+// constraint string in one is noise at best. The real detail goes to the
+// browser console via logAndMask.
+const UPDATE_FAILED =
+  "This review could not be updated. Please try again, and contact ABCAC if it keeps happening.";
 
 // Approve/reject for documents and ceu_records.
 //
@@ -44,9 +49,13 @@ function ReviewActionsControl({
 }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
 
   async function set(next: string) {
     setBusy(true);
+    // Clear the previous failure, so a successful retry does not leave a stale
+    // error sitting under the buttons.
+    setNotice(null);
     try {
       const supabase = createSupabaseBrowserClient();
       let reason: string | null = null;
@@ -60,12 +69,15 @@ function ReviewActionsControl({
           decision: next as DocumentDecision,
           reason,
         });
-        if (!result.ok) { alert("Update failed: " + (result.error ?? "unknown error")); return; }
+        // decideDocument returns describeError(error) — the raw provider
+        // sentence. It is useful in the console and never safe on screen, so
+        // the UI is the boundary that masks it.
+        if (!result.ok) { setNotice(logAndMask("admin-review-document", result.error, UPDATE_FAILED)); return; }
       } else {
         const patch: Record<string, unknown> = { status: next, reviewed_at: new Date().toISOString() };
         if (next === "rejected") patch.admin_notes = reason;
         const { error } = await supabase.from(table).update(patch).eq("id", id);
-        if (error) { alert(logAndMask("admin-review-action", error, UPDATE_FAILED)); return; }
+        if (error) { setNotice(logAndMask("admin-review-ceu", error, UPDATE_FAILED)); return; }
         // CEU decisions get the same one-write treatment as documents.
         await ensureNotification(
           supabase,
@@ -89,15 +101,21 @@ function ReviewActionsControl({
     }
   }
 
-  if (status === "pending") {
-    return (
-      <div className="flex gap-2">
-        <Button size="sm" variant="primary" onClick={() => set("approved")} disabled={busy}>Approve</Button>
-        <Button size="sm" variant="outline" onClick={() => set("rejected")} disabled={busy}>Reject</Button>
-      </div>
-    );
-  }
-  return <Button size="sm" variant="ghost" onClick={() => set("pending")} disabled={busy}>Reopen</Button>;
+  return (
+    <div className="flex flex-col gap-1">
+      {status === "pending" ? (
+        <div className="flex gap-2">
+          <Button size="sm" variant="primary" onClick={() => set("approved")} disabled={busy}>Approve</Button>
+          <Button size="sm" variant="outline" onClick={() => set("rejected")} disabled={busy}>Reject</Button>
+        </div>
+      ) : (
+        <div className="flex gap-2">
+          <Button size="sm" variant="ghost" onClick={() => set("pending")} disabled={busy}>Reopen</Button>
+        </div>
+      )}
+      {notice && <p className="text-xs text-red-600">{notice}</p>}
+    </div>
+  );
 }
 
 /**

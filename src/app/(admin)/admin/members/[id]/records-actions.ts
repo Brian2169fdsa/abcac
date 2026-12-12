@@ -3,6 +3,8 @@
 import { revalidatePath } from "next/cache";
 import { createSupabaseServerClient, createSupabaseAdminClient } from "@/lib/supabase/server";
 import { isAdminRole } from "@/lib/auth/roles";
+import { logAndMask } from "@/lib/member-safe-error";
+import { ADMIN_ACTION_FAILED } from "@/lib/admin-action-error";
 
 // Admin management of a member's employment history and "other certifications".
 // Closes parity gap B3 (the admin view was previously read-only). Each action
@@ -91,7 +93,7 @@ export async function upsertEmployment(
       .eq("member_id", memberId)
       .select("id")
       .maybeSingle();
-    if (error) return { ok: false, error: error.message };
+    if (error) return { ok: false, error: logAndMask("admin/member:records", error, ADMIN_ACTION_FAILED) };
     if (!data) return { ok: false, error: "not_found" };
     await audit(admin, caller.userId, "employment_updated", "employment_records", data.id, {
       member_id: memberId,
@@ -106,7 +108,7 @@ export async function upsertEmployment(
     .insert({ member_id: memberId, ...fields })
     .select("id")
     .single();
-  if (error) return { ok: false, error: error.message };
+  if (error) return { ok: false, error: logAndMask("admin/member:records", error, ADMIN_ACTION_FAILED) };
   await audit(admin, caller.userId, "employment_created", "employment_records", data.id, {
     member_id: memberId,
     ...fields,
@@ -132,7 +134,7 @@ export async function deleteEmployment(
     .delete()
     .eq("id", id)
     .eq("member_id", memberId);
-  if (error) return { ok: false, error: error.message };
+  if (error) return { ok: false, error: logAndMask("admin/member:records", error, ADMIN_ACTION_FAILED) };
 
   await audit(admin, caller.userId, "employment_deleted", "employment_records", id, {
     member_id: memberId,
@@ -189,7 +191,7 @@ export async function upsertOtherCert(
       .eq("member_id", memberId)
       .select("id")
       .maybeSingle();
-    if (error) return { ok: false, error: error.message };
+    if (error) return { ok: false, error: logAndMask("admin/member:records", error, ADMIN_ACTION_FAILED) };
     if (!data) return { ok: false, error: "not_found" };
     await audit(admin, caller.userId, "other_cert_updated", "other_certifications", data.id, {
       member_id: memberId,
@@ -204,7 +206,7 @@ export async function upsertOtherCert(
     .insert({ member_id: memberId, ...fields })
     .select("id")
     .single();
-  if (error) return { ok: false, error: error.message };
+  if (error) return { ok: false, error: logAndMask("admin/member:records", error, ADMIN_ACTION_FAILED) };
   await audit(admin, caller.userId, "other_cert_created", "other_certifications", data.id, {
     member_id: memberId,
     ...fields,
@@ -230,7 +232,7 @@ export async function deleteOtherCert(
     .delete()
     .eq("id", id)
     .eq("member_id", memberId);
-  if (error) return { ok: false, error: error.message };
+  if (error) return { ok: false, error: logAndMask("admin/member:records", error, ADMIN_ACTION_FAILED) };
 
   await audit(admin, caller.userId, "other_cert_deleted", "other_certifications", id, {
     member_id: memberId,

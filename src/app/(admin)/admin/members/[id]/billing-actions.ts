@@ -3,6 +3,10 @@
 import { revalidatePath } from "next/cache";
 import { createSupabaseServerClient, createSupabaseAdminClient } from "@/lib/supabase/server";
 import { isAdminRole } from "@/lib/auth/roles";
+// The closed-out invoice statuses — one definition, shared with
+// /api/stripe/invoice-checkout (which refuses a Checkout session for them) and
+// /account/invoices (which does not offer a Pay Now button for them).
+import { isNonPayableInvoiceStatus } from "@/lib/invoice-payability";
 
 // Member-detail billing + review actions — closes parity gaps B6 (invoice
 // admin controls), B7 (application review fields) and B8 (document deletion).
@@ -19,27 +23,6 @@ const MEMBER_PAGE = (memberId: string) => `/admin/members/${memberId}`;
 const INVOICE_STATUSES = ["paid", "unpaid", "void"] as const;
 type InvoiceStatus = (typeof INVOICE_STATUSES)[number];
 
-/**
- * Invoice statuses that are closed out and must never be charged or re-priced.
- * `public.invoices.status` is free-text TEXT (001_initial_schema), so every
- * spelling the codebase recognises is covered — this control writes "void",
- * while /account/invoices and the status chip also tolerate
- * voided/canceled/cancelled, and "refunded" is a documented invoice state
- * (src/lib/renewals.ts). Mirrors the identical set in
- * src/app/api/stripe/invoice-checkout/route.ts, which refuses a Checkout
- * session for the same statuses.
- */
-const NON_PAYABLE_INVOICE_STATUSES = new Set([
-  "void",
-  "voided",
-  "canceled",
-  "cancelled",
-  "refunded",
-]);
-
-function isNonPayableInvoiceStatus(status: unknown): boolean {
-  return NON_PAYABLE_INVOICE_STATUSES.has(String(status ?? "").trim().toLowerCase());
-}
 
 /**
  * Read an invoice's current status, scoped by id AND member_id. Returns

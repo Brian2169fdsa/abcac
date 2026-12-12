@@ -1,0 +1,78 @@
+"use client";
+
+import { useState } from "react";
+import { Loader2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { formatPrice, getProductBySlug } from "@/lib/catalog";
+import { PAYMENTS_PAUSED_TITLE, paymentsEnabled } from "@/lib/feature-flags";
+
+/** Catalog slug for the IC&RC transfer fee, as src/lib/portal-routing.ts names it. */
+const RECIPROCITY_SLUG = "icrc-reciprocity-transfer";
+
+/**
+ * Resume payment of the IC&RC transfer fee on an existing reciprocity request.
+ *
+ * ReciprocityForm (src/components/portal-forms.tsx) saves the request FIRST and
+ * then starts Checkout, and on any failure — a transient error, payments
+ * paused, an unseeded price — it falls back to "ABCAC will invoice you the $150
+ * transfer fee" and refreshes the page. Cancelling at Stripe lands the member
+ * back on /account/requests the same way. In both cases the request sat in the
+ * history list reading "Awaiting payment" with NO way to pay it: unlike
+ * /account/testing ("Complete payment") and /account/certification-sync ("Pay …
+ * securely"), the reciprocity fee had no resume path anywhere in the portal, so
+ * a member who got that far could only wait for staff to invoice them by hand.
+ *
+ * The amount is read from the catalog — the same source of truth Stripe prices
+ * off — rather than typed here, so the button can never quote a stale fee.
+ */
+export function ReciprocityPayButton({ requestId }: { requestId: string }) {
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const product = getProductBySlug(RECIPROCITY_SLUG);
+  const label = product ? `Pay ${formatPrice(product)} fee` : "Pay transfer fee";
+
+  if (!paymentsEnabled) {
+    return (
+      <span
+        className="inline-flex items-center rounded-full bg-amber-100 px-2.5 py-1 text-xs font-semibold text-amber-800"
+        title="Pay by check or money order until online payment opens."
+      >
+        {PAYMENTS_PAUSED_TITLE}
+      </span>
+    );
+  }
+
+  async function pay() {
+    setLoading(true);
+    setError(null);
+    try {
+      const response = await fetch("/api/stripe/checkout", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ slug: RECIPROCITY_SLUG, reciprocityRequestId: requestId }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (response.ok && data?.url) {
+        window.location.href = data.url as string;
+        return;
+      }
+      setError(
+        data?.error === "already_paid"
+          ? "This fee is already paid — refresh the page."
+          : "Payment could not start. Contact ABCAC and we will invoice this fee.",
+      );
+    } catch {
+      setError("Payment could not start. Contact ABCAC and we will invoice this fee.");
+    }
+    setLoading(false);
+  }
+
+  return (
+    <span className="inline-flex flex-col items-end gap-1">
+      <Button size="sm" variant="accent" onClick={pay} disabled={loading}>
+        {loading ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : label}
+      </Button>
+      {error && <span className="text-xs text-red-600">{error}</span>}
+    </span>
+  );
+}

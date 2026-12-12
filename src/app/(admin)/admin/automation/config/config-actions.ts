@@ -3,6 +3,8 @@
 import { revalidatePath } from "next/cache";
 import { createSupabaseServerClient, createSupabaseAdminClient } from "@/lib/supabase/server";
 import { isAdminRole, isSuperadminRole } from "@/lib/auth/roles";
+import { logAndMask } from "@/lib/member-safe-error";
+import { ADMIN_ACTION_FAILED } from "@/lib/admin-action-error";
 
 // Admin "automation CONFIG" actions: per-workflow kill switches + thresholds and
 // a global pause. Every action RE-CHECKS the caller's portal_role server-side on
@@ -62,7 +64,7 @@ export async function setWorkflowEnabled(
       updated_by: caller.userId,
     })
     .eq("workflow", workflow);
-  if (error) return { ok: false, error: error.message };
+  if (error) return { ok: false, error: logAndMask("admin/automation:config", error, ADMIN_ACTION_FAILED) };
 
   try {
     await admin.from("admin_audit_log").insert({
@@ -111,7 +113,7 @@ export async function setWorkflowThresholds(
       updated_by: caller.userId,
     })
     .eq("workflow", workflow);
-  if (error) return { ok: false, error: error.message };
+  if (error) return { ok: false, error: logAndMask("admin/automation:config", error, ADMIN_ACTION_FAILED) };
 
   try {
     await admin.from("admin_audit_log").insert({
@@ -157,7 +159,7 @@ export async function setGlobalPause(paused: boolean): Promise<ActionResult> {
     .from("automation_global")
     .update({ paused })
     .eq("id", true);
-  if (error) return { ok: false, error: error.message };
+  if (error) return { ok: false, error: logAndMask("admin/automation:config", error, ADMIN_ACTION_FAILED) };
 
   try {
     const admin = createSupabaseAdminClient();

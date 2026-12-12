@@ -3,6 +3,8 @@
 import { revalidatePath } from "next/cache";
 import { createSupabaseServerClient, createSupabaseAdminClient } from "@/lib/supabase/server";
 import { isAdminRole } from "@/lib/auth/roles";
+import { logAndMask } from "@/lib/member-safe-error";
+import { ADMIN_ACTION_FAILED } from "@/lib/admin-action-error";
 
 // Member-detail "edit personal info" action. Closes parity gap B2: admins can
 // view a member's profile but could not edit the contact fields. Mirrors the
@@ -99,7 +101,7 @@ export async function updateMemberProfile(
 
   const admin = createSupabaseAdminClient();
   const { error } = await admin.from("profiles").update(patch).eq("id", memberId);
-  if (error) return { ok: false, error: error.message };
+  if (error) return { ok: false, error: logAndMask("admin/member:profile", error, ADMIN_ACTION_FAILED) };
 
   try {
     await admin.from("admin_audit_log").insert({

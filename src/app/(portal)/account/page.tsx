@@ -16,7 +16,14 @@ import { MemberAgentPanel } from "@/components/agent/member-agent-panel";
 import { TaskRail } from "@/components/agent/task-rail";
 import { buildMemberPlan, type AccountStatus } from "@/lib/member-plan";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { computeCompliance, requirementLabel, requirementsFromSchedule, CeuLike } from "@/lib/ceu-compliance";
+import {
+  computeCompliance,
+  governingCredential,
+  requirementLabel,
+  requirementsFromSchedule,
+  standingNote,
+  CeuLike,
+} from "@/lib/ceu-compliance";
 import { countOutstandingRequiredDocuments, type ChecklistDocument } from "@/lib/document-checklist";
 import { CERT_SCHEDULE_SELECT, type CertSchedule, findScheduleFor, computeDueFromExpiration } from "@/lib/schedules";
 import { isAdminRole } from "@/lib/auth/roles";
@@ -175,8 +182,6 @@ export default async function AccountPage() {
   const isAdmin = isAdminRole((profile as { portal_role?: string | null } | null)?.portal_role);
 
   // Action items
-  // CEU compliance is shown against the soonest-expiring active credential's
-  // schedule when known; otherwise the 40/3/3 default applies.
   const activeCerts = certifications.filter((c) => c.status === "active");
   const primaryCert = activeCerts
     .slice()
@@ -185,7 +190,14 @@ export default async function AccountPage() {
       const bD = b.expiration_date ? new Date(b.expiration_date).getTime() : Infinity;
       return aD - bD;
     })[0];
-  const primarySchedule = findScheduleFor(schedules, primaryCert?.cert_type);
+  // WHICH credential's requirement this member is measured against, and which
+  // of the three member states they are in, both come from the one CEU
+  // interpreter — so this card, the CEU tracker and the renewals page cannot
+  // disagree, and a lapsed holder (most of the 288 invited) is measured against
+  // the schedule of the credential they held rather than told ABCAC has not
+  // published it.
+  const { credential: ceuCredential, standing: ceuStanding } = governingCredential(certifications);
+  const primarySchedule = findScheduleFor(schedules, ceuCredential?.cert_type);
   const ceuCompliance = computeCompliance(ceuRecords, requirementsFromSchedule(primarySchedule));
   // "Expiring within 90 days" uses the schedule engine (grace-aware) per cert
   // when a matching schedule exists; otherwise falls back to raw expiration.
@@ -203,9 +215,21 @@ export default async function AccountPage() {
   // Only nag about CEUs once the member actually holds an active credential to
   // renew — otherwise a brand-new member with no certs sees "40 hours needed."
   const hasActiveCert = certifications.some((c) => c.status === "active");
-  // Only prompt for more hours when there is a published figure to work toward.
+  // Only prompt for more hours when there is a published figure to work toward
+  // AND something is genuinely short. `compliant` is false whenever ANY
+  // requirement is unmet, so a member with all 40 hours but one Ethics hour
+  // missing used to be told "0 CEU hours still needed" — a nag that contradicts
+  // its own number. Count the category shortfalls separately and name them.
+  const ceuHoursShort = ceuCompliance.remaining !== null && ceuCompliance.remaining > 0;
+  const ceuCategoriesShort = [
+    { label: "Ethics", remaining: ceuCompliance.ethicsRemaining },
+    { label: "Cultural Diversity", remaining: ceuCompliance.culturalRemaining },
+    { label: "Clinical Supervision", remaining: ceuCompliance.clinicalSupervisionRemaining },
+  ].filter((c) => c.remaining !== null && c.remaining > 0);
   const showCeuActionItem =
-    hasActiveCert && !ceuCompliance.compliant && ceuCompliance.remaining !== null;
+    hasActiveCert &&
+    ceuCompliance.status !== "unknown" &&
+    (ceuHoursShort || ceuCategoriesShort.length > 0);
   const hasActionItems =
     unreadMessages > 0 || openDocRequests > 0 || showCeuActionItem || expiringCerts.length > 0;
 
@@ -391,9 +415,11 @@ export default async function AccountPage() {
             label="CEUs Completed"
             value={`${ceuCompliance.totalApproved} / ${requirementLabel(ceuCompliance.requiredTotal)}`}
             sub={
-              ceuCompliance.remaining === null
-                ? "Requirement not yet set by ABCAC"
-                : `${ceuCompliance.remaining} hour${ceuCompliance.remaining !== 1 ? "s" : ""} remaining`
+              ceuCompliance.remaining !== null
+                ? `${ceuCompliance.remaining} hour${ceuCompliance.remaining !== 1 ? "s" : ""} remaining`
+                : ceuStanding === "none"
+                  ? "No credential yet — nothing to renew"
+                  : "Requirement not yet set by ABCAC"
             }
             progress={ceuCompliance.percent ?? undefined}
           />
@@ -407,7 +433,12 @@ export default async function AccountPage() {
                   : "Past due"
                 : activeCerts.length > 0
                   ? "No expiration set"
-                  : "Apply for certification first"
+                  : formerHolder
+                    // A lapsed holder is not a new applicant: the same dashboard
+                    // was telling them "Lapsed — renewal available" one card
+                    // over and "Apply for certification first" here.
+                    ? "Lapsed — start a renewal"
+                    : "Apply for certification first"
             }
           />
           <KpiCard label="IC&RC Status" value={statusKpi.value} sub={statusKpi.sub} />
@@ -486,10 +517,16 @@ export default async function AccountPage() {
               >
                 <div>
                   <h3 className="text-base font-semibold text-amber-800 dark:text-amber-300">
-                    {ceuCompliance.remaining} CEU hour{ceuCompliance.remaining !== 1 ? "s" : ""} still needed for renewal
+                    {ceuHoursShort
+                      ? `${ceuCompliance.remaining} CEU hour${ceuCompliance.remaining !== 1 ? "s" : ""} still needed for renewal`
+                      : `${ceuCategoriesShort.map((c) => c.label).join(" and ")} hours still needed for renewal`}
                   </h3>
                   <p className="mt-0.5 text-sm text-amber-700 dark:text-amber-400">
-                    You need {ceuCompliance.remaining} more approved CEU hour{ceuCompliance.remaining !== 1 ? "s" : ""} to meet the {ceuCompliance.requiredTotal}-hour requirement.
+                    {ceuHoursShort
+                      ? `You need ${ceuCompliance.remaining} more approved CEU hour${ceuCompliance.remaining !== 1 ? "s" : ""} to meet the ${requirementLabel(ceuCompliance.requiredTotal)}-hour requirement.`
+                      : `Your total is met, but ${ceuCategoriesShort
+                          .map((c) => `${c.remaining} more ${c.label} hour${c.remaining !== 1 ? "s" : ""}`)
+                          .join(" and ")} must be approved before you renew.`}
                   </p>
                 </div>
                 <span className="font-semibold text-amber-700 dark:text-amber-400">Add CEUs →</span>

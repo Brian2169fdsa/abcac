@@ -1,5 +1,7 @@
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { isAdminRole } from "@/lib/auth/roles";
+import { CERTIFICATION_MEMBER_EMBED } from "@/lib/profile-embed";
+import { todayInDisplayZone } from "@/lib/format";
 
 export const runtime = "nodejs";
 
@@ -34,14 +36,19 @@ export async function GET() {
     return new Response("Forbidden", { status: 403 });
   }
 
+  // Phoenix calendar dates, not UTC: `toISOString()` is already tomorrow from
+  // 5pm local, which would start the 90-day window a day early and drop a
+  // credential expiring today out of the export.
   const now = new Date();
-  const in90 = new Date(now.getTime() + 90 * 86400000);
-  const today = now.toISOString().slice(0, 10);
-  const cutoff = in90.toISOString().slice(0, 10);
+  const today = todayInDisplayZone(now);
+  const cutoff = todayInDisplayZone(new Date(now.getTime() + 90 * 86_400_000));
 
   const { data } = await sb
     .from("certifications")
-    .select("cert_type,cert_number,expiration_date,profiles(first_name,last_name)")
+    // certifications gained a second FK into profiles (revoked_by) in migration
+    // 062; a bare `profiles(...)` embed then fails the whole query and this
+    // export silently downloads a header-only CSV. See src/lib/profile-embed.ts.
+    .select(`cert_type,cert_number,expiration_date,${CERTIFICATION_MEMBER_EMBED}`)
     .eq("status", "active")
     .gte("expiration_date", today)
     .lte("expiration_date", cutoff)

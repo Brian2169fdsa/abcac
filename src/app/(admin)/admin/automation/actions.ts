@@ -5,6 +5,8 @@ import { createSupabaseServerClient, createSupabaseAdminClient } from "@/lib/sup
 import { isAdminRole } from "@/lib/auth/roles";
 import { executeApprovedRun, rejectRun } from "@/lib/automation/dispatch";
 import { runAutomationSweep } from "@/lib/automation/sweep";
+import { logAndMask } from "@/lib/member-safe-error";
+import { ADMIN_ACTION_FAILED } from "@/lib/admin-action-error";
 
 // Admin automation-console actions. Every action RE-READS the caller's
 // portal_role from the cookie-bound session server-side and gates with
@@ -92,7 +94,7 @@ export async function resolveEscalatedRun(runId: string): Promise<ActionResult> 
     .eq("status", "escalated")
     .select("id")
     .maybeSingle();
-  if (error) return { ok: false, error: error.message };
+  if (error) return { ok: false, error: logAndMask("admin/automation:resolve-escalated", error, ADMIN_ACTION_FAILED) };
   if (!data) return { ok: false, error: "not_escalated" };
 
   try {

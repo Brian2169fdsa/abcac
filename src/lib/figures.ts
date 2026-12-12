@@ -45,11 +45,19 @@
 //
 // KNOWN GAP (reported, not silently absorbed): an invoice an admin marks paid
 // by hand — an office check, a payment taken off-platform — has no `payments`
-// row, so it is NOT in revenue. An invoice row alone cannot say whether it was
-// settled through Stripe or by hand (both stamp `paid_at`), so these cannot be
-// added without double-counting the portal ones. `invoicesMarkedPaidCents`
-// carries that total separately, under its own label, so the money is visible
-// without being folded into revenue.
+// row, so it is NOT in the organisation-wide revenue figure.
+// `invoicesMarkedPaidCents` carries that total separately, under its own label,
+// so the money is visible without being folded into revenue.
+//
+// (That gap is narrower than it was. This module used to say an invoice row
+// alone could not reveal whether it was settled through Stripe or by hand.
+// Migration 068 added `invoices.stripe_session_id`, and the webhook stamps
+// `invoices.stripe_payment_intent`, so the overlap IS now identifiable — see
+// `invoiceSettledThroughStripe` and `memberTotalPaidCents`, which use it to add
+// the hand-marked invoices to ONE member's total without double-counting the
+// portal-settled ones. It is deliberately not done for the board-wide revenue
+// figure: that number should mean "money Stripe collected", one source, one
+// definition, and an office cheque belongs under its own label.)
 //
 // GROSS vs NET: a full refund moves `status` to 'refunded'; a PARTIAL refund
 // leaves `status` at 'paid' and records `amount_refunded_cents` (migration
@@ -61,6 +69,33 @@
 // here by predicate and counted under `excludedFabricated*` so the exclusion is
 // visible and auditable. The rows themselves are left in the table untouched —
 // whether to delete them is the board's call, not this module's.
+//
+// ── WHY THE DEMO TEST IS POSITIVE, NOT A `cs_demo_` BLOCKLIST ────────────────
+// `cs_demo_` is the marker on the fabrications we know about. A rule that only
+// excludes what we have already seen is wrong the moment someone seeds a new
+// flavour of fake (`cs_sample_`, `seed-1`, `TEST`), and nobody finds out from a
+// revenue number that merely got bigger. So the test is inverted:
+// `isRealPayment` asks whether the row carries an identifier that matches the
+// grammar of a REAL Stripe object, and anything else is held out of revenue.
+//
+// That is only safe because every code path that records real money stamps such
+// an identifier, and they are not all Checkout sessions — a filter that
+// demanded `cs_live_`/`cs_test_` would itself delete real history:
+//
+//   • /api/stripe/webhook `checkout.session.completed` → stripe_session_id
+//     `cs_live_…` / `cs_test_…` (test mode while the portal runs on test keys),
+//     plus stripe_event_id `evt_…`.
+//   • /api/stripe/webhook `invoice.paid` (Certification Sync subscription
+//     renewals) → stripe_session_id is the INVOICE id, `in_…`.
+//   • scripts/import-stripe-history.ts, which backfills the pre-portal Stripe
+//     charges → stripe_session_id and stripe_charge_id are the CHARGE id
+//     `ch_…`, and stripe_event_id is the synthetic `stripe_history:ch_…`.
+//
+// A row carrying NO identifier at all cannot be attributed to Stripe, so it is
+// held out of revenue too — but under its own `excludedUnidentified*` counter,
+// never silently. That is the failure direction we want: an unrecognised row
+// shows up as a number an admin can see and chase, instead of quietly adding
+// itself to what the board is told the organisation earned.
 
 // ── Row shapes (structural; any superset of these fields works) ──────────────
 
@@ -76,19 +111,38 @@ export interface CertFigureRow {
   status?: string | null;
 }
 
-/** A `payments` row, as far as the revenue figures are concerned. */
+/**
+ * A `payments` row, as far as the revenue figures are concerned.
+ *
+ * The four `stripe_*` id columns are all optional because most queries select
+ * only `stripe_session_id` — every real write path stamps that one, so it is
+ * enough on its own. The others are read when a query happens to include them
+ * (the Finance detail page and the CSV export use `select("*")`-shaped rows).
+ */
 export interface PaymentFigureRow {
   amount_cents?: number | null;
   amount_refunded_cents?: number | null;
   status?: string | null;
   stripe_session_id?: string | null;
+  stripe_payment_intent?: string | null;
+  stripe_charge_id?: string | null;
+  stripe_event_id?: string | null;
   created_at?: string | null;
 }
 
-/** An `invoices` row — billing only; never revenue. */
+/**
+ * An `invoices` row — billing only; never revenue.
+ *
+ * `stripe_session_id` / `stripe_payment_intent` are the discriminator between
+ * an invoice a member settled through the portal (which therefore ALSO has a
+ * `payments` row) and one an admin marked paid by hand. See
+ * `memberTotalPaidCents`.
+ */
 export interface InvoiceFigureRow {
   amount_cents?: number | null;
   status?: string | null;
+  stripe_session_id?: string | null;
+  stripe_payment_intent?: string | null;
 }
 
 // ── Small guards ─────────────────────────────────────────────────────────────
@@ -99,15 +153,125 @@ const cents = (v: unknown): number =>
 const normalized = (v: unknown): string =>
   typeof v === "string" ? v.trim().toLowerCase() : "";
 
-/** Prefix stamped on the seeded demo checkout sessions that are not real money. */
+/**
+ * Prefix stamped on the seeded demo checkout sessions that are not real money.
+ *
+ * Kept for the label on the Finance / AI Agent surfaces ("seeded demo rows")
+ * and because it is the marker the owner's launch runbook names. It is NOT the
+ * test — `isRealPayment` is. A fabrication with any other prefix is caught too.
+ */
 export const FABRICATED_SESSION_PREFIX = "cs_demo_";
 
 /**
- * True for a seeded demo `payments` row — fabricated money that must never
- * reach a revenue figure. Identified by the `cs_demo_` session prefix.
+ * The id prefixes a REAL Stripe reference can start with, across every path
+ * that writes a `payments` row. Each entry is load-bearing — see the module
+ * header for which writer produces which. Removing one deletes real revenue.
+ */
+export const REAL_STRIPE_ID_PREFIXES = [
+  "cs_live_", // Checkout Session, live mode
+  "cs_test_", // Checkout Session, test mode (the portal's current Stripe mode)
+  "in_", // Invoice — subscription renewals arrive as `invoice.paid`
+  "pi_", // PaymentIntent
+  "ch_", // Charge — the pre-portal history import stores charge ids
+  "py_", // Charge (non-card / legacy)
+  "evt_", // Event — `stripe_event_id` on every webhook-written row
+  "stripe_history:", // synthetic UNIQUE event id from the history import
+] as const;
+
+/**
+ * Markers a seeder stamps into an id. These are a VETO, not the test: the
+ * positive grammar above already rejects `cs_demo_…`, but a seeder that wrote
+ * `evt_demo_…` into `stripe_event_id` would otherwise pass the grammar on the
+ * strength of its `evt_` prefix. A real Stripe id is its prefix followed by
+ * alphanumerics, so it can never contain one of these delimited tokens.
+ */
+const FABRICATION_MARKER_TOKENS = ["demo", "sample", "seed", "fake", "dummy", "example"] as const;
+
+/** True when an id carries a seeder's marker in any `_`/`-` delimited position. */
+function hasFabricationMarker(id: string): boolean {
+  return id
+    .split(/[_\-:]+/)
+    .some((segment) => (FABRICATION_MARKER_TOKENS as readonly string[]).includes(segment));
+}
+
+/** True when a single id value matches the grammar of a real Stripe object id. */
+export function isRealStripeReference(value: unknown): boolean {
+  const id = normalized(value);
+  if (!id) return false;
+  if (hasFabricationMarker(id)) return false;
+  return REAL_STRIPE_ID_PREFIXES.some((prefix) => id.startsWith(prefix));
+}
+
+/** Where a `payments` row came from, as far as any money figure may trust it. */
+export type PaymentProvenance =
+  /** Carries at least one real Stripe reference. Real money. */
+  | "stripe"
+  /** Carries id(s), none of which Stripe could have issued. Fabricated. */
+  | "fabricated"
+  /** Carries no id at all, so it cannot be attributed either way. */
+  | "unidentified";
+
+const STRIPE_ID_FIELDS = [
+  "stripe_session_id",
+  "stripe_payment_intent",
+  "stripe_charge_id",
+  "stripe_event_id",
+] as const;
+
+/**
+ * Classify a `payments` row by whether Stripe can account for it.
+ *
+ * ONE row of evidence is enough to call it real: queries select different id
+ * columns, and a row whose `stripe_session_id` is the invoice id (`in_…`) is
+ * just as real as one whose session id is `cs_live_…`.
+ */
+export function paymentProvenance(row: PaymentFigureRow): PaymentProvenance {
+  let sawAnId = false;
+  let sawRealReference = false;
+  for (const field of STRIPE_ID_FIELDS) {
+    const value = normalized((row as Record<string, unknown>)[field]);
+    if (!value) continue;
+    sawAnId = true;
+    // A seeder's marker ANYWHERE on the row condemns the whole row: a real
+    // charge has no reason to carry one in any of its four id columns.
+    if (hasFabricationMarker(value)) return "fabricated";
+    if (isRealStripeReference(value)) sawRealReference = true;
+  }
+  if (sawRealReference) return "stripe";
+  return sawAnId ? "fabricated" : "unidentified";
+}
+
+/**
+ * THE predicate. True when Stripe can account for this row, so the money on it
+ * may appear in a figure someone reads as revenue.
+ *
+ * Every read site that sums, counts, averages or exports `payments` goes
+ * through this (directly, or via `countsTowardRevenue` / `computeRevenue`)
+ * rather than writing its own `.not.like("%cs_demo%")`, because a rule copied
+ * into a dozen queries drifts and the next person to add a revenue tile will
+ * not know it exists.
+ */
+export function isRealPayment(row: PaymentFigureRow): boolean {
+  return paymentProvenance(row) === "stripe";
+}
+
+/**
+ * True for a fabricated `payments` row — money that was never collected and
+ * must never reach a revenue figure. The seeded rows carry `cs_demo_`; this
+ * also catches any later flavour of fake, because the test is "Stripe cannot
+ * account for this id", not "this id is on a blocklist".
  */
 export function isFabricatedPayment(row: PaymentFigureRow): boolean {
-  return normalized(row.stripe_session_id).startsWith(FABRICATED_SESSION_PREFIX);
+  return paymentProvenance(row) === "fabricated";
+}
+
+/**
+ * True for a row with no Stripe reference of any kind. Not called fabricated —
+ * there is no evidence either way — but not counted as revenue either. Every
+ * figure reports these separately so they get investigated.
+ */
+export function isUnidentifiedPayment(row: PaymentFigureRow): boolean {
+  return paymentProvenance(row) === "unidentified";
 }
 
 // ── Member figures ───────────────────────────────────────────────────────────
@@ -170,10 +334,11 @@ export function computeMemberFigures(args: {
  *
  * 'paid' is the only status that counts. A fully refunded row carries status
  * 'refunded' and contributes nothing; a PARTIALLY refunded row stays 'paid' and
- * is netted down by `amount_refunded_cents`. Fabricated demo rows never count.
+ * is netted down by `amount_refunded_cents`. A row Stripe cannot account for
+ * never counts, whatever its status says.
  */
 export function countsTowardRevenue(row: PaymentFigureRow): boolean {
-  return normalized(row.status) === "paid" && !isFabricatedPayment(row);
+  return normalized(row.status) === "paid" && isRealPayment(row);
 }
 
 export interface RevenueFigures {
@@ -189,6 +354,15 @@ export interface RevenueFigures {
   excludedFabricatedCount: number;
   /** Cents those fabricated rows would have added had they been counted. */
   excludedFabricatedCents: number;
+  /**
+   * Paid rows with no Stripe reference at all, held out of revenue because
+   * nothing attributes them to a charge. Surfaced, never hidden: if this is
+   * ever non-zero on a real surface it is a data question for an admin, not a
+   * number to fold into what the board is told was earned.
+   */
+  excludedUnidentifiedCount: number;
+  /** Cents those unidentified rows would have added had they been counted. */
+  excludedUnidentifiedCents: number;
 }
 
 const EMPTY_REVENUE: RevenueFigures = {
@@ -198,6 +372,8 @@ const EMPTY_REVENUE: RevenueFigures = {
   transactions: 0,
   excludedFabricatedCount: 0,
   excludedFabricatedCents: 0,
+  excludedUnidentifiedCount: 0,
+  excludedUnidentifiedCents: 0,
 };
 
 /**
@@ -216,12 +392,18 @@ export function computeRevenue(
     const createdAt = typeof row.created_at === "string" ? row.created_at : null;
     if (within && !within(createdAt)) continue;
 
-    if (isFabricatedPayment(row)) {
-      // Only tally what a real 'paid' demo row would have contributed, so the
+    const provenance = paymentProvenance(row);
+    if (provenance !== "stripe") {
+      // Only tally what a 'paid' excluded row would have contributed, so each
       // excluded total is directly comparable with grossCents.
       if (normalized(row.status) === "paid") {
-        out.excludedFabricatedCount += 1;
-        out.excludedFabricatedCents += cents(row.amount_cents);
+        if (provenance === "fabricated") {
+          out.excludedFabricatedCount += 1;
+          out.excludedFabricatedCents += cents(row.amount_cents);
+        } else {
+          out.excludedUnidentifiedCount += 1;
+          out.excludedUnidentifiedCents += cents(row.amount_cents);
+        }
       }
       continue;
     }
@@ -255,6 +437,53 @@ export function invoicesOutstandingCents(invoices: InvoiceFigureRow[]): number {
     if (normalized(invoice.status) === "unpaid") total += cents(invoice.amount_cents);
   }
   return total;
+}
+
+/**
+ * True when an invoice was settled through the portal, i.e. Stripe took the
+ * money and the webhook therefore ALSO wrote a `payments` row for it.
+ *
+ * /api/stripe/invoice-checkout stamps `stripe_session_id` the moment the member
+ * clicks "Pay invoice" (migration 068) and the webhook stamps
+ * `stripe_payment_intent` when the money lands, so a PAID invoice with neither
+ * was marked paid by hand — an office cheque with no `payments` row behind it.
+ */
+export function invoiceSettledThroughStripe(invoice: InvoiceFigureRow): boolean {
+  return (
+    isRealStripeReference(invoice.stripe_session_id) ||
+    isRealStripeReference(invoice.stripe_payment_intent)
+  );
+}
+
+/**
+ * ONE member's "total paid", in cents: the figure the member sees on
+ * /account/invoices and staff see on the member-detail page.
+ *
+ * This is the one place invoices and payments may legitimately be added, and
+ * only because migration 068 made the overlap identifiable. Both surfaces used
+ * to do `paid invoices + paid payments`, which counted every invoice settled
+ * through the portal TWICE (the webhook writes both rows) and included the
+ * seeded demo money. So:
+ *
+ *   • payments contribute net of refunds, real rows only (`computeRevenue`);
+ *   • invoices contribute ONLY when marked paid with no Stripe reference —
+ *     the hand-marked ones, which have no `payments` row to double-count.
+ *
+ * An invoice paid off-platform and never recorded anywhere still cannot
+ * appear; nothing in the data knows about it.
+ */
+export function memberTotalPaidCents(args: {
+  payments: PaymentFigureRow[];
+  invoices: InvoiceFigureRow[];
+}): number {
+  const fromPayments = computeRevenue(args.payments).netCents;
+  let fromHandMarkedInvoices = 0;
+  for (const invoice of args.invoices) {
+    if (normalized(invoice.status) !== "paid") continue;
+    if (invoiceSettledThroughStripe(invoice)) continue;
+    fromHandMarkedInvoices += cents(invoice.amount_cents);
+  }
+  return fromPayments + fromHandMarkedInvoices;
 }
 
 // ── Period helpers (shared so every surface slices time identically) ─────────

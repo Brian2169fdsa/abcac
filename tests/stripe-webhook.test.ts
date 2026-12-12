@@ -34,6 +34,21 @@ import { POST } from "@/app/api/stripe/webhook/route";
 // .from(table) returns a fresh chainable builder; terminal read methods
 // resolve to { data } configured via `reads`, and insert/update resolve to
 // { error: null } while logging the payload to `calls`.
+//
+// STUBBED METHODS: insert, update, select, eq, in, gte, limit, maybeSingle.
+// Anything else THROWS by name rather than coming back undefined. That matters:
+// `gte`/`limit` were missing when the webhook started writing member
+// notifications through ensureNotification (which chains
+// .gte("created_at", …).limit(1)), the builder returned undefined, the helper's
+// own try/catch swallowed the TypeError, and the only symptom was an assertion
+// reporting `undefined` with nothing to say why. A named failure is the whole
+// point of the guard below — add the method here when a call site needs it.
+//
+// `notifications` reads are modelled rather than canned: maybeSingle() serves a
+// notification this same fake has already been asked to insert for the same
+// member and title. That is ensureNotification's de-duplication key, so the
+// tests below can show a repeat being suppressed and two DIFFERENT records
+// still getting one notification each.
 
 type Call = { table: string; op: string; payload?: unknown; filters: Array<{ col: string; val: unknown }> };
 
@@ -46,6 +61,20 @@ function makeAdmin(opts: {
 } = {}) {
   const calls: Call[] = [];
   const reads = opts.reads ?? {};
+
+  /** A notification already written for this member+title, or null. */
+  function existingNotification(filters: Array<{ col: string; val: unknown }>) {
+    const member = filters.find((f) => f.col === "member_id")?.val;
+    const title = filters.find((f) => f.col === "title")?.val;
+    const match = calls.find(
+      (c) =>
+        c.table === "notifications" &&
+        c.op === "insert" &&
+        (c.payload as { member_id?: unknown; title?: unknown })?.member_id === member &&
+        (c.payload as { member_id?: unknown; title?: unknown })?.title === title,
+    );
+    return match ? { id: "notif-existing" } : null;
+  }
 
   function from(table: string) {
     const b: Record<string, unknown> = {};
@@ -66,17 +95,42 @@ function makeAdmin(opts: {
       return b;
     };
     b.in = () => b;
+    b.gte = (col: string, val: unknown) => {
+      filters.push({ col, val });
+      return b;
+    };
+    b.limit = () => b;
     b.maybeSingle = async () => {
       if (table === "payments") return { data: reads.payments ?? null };
       if (table === "profiles") return { data: reads.profile ?? null };
       if (table === "payment_submissions") return { data: reads.paymentSubmission ?? null };
+      if (table === "notifications") return { data: existingNotification(filters) };
       return { data: null };
     };
     void pendingOp;
-    return b;
+    // Fail by NAME on an unstubbed method. `then` must stay undefined: the
+    // route awaits a builder directly (`await update;`), and a thrown `then`
+    // would break that instead of reporting a missing query method.
+    return new Proxy(b, {
+      get(target, property) {
+        if (property in target || typeof property !== "string" || property === "then") {
+          return (target as Record<string | symbol, unknown>)[property as string];
+        }
+        throw new TypeError(
+          `fake supabase builder: .${property}() is not stubbed (table "${table}"). Add it to makeAdmin in tests/stripe-webhook.test.ts.`,
+        );
+      },
+    });
   }
 
   return { from: vi.fn(from), calls };
+}
+
+/** The member notifications the webhook actually wrote, in order. */
+function notifications(): Array<{ member_id?: string; title?: string; link?: string }> {
+  return adminClient.calls
+    .filter((c) => c.table === "notifications" && c.op === "insert")
+    .map((c) => c.payload as { member_id?: string; title?: string; link?: string });
 }
 
 function req(): Request {
@@ -323,7 +377,81 @@ describe("POST /api/stripe/webhook", () => {
     await POST(req());
     expect(adminClient.calls.find((c) => c.table === "testing_requests" && c.op === "update")?.payload).toMatchObject({ payment_status: "paid", status: "paid", stripe_session_id: "cs_testing" });
     expect(adminClient.calls.find((c) => c.table === "member_tasks" && c.op === "insert")?.payload).toMatchObject({ title: "Pre-register ADC exam candidate with SMT", priority: "high" });
-    expect(adminClient.calls.find((c) => c.table === "notifications" && c.op === "insert")?.payload).toMatchObject({ link: "/account/testing" });
+    // Paying for a seat must still tell the MEMBER, and point them at the page
+    // that tracks it. Written through ensureNotification rather than a bare
+    // insert, so a redelivered event cannot say it twice.
+    expect(notifications()).toHaveLength(1);
+    expect(notifications()[0]).toMatchObject({ member_id: "user-1", link: "/account/testing" });
+    expect(notifications()[0].title).toContain("Exam registration payment received");
+  });
+
+  it("gives two exam seats two notifications — the de-dupe key is per request", async () => {
+    // ensureNotification suppresses a repeat of the same TITLE for the same
+    // member inside five minutes. A member who pays for two seats in that
+    // window must still hear about both, so the title carries the request's
+    // own reference; a constant title would have swallowed the second.
+    const session = (id: string, requestId: string, exam: string) => ({
+      id: `evt_${id}`,
+      type: "checkout.session.completed",
+      data: { object: { id: `cs_${id}`, client_reference_id: "user-1", amount_total: 22500, currency: "usd", mode: "payment", metadata: { form_type: "testing_preregistration", testing_request_id: requestId, exam_code: exam, member_id: "user-1" } } },
+    });
+
+    constructEvent.mockReturnValue(session("seat_a", "aaaaaaaa-1111-4222-8333-444455556666", "ADC"));
+    await POST(req());
+    constructEvent.mockReturnValue(session("seat_b", "bbbbbbbb-1111-4222-8333-444455556666", "ADC"));
+    await POST(req());
+
+    const titles = notifications().map((row) => row.title);
+    expect(titles).toHaveLength(2);
+    expect(titles[0]).not.toEqual(titles[1]);
+  });
+
+  it("tells the member once when the SAME seat produces two paid events", async () => {
+    // Two DIFFERENT Stripe events about one seat — checkout.session.completed
+    // followed by async_payment_succeeded is the real shape of this, and so is
+    // a redelivery after a first run that failed after writing `payments`.
+    // Neither is stopped by the event-id guard, so this is the duplicate
+    // notification the member used to receive, and what ensureNotification is
+    // here to prevent.
+    const session = (eventId: string, type: string) => ({
+      id: eventId,
+      type,
+      data: { object: { id: "cs_one_seat", client_reference_id: "user-1", amount_total: 22500, currency: "usd", payment_status: "paid", mode: "payment", metadata: { form_type: "testing_preregistration", testing_request_id: "cccccccc-1111-4222-8333-444455556666", exam_code: "CS", member_id: "user-1" } } },
+    });
+
+    constructEvent.mockReturnValue(session("evt_seat_first", "checkout.session.completed"));
+    await POST(req());
+    constructEvent.mockReturnValue(session("evt_seat_async", "checkout.session.async_payment_succeeded"));
+    await POST(req());
+
+    expect(notifications()).toHaveLength(1);
+  });
+
+  it("asks for no notification at all when the event is a redelivery", async () => {
+    // The payments idempotency guard returns before any side effect, so a
+    // replayed event never even reaches ensureNotification.
+    adminClient = makeAdmin({ reads: { payments: { id: "pay-existing" } } });
+    constructEvent.mockReturnValue({
+      id: "evt_testing_replay",
+      type: "checkout.session.completed",
+      data: { object: { id: "cs_testing", client_reference_id: "user-1", amount_total: 22500, currency: "usd", mode: "payment", metadata: { form_type: "testing_preregistration", testing_request_id: "tr-1", exam_code: "ADC", member_id: "user-1" } } },
+    });
+    const res = await POST(req());
+    expect(await res.json()).toEqual({ received: true, duplicate: true });
+    expect(notifications()).toEqual([]);
+  });
+
+  it("tells the member their application fee arrived, keyed to that application", async () => {
+    constructEvent.mockReturnValue({
+      id: "evt_app_fee",
+      type: "checkout.session.completed",
+      data: { object: { id: "cs_app_fee", client_reference_id: "user-1", amount_total: 15000, currency: "usd", mode: "payment", metadata: { form_type: "application_fee", application_id: "7f3c21aa-1111-4222-8333-444455556666", member_id: "user-1", product_name: "Certification Renewal" } } },
+    });
+    await POST(req());
+    expect(notifications()).toHaveLength(1);
+    expect(notifications()[0]).toMatchObject({ member_id: "user-1", link: "/account/applications" });
+    // Keyed to the application, so two fees in the window are two notices.
+    expect(notifications()[0].title).toContain("7f3c21aa");
   });
 
   it("moves a paid certification sync request into admin review", async () => {

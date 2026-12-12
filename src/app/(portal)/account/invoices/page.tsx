@@ -5,6 +5,7 @@ import { PayInvoiceButton } from "@/components/pay-invoice-button";
 import { ReceiptDownload } from "@/components/receipt-download";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { InvoicesStatusChip } from "@/components/account/invoices-status-chip";
+import { isInvoicePayable, isNonPayableInvoiceStatus } from "@/lib/invoice-payability";
 import { formatDate as fmt } from "@/lib/format";
 
 export const metadata = { title: "Invoices" };
@@ -20,9 +21,16 @@ interface Payment {
 }
 function money(c: number | null) { return "$" + ((c ?? 0) / 100).toFixed(2); }
 function isPaid(status: string | null) { return status === "paid"; }
-/** Closed by staff — not owed and not payable. */
+/**
+ * Closed by staff — not owed and not payable. Read from the SAME list
+ * /api/stripe/invoice-checkout refuses (src/lib/invoice-payability.ts), so the
+ * page never offers a Pay Now button the route will answer 409 to. It missed
+ * "refunded" before, and it only used this for the "amount due" total: a
+ * voided or refunded invoice still rendered a working-looking Pay Now button
+ * whose only possible outcome was "Could not start checkout."
+ */
 function isVoid(status: string | null) {
-  return ["void", "voided", "canceled", "cancelled"].includes(status ?? "");
+  return isNonPayableInvoiceStatus(status);
 }
 
 export default async function InvoicesPage({ searchParams }: { searchParams?: { paid?: string } }) {
@@ -129,9 +137,13 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: { 
                             }}
                           />
                         </div>
-                      ) : (
+                      ) : isInvoicePayable(inv.status) ? (
                         <div className="flex justify-end">
                           <PayInvoiceButton invoiceId={inv.id} />
+                        </div>
+                      ) : (
+                        <div className="flex justify-end text-xs text-muted">
+                          Closed by ABCAC — nothing to pay
                         </div>
                       )}
                     </td>

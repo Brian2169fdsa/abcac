@@ -421,6 +421,56 @@ describe("POST /api/stripe/checkout", () => {
     ]);
   });
 
+  it("refuses a SECOND session for an exam seat that is already paid for", async () => {
+    // The status check alone was not enough: `testing_requests.status` is moved
+    // to 'paid' by the Stripe webhook, so between the member paying and the
+    // webhook landing the request still read 'awaiting_payment' and
+    // /account/testing still offered "Complete payment". Paying twice cost the
+    // member $225-$425 twice. The settled intake row is written with the money,
+    // so it closes that window; migration 074 is the DB-level backstop.
+    serverClient = fakeProfileClient({
+      user: { id: "user-test", email: "tester@example.com" },
+      profile: { stripe_customer_id: null },
+      testingRequest: { id: "tr-paid", member_id: "user-test", exam_code: "ADC", testing_mode: "in_person", seeks_abcac_credential: false, credential_level: null, status: "awaiting_payment", purchaser_first_name: "Jamie", purchaser_last_name: "Counselor", purchaser_email: "jamie@example.com", purchaser_phone: "4805551212", tester_first_name: "Taylor", tester_last_name: "Tester", tester_email: "tester@example.com" },
+    });
+    adminClient = fakeAdminClient({ paidLinkedRecordIds: ["tr-paid"] });
+    getProductBySlug.mockReturnValue({ ...PRODUCT, slug: "testing-for-licensure-with-azbbhe", name: "In-person testing", category: "Testing" });
+
+    const res = await POST(req({ testingRequestId: "tr-paid" }));
+    expect(res.status).toBe(409);
+    expect((await res.json()).error).toBe("already_paid");
+    // No Stripe session, and no intake row for a charge that must not happen.
+    expect(sessionsCreate).not.toHaveBeenCalled();
+    expect(adminClient.calls.find((c) => c.table === "payment_submissions" && c.op === "insert")).toBeUndefined();
+  });
+
+  it("scopes the exam duplicate check to this member and this request", async () => {
+    serverClient = fakeProfileClient({
+      user: { id: "user-test", email: "tester@example.com" },
+      profile: { stripe_customer_id: null },
+      testingRequest: { id: "tr-1", member_id: "user-test", exam_code: "ADC", testing_mode: "in_person", seeks_abcac_credential: false, credential_level: null, status: "awaiting_payment", purchaser_first_name: "Jamie", purchaser_last_name: "Counselor", purchaser_email: "jamie@example.com", purchaser_phone: "4805551212", tester_first_name: "Taylor", tester_last_name: "Tester", tester_email: "tester@example.com" },
+    });
+    // Another request of this member's is paid — this one is not, so checkout
+    // must still open. A guard keyed on the product rather than the record
+    // would have blocked a member's second, legitimate exam registration.
+    adminClient = fakeAdminClient({ paidLinkedRecordIds: ["tr-other"] });
+    getProductBySlug.mockReturnValue({ ...PRODUCT, slug: "testing-for-licensure-with-azbbhe", name: "In-person testing", category: "Testing" });
+    sessionsCreate.mockResolvedValue({ id: "cs_exam_2", url: "https://stripe.test/exam" });
+
+    const res = await POST(req({ testingRequestId: "tr-1" }));
+    expect(res.status).toBe(200);
+    const lookup = duplicateLookups(adminClient).find((c) =>
+      c.filters.some((f) => f.col === "linked_record_type" && f.val === "testing_requests"),
+    );
+    expect(lookup).toBeTruthy();
+    expect(lookup!.filters).toEqual([
+      { col: "member_id", val: "user-test" },
+      { col: "linked_record_type", val: "testing_requests" },
+      { col: "linked_record_id", val: "tr-1" },
+      { col: "status", val: "paid" },
+    ]);
+  });
+
   // ---- Every payment type stamps the record it pays for -------------------
   //
   // Matching a payment to its paperwork is the office's biggest manual task.

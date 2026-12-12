@@ -15,6 +15,7 @@ import {
   feeStatusForRecords,
   type FeeStatus,
 } from "@/lib/payment-linkage";
+import { countsTowardRevenue, type PaymentFigureRow } from "@/lib/figures";
 import {
   parseStageFilter,
   rowsForStage,
@@ -67,9 +68,15 @@ export default async function AdminRenewalsPage({
     // Self-serve renewal fees paid via portal checkout (webhook-written) — fold
     // them into the pipeline as paid renewal "invoices" so members who paid
     // online advance to paid-processing without a manually issued invoice.
+    //
+    // `stripe_session_id` is selected so the seeded `cs_demo_` rows can be
+    // dropped below: this query was the one revenue figure on the site that
+    // still read `payments` naively, so fabricated demo money was being added
+    // to "Collected renewal revenue" and fabricated members were being shown as
+    // paid-processing. See src/lib/figures.ts.
     sb
       .from("payments")
-      .select("member_id,product_name,amount_cents,status,created_at")
+      .select("member_id,product_name,amount_cents,status,created_at,stripe_session_id")
       .eq("slug", "certification-renewal-2-year-credential-renewal-fee")
       .eq("status", "paid"),
   ]);
@@ -122,14 +129,18 @@ export default async function AdminRenewalsPage({
     return feeStatusFor(renewalFeeByApplication, application.id);
   }
 
-  const selfServeRenewals: InvoiceInput[] = (renewalPaymentsData.data ?? []).map((payment: any) => ({
-    member_id: payment.member_id,
-    invoice_number: "Stripe checkout",
-    description: payment.product_name ?? "Certification renewal fee",
-    amount_cents: payment.amount_cents,
-    status: "paid",
-    created_at: payment.created_at,
-  }));
+  // Real money only. The 63 pre-existing `payments` rows are seeded `cs_demo_`
+  // fabrications; counting them here credited renewals nobody paid for.
+  const selfServeRenewals: InvoiceInput[] = (renewalPaymentsData.data ?? [])
+    .filter((payment: any) => countsTowardRevenue(payment as PaymentFigureRow))
+    .map((payment: any) => ({
+      member_id: payment.member_id,
+      invoice_number: "Stripe checkout",
+      description: payment.product_name ?? "Certification renewal fee",
+      amount_cents: payment.amount_cents,
+      status: "paid",
+      created_at: payment.created_at,
+    }));
   const invoices = [...((invoicesData.data ?? []) as InvoiceInput[]), ...selfServeRenewals];
   const profiles = (profilesData.data ?? []) as ProfileInput[];
 

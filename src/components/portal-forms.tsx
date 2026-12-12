@@ -23,6 +23,24 @@ const labelCls = "mb-1.5 block text-sm font-semibold";
 const MAX_BYTES = 10 * 1024 * 1024;
 const ALLOWED_EXT = ["pdf", "jpg", "jpeg", "png"];
 
+// The sentences a member reads when a delete fails. Module constants so the
+// copy is reviewable in one place and `logAndMask` can never be handed the
+// provider's own text by accident.
+const EMPLOYMENT_DELETE_FAILED =
+  "We couldn't delete that employment record. Please refresh the page and try again, and contact ABCAC if it keeps happening.";
+const SUPERVISION_DELETE_FAILED =
+  "We couldn't delete that supervision record. Please refresh the page and try again, and contact ABCAC if it keeps happening.";
+const SESSION_EXPIRED = "Your session has expired. Please sign in again, then try once more.";
+
+/** The inline failure line shown under a control. Never a database sentence. */
+function DeleteNotice({ children }: { children: React.ReactNode }) {
+  return (
+    <p role="status" className="mt-1 text-xs text-red-600">
+      {children}
+    </p>
+  );
+}
+
 /**
  * A message that was written FOR the member (a file too big, a wrong file
  * type), so it may be shown as-is. Anything else thrown is a system failure and
@@ -173,24 +191,34 @@ export function EditEmploymentForm({ record }: { record: EmploymentRecord }) {
 export function DeleteEmploymentButton({ id }: { id: string }) {
   const router = useRouter();
   const [loading, setLoading] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
   async function onDelete() {
     if (!confirm("Delete this employment record? This cannot be undone.")) return;
     setLoading(true);
+    // Clear the previous failure so a successful retry does not leave a stale
+    // line of red text under the button.
+    setNotice(null);
     try {
       const supabase = createSupabaseBrowserClient();
       const { data: { user } } = await supabase.auth.getUser();
-      if (!user) return;
+      if (!user) { setNotice(SESSION_EXPIRED); return; }
       const { error } = await supabase.from("employment_records").delete().eq("id", id).eq("member_id", user.id);
-      if (error) { alert(error.message); return; }
+      if (error) {
+        setNotice(logAndMask("portal/employment_records:delete", error, EMPLOYMENT_DELETE_FAILED));
+        return;
+      }
       router.refresh();
     } finally {
       setLoading(false);
     }
   }
   return (
-    <Button size="sm" variant="ghost" onClick={onDelete} disabled={loading} className="text-red-600 hover:text-red-700">
-      {loading ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : "Delete"}
-    </Button>
+    <span className="inline-flex flex-col items-start">
+      <Button size="sm" variant="ghost" onClick={onDelete} disabled={loading} className="text-red-600 hover:text-red-700">
+        {loading ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : "Delete"}
+      </Button>
+      {notice && <DeleteNotice>{notice}</DeleteNotice>}
+    </span>
   );
 }
 
@@ -407,24 +435,34 @@ export function EditSupervisionForm({ record }: { record: SupervisionRecordForEd
 export function DeleteSupervisionButton({ id }: { id: string }) {
   const router = useRouter();
   const [loading, setLoading] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
   async function onDelete() {
     if (!confirm("Delete this supervision record? This cannot be undone.")) return;
     setLoading(true);
+    // Clear the previous failure so a successful retry does not leave a stale
+    // line of red text under the button.
+    setNotice(null);
     try {
       const supabase = createSupabaseBrowserClient();
       const { data: { user } } = await supabase.auth.getUser();
-      if (!user) return;
+      if (!user) { setNotice(SESSION_EXPIRED); return; }
       const { error } = await supabase.from("supervision_records").delete().eq("id", id).eq("supervisor_id", user.id);
-      if (error) { alert(error.message); return; }
+      if (error) {
+        setNotice(logAndMask("portal/supervision_records:delete", error, SUPERVISION_DELETE_FAILED));
+        return;
+      }
       router.refresh();
     } finally {
       setLoading(false);
     }
   }
   return (
-    <Button size="sm" variant="ghost" onClick={onDelete} disabled={loading} className="text-red-600 hover:text-red-700">
-      {loading ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : "Delete"}
-    </Button>
+    <span className="inline-flex flex-col items-start">
+      <Button size="sm" variant="ghost" onClick={onDelete} disabled={loading} className="text-red-600 hover:text-red-700">
+        {loading ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : "Delete"}
+      </Button>
+      {notice && <DeleteNotice>{notice}</DeleteNotice>}
+    </span>
   );
 }
 

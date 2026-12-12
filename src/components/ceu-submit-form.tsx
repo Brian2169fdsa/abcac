@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
+import { logAndMask } from "@/lib/member-safe-error";
 import { CEU_CATEGORIES } from "@/lib/ceu-compliance";
 
 const field = "h-11 w-full rounded-lg border border-line bg-bg px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";
@@ -59,7 +60,16 @@ export function CeuSubmitForm() {
       setOpen(false);
       router.refresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not submit. Please try again.");
+      // A Supabase StorageError IS an Error subclass, so reading its own text
+      // here put raw storage wording ("new row violates row-level security
+      // policy ...") straight onto the member's screen.
+      setError(
+        logAndMask(
+          "account/ceus:submit-record",
+          err,
+          "We could not save that CEU record just now. Your entries are still on this page — please try again, and contact ABCAC if it keeps happening.",
+        ),
+      );
     } finally {
       setLoading(false);
     }

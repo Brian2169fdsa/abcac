@@ -3,6 +3,7 @@ import { ViewFileButton } from "@/components/view-file-button";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { formatDate as fmt } from "@/lib/format";
 import { reciprocityStaffStatus } from "@/lib/request-rules";
+import { RECIPROCITY_MEMBER_EMBED } from "@/lib/profile-embed";
 
 export const dynamic = "force-dynamic";
 function name(p: any) { return [p?.first_name, p?.last_name].filter(Boolean).join(" ") || p?.email || "—"; }
@@ -21,7 +22,10 @@ export default async function AdminRequests() {
   const [nc, ver, rec] = await Promise.all([
     sb.from("name_change_requests").select("*, profiles(first_name,last_name,email)").order("submitted_at", { ascending: false }),
     sb.from("verification_requests").select("*, profiles(first_name,last_name,email)").order("submitted_at", { ascending: false }),
-    sb.from("reciprocity_requests").select("*, profiles(first_name,last_name,email)").order("submitted_at", { ascending: false }),
+    // reciprocity_requests has two FKs into profiles (member_id, reviewed_by),
+    // so the embed names the one it means or PostgREST refuses the query and
+    // this card renders empty. See src/lib/profile-embed.ts.
+    sb.from("reciprocity_requests").select(`*, ${RECIPROCITY_MEMBER_EMBED}`).order("submitted_at", { ascending: false }),
   ]);
 
   return (

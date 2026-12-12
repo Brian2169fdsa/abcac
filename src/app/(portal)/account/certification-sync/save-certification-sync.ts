@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { pushTaskToClickUp } from "@/lib/clickup";
 import { requireUserId } from "@/lib/auth/current-user";
 import { createSupabaseAdminClient } from "@/lib/supabase/server";
+import { logAndMask } from "@/lib/member-safe-error";
 import { buildCertSyncPlan, type CertSyncPlan } from "@/lib/cert-sync";
 
 export type CertificationSyncInput = {
@@ -98,7 +99,11 @@ export async function saveCertificationSync(input: CertificationSyncInput): Prom
     ? admin.from("applications").update(row).eq("id", input.id).eq("member_id", memberId).select("id").single()
     : admin.from("applications").insert(row).select("id").single();
   const { data, error } = await query;
-  if (error || !data?.id) return { ok: false, error: error?.message || "Unable to save your request." };
+  // `error.message` here is raw Postgres — a check-constraint name or an RLS
+  // refusal — and the form prints whatever comes back straight at the member.
+  if (error || !data?.id) {
+    return { ok: false, error: logAndMask("account/certification-sync:save", error ?? "no row returned") };
+  }
 
   if (input.status === "submitted" && previousStatus !== "submitted") {
     const summary = plan
