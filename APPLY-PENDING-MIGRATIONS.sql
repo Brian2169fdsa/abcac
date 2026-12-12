@@ -18,7 +18,7 @@
 -- written to be safe to re-run — or skip to BEGIN 073 and run from there.
 --
 -- WHAT THIS IS
---   The eighteen migration files below are every migration on main from 058
+--   The migration files below are every migration on main from 058
 --   onward. The earlier version of this file asserted that production had
 --   had NONE of them. That was an inference from the file headers, and it was
 --   wrong — see the measured status below.

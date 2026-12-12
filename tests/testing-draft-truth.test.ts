@@ -1324,9 +1324,17 @@ describe("migration 077", () => {
     // real candidate registers. A migration this branch needs, missing from
     // that list, is a feature that silently does not work on the day.
     const checklist = read("docs/OWNER-PRE-TEST-CHECKLIST.md");
-    expect(checklist).toContain("supabase/migrations/077_testing_registration_drafts.sql");
     expect(checklist).toContain("testing_request_drafts");
-    expect(checklist).toMatch(/four migrations to run/i);
+    // IN THE RUN LIST, not merely mentioned somewhere in the document. The
+    // heading is matched WITHOUT its count: this test used to assert "four
+    // migrations to run", which made an unrelated number load-bearing here and
+    // broke the moment 078 was added to that same list. The count is the
+    // checklist's business; what this test is entitled to is that 077 appears
+    // under the heading rather than only in prose elsewhere.
+    const heading = checklist.search(/## \d+\. The \w+ migrations to run, in this order/i);
+    expect(heading).toBeGreaterThan(-1);
+    const row = checklist.indexOf("supabase/migrations/077_testing_registration_drafts.sql");
+    expect(row).toBeGreaterThan(heading);
   });
 
   it("its header names itself, as the numbering test requires", () => {
