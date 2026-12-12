@@ -1,3 +1,5 @@
+import { formatDate as fmt } from "@/lib/format";
+
 export interface DueCert {
   cert_type?: string | null;
   cert_number?: string | null;
@@ -21,9 +23,6 @@ export interface DueApplication {
   submitted_at?: string | null;
 }
 
-function fmt(d: string | null | undefined) {
-  return d ? new Date(d).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" }) : "—";
-}
 function cap(s: string | null | undefined) {
   return (s ?? "—").replace(/_/g, " ");
 }

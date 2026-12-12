@@ -3,6 +3,8 @@ import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { AuditFilters } from "./audit-filters";
 import { AutomationTabs } from "../automation-tabs";
 import { formatDateTimeWithYear } from "@/lib/format";
+import { AUDIT_LOG_SELECT, auditActorLabel, type AuditProfile } from "@/lib/audit-log";
+import { logAndMask } from "@/lib/member-safe-error";
 import {
   parseFilters,
   filtersToParams,
@@ -22,11 +24,9 @@ export const dynamic = "force-dynamic";
 
 const PAGE_SIZE = 50;
 
-interface AuditProfile {
-  first_name: string | null;
-  last_name: string | null;
-  email: string | null;
-}
+/** Staff-facing copy for a failed audit read. The Postgres detail goes to the server log. */
+const AUDIT_LOAD_ERROR =
+  "We could not load the automation audit log just now. Reload the page in a moment — nothing has been lost. If it keeps failing, the detail is in the server log.";
 
 interface AuditRow extends ExportRow {
   id: string;
@@ -40,22 +40,6 @@ interface AuditRow extends ExportRow {
   target_id: string | null;
   automation_run_id: string | null;
   profiles: AuditProfile | AuditProfile[] | null;
-}
-
-function getProfile(profiles: AuditRow["profiles"]): AuditProfile | null {
-  if (!profiles) return null;
-  return Array.isArray(profiles) ? profiles[0] ?? null : profiles;
-}
-
-function actorLabel(row: AuditRow): string {
-  const p = getProfile(row.profiles);
-  if (row.admin_id && p) {
-    const name = [p.first_name, p.last_name].filter(Boolean).join(" ");
-    return name || p.email || "Admin";
-  }
-  if (row.actor_type === "system") return "System";
-  if (row.actor_type === "agent") return "Agent";
-  return row.actor_type ?? "—";
 }
 
 function targetLabel(row: AuditRow): string {
@@ -93,7 +77,7 @@ export default async function AutomationAuditPage({
   const query = applyScalarFilters(
     sb
       .from("admin_audit_log")
-      .select("*, profiles(first_name,last_name,email)")
+      .select(AUDIT_LOG_SELECT)
       .or(AUTOMATION_SCOPE_OR)
       .order("created_at", { ascending: false })
       .limit(2000),
@@ -129,7 +113,7 @@ export default async function AutomationAuditPage({
 
       {error && (
         <p className="mb-4 rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700">
-          Error loading audit log: {error.message}
+          {logAndMask("admin/automation/audit", error, AUDIT_LOAD_ERROR)}
         </p>
       )}
 
@@ -162,7 +146,7 @@ export default async function AutomationAuditPage({
                   <tr key={row.id} className="border-b border-line align-top last:border-0">
                     <td className="whitespace-nowrap px-4 py-3 text-muted">{formatDateTimeWithYear(row.created_at)}</td>
                     <td className="px-4 py-3">
-                      <span className="font-semibold">{actorLabel(row)}</span>
+                      <span className="font-semibold">{auditActorLabel(row)}</span>
                       <div className="text-xs text-muted">{row.actor_type ?? "—"}</div>
                     </td>
                     <td className="px-4 py-3 font-mono text-xs">{row.action ?? "—"}</td>

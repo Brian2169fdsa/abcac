@@ -2,6 +2,7 @@ import { CreateInvoiceForm } from "@/components/admin/create-invoice-form";
 import { ReceiptDownload } from "@/components/receipt-download";
 import type { MemberOption } from "@/components/admin/send-message-form";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { formatDate as fmt } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
@@ -14,9 +15,6 @@ interface Invoice {
 function memberLabel(p: ProfileRow | undefined): string {
   if (!p) return "—";
   return [p.first_name, p.last_name].filter(Boolean).join(" ") || p.email || "—";
-}
-function fmt(d: string | null) {
-  return d ? new Date(d).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" }) : "—";
 }
 function money(c: number | null) { return "$" + ((c ?? 0) / 100).toFixed(2); }
 

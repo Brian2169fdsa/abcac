@@ -8,6 +8,8 @@
  * Members are read-only this round — there are no actions on these cards.
  */
 
+import { formatDate as fmtDate } from "@/lib/format";
+
 export type MemberTaskPriority = "low" | "normal" | "high";
 export type MemberTaskStatus = "open" | "in_progress" | "done" | "cancelled";
 
@@ -18,14 +20,6 @@ export interface MemberTask {
   status: string | null;
   priority: string | null;
   due_date: string | null;
-}
-
-function fmtDate(d: string) {
-  return new Date(d).toLocaleDateString("en-US", {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-  });
 }
 
 function daysUntil(d: string) {

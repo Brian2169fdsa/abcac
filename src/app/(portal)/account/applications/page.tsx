@@ -9,6 +9,7 @@ import { paymentOptionsForApplication } from "@/lib/portal-routing";
 import { getWorkflowForApplication } from "@/lib/form-library";
 import { paymentsEnabled } from "@/lib/feature-flags";
 import { PaymentsPausedNotice } from "@/components/payments-paused-notice";
+import { formatDate as fmt } from "@/lib/format";
 
 export const metadata = { title: "Application Status" };
 export const dynamic = "force-dynamic";
@@ -19,9 +20,6 @@ interface Application {
 }
 interface PaymentSubmission { linked_record_id: string | null; status: string | null; }
 
-function fmt(d: string | null) {
-  return d ? new Date(d).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" }) : "—";
-}
 function title(s: string | null) {
   return (s ?? "").replace(/_/g, " ").replace(/\b\w/g, (l) => l.toUpperCase());
 }

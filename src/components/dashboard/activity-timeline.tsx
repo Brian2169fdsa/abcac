@@ -3,6 +3,8 @@
  * events derived from the member's real records (CEU submissions, applications,
  * payments). Mirrors the static portal's `.timeline`.
  */
+import { formatDate as fmtDate } from "@/lib/format";
+
 export type ActivityStatus = "done" | "current" | "default";
 
 export interface ActivityEvent {
@@ -10,11 +12,6 @@ export interface ActivityEvent {
   /** ISO date string (or null). */
   date: string | null;
   status: ActivityStatus;
-}
-
-function fmtDate(d: string | null) {
-  if (!d) return "—";
-  return new Date(d).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" });
 }
 
 const DOT_CLASS: Record<ActivityStatus, string> = {

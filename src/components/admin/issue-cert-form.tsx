@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
+import { todayInDisplayZone } from "@/lib/format";
 
 const field =
   "h-11 w-full rounded-lg border border-line bg-bg px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";
@@ -22,7 +23,7 @@ export interface PendingIssuance {
 }
 
 function todayISO() {
-  return new Date().toISOString().slice(0, 10);
+  return todayInDisplayZone();
 }
 
 /** Adds `months` calendar months to an ISO date, returned as an ISO date. */

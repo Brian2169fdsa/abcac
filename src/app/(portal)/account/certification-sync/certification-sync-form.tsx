@@ -9,6 +9,7 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { buildCertSyncPlan, type SyncEligibleCertification } from "@/lib/cert-sync";
 import { saveCertificationSync, type CertificationSyncInput } from "./save-certification-sync";
+import { formatDate as fmtDate } from "@/lib/format";
 
 const field = "h-11 w-full rounded-lg border border-line bg-bg px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";
 
@@ -38,10 +39,6 @@ type ExistingRequest = {
 function readDetails(request: ExistingRequest): Details {
   if (!request?.member_notes) return {};
   try { return JSON.parse(request.member_notes) as Details; } catch { return {}; }
-}
-
-function fmtDate(d: string) {
-  return new Date(d + "T00:00:00").toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" });
 }
 
 export function CertificationSyncForm({
