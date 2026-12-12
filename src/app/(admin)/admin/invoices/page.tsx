@@ -8,6 +8,7 @@ import { memberPickerOptions } from "@/lib/member-picker";
 import { formatDate as fmt } from "@/lib/format";
 import { ADMIN_LOAD_ERROR } from "@/lib/admin-action-error";
 import { logAndMask } from "@/lib/member-safe-error";
+import { adminInvoiceReceiptRefusal } from "@/lib/admin-payment-provenance";
 import {
   adminListHref,
   adminListPage,
@@ -38,6 +39,33 @@ function isClosedInvoice(status: string | null): boolean {
  */
 function stripeReference(inv: Invoice): string {
   return inv.stripe_session_id || inv.stripe_payment_intent || "—";
+}
+
+/**
+ * Whether this invoice may be offered a receipt, and the sentence to print
+ * instead when it may not.
+ *
+ * TWO conditions, and the second one was missing. `status === "paid"` says the
+ * invoice is closed out; it says nothing about whether money ever arrived. The
+ * `payments` ledger holds 63 seeded fabrications whose ids read `cs_demo_…`,
+ * and an invoice can carry the same kind of reference — so this page was
+ * willing to hand staff a printed, branded ABCAC receipt asserting a payment
+ * that never happened, on the strength of a status column alone. The refusal is
+ * THE shared provenance rule (src/lib/admin-payment-provenance.ts), the same
+ * one the payment detail page consults, not a `cs_demo_` match written here.
+ *
+ * An invoice with no Stripe reference at all is NOT refused: that is the
+ * hand-marked office cheque, real money the member is owed a receipt for. Only
+ * a reference Stripe could not have issued is.
+ */
+function receiptState(inv: Invoice): { offer: boolean; refusal: string | null } {
+  // The status half is left exactly as it was — `=== "paid"`, not normalized —
+  // so this adds one refusal and widens nothing. An unpaid invoice gets no
+  // receipt AND no refusal: the refusal is about money that was claimed, not
+  // money that is owed.
+  if (inv.status !== "paid") return { offer: false, refusal: null };
+  const refusal = adminInvoiceReceiptRefusal(inv);
+  return { offer: refusal === null, refusal };
 }
 
 function memberLabel(p: ProfileRow | undefined): string {
@@ -116,6 +144,7 @@ export default async function AdminInvoices({
             <tbody>
               {invoices.map((inv) => {
                 const p = inv.member_id ? byId.get(inv.member_id) : undefined;
+                const receipt = receiptState(inv);
                 return (
                   <tr key={inv.id} className="border-b border-line last:border-0">
                     <td className="px-4 py-3 text-ink">{inv.invoice_number ?? "—"}</td>
@@ -126,7 +155,7 @@ export default async function AdminInvoices({
                     <td className="px-4 py-3 capitalize text-muted">{inv.status ?? "—"}</td>
                     <td className="px-4 py-3 text-xs text-muted break-all">{stripeReference(inv)}</td>
                     <td className="px-4 py-3">
-                      {inv.status === "paid" ? (
+                      {receipt.offer ? (
                         <ReceiptDownload
                           receipt={{
                             invoiceNumber: inv.invoice_number,
@@ -137,6 +166,13 @@ export default async function AdminInvoices({
                             billedTo: memberLabel(p),
                           }}
                         />
+                      ) : receipt.refusal ? (
+                        /* A missing button teaches nobody anything, and staff
+                           would reasonably read it as a bug. Say in words why
+                           there is no receipt, on the row it belongs to. */
+                        <span className="block max-w-xs text-xs font-semibold leading-5 text-accent">
+                          {receipt.refusal}
+                        </span>
                       ) : (
                         <span className="text-muted">—</span>
                       )}

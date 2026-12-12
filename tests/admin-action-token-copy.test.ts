@@ -277,7 +277,7 @@ const TRANSLATES = (text: string) => text.includes("adminActionMessage(");
  *     adminActionMessage or carry the same bare-token guard.
  */
 const ALLOWED_WITHOUT_TRANSLATION: Record<string, string> = {
-  "src/components/admin/review-actions.tsx:75":
+  "src/components/admin/review-actions.tsx:148":
     "MASKED INSTEAD. decideDocument deliberately returns describeError(error) — the raw "
     + "provider sentence, code and hint — so its caller can log the real reason; "
     + "tests/document-decision.test.ts pins that. The UI is therefore the masking "

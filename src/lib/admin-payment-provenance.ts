@@ -75,6 +75,7 @@
 import {
   isFabricatedPayment,
   isUnidentifiedPayment,
+  type InvoiceFigureRow,
   paymentProvenance,
   type PaymentFigureRow,
   type PaymentProvenance,
@@ -213,4 +214,60 @@ export const REFUND_REFUSED_FABRICATED_TEXT =
  */
 export function adminRefundRefusal(row: AdminPaymentRowLike): string | null {
   return isFabricatedPayment(asRow(row)) ? REFUND_REFUSED_FABRICATED : null;
+}
+
+// ── The same refusal, for an `invoices` row ──────────────────────────────────
+//
+// `/admin/invoices` is the one admin surface that actually RENDERS a receipt
+// control (`ReceiptDownload`). The payment detail page carries the refusal
+// without a control and says so in a comment: "if one is ever added it must
+// consult `adminReceiptRefusal`". The Invoices page had the control and
+// consulted nothing — its only gate was `status === "paid"` — so a paid invoice
+// carrying a reference Stripe could not have issued offered staff a printable,
+// branded ABCAC receipt for money nobody collected.
+//
+// WHY THIS IS THE SAME RULE AND NOT A NEW ONE. The question a receipt asks is
+// "did Stripe account for this?", and that is `paymentProvenance` — read off
+// whichever id columns the row carries. `invoices` carries two of the four:
+// `stripe_payment_intent` (migration 001, live) and `stripe_session_id`
+// (migration 068, NOT yet applied in production, so `select("*")` does not
+// return it there yet). The absent columns simply contribute no evidence, which
+// is why the rule is written to read what is present rather than to demand all
+// four.
+//
+// WHY NOT `invoiceSettledThroughStripe`. That predicate (src/lib/figures.ts)
+// answers a DIFFERENT question — "does this invoice also have a `payments` row,
+// so adding it to revenue would double-count?" — and it is false for an invoice
+// an admin marked paid by hand. Gating a receipt on it would refuse every
+// office cheque: real money, correctly recorded, whose receipt the member is
+// entitled to. That is the trap this helper exists to avoid.
+
+/** An `invoices` row, typed or `select("*")`-shaped. */
+export type AdminInvoiceRowLike = InvoiceFigureRow | Record<string, unknown>;
+
+/**
+ * Why a receipt may NOT be produced for this INVOICE, or `null` when it may.
+ *
+ * Only the fabricated case is refused, exactly as for a `payments` row:
+ *
+ *   • a real Stripe reference (`cs_live_`/`cs_test_`/`in_`/`pi_`/`ch_`/…) —
+ *     allowed, the member paid through the portal;
+ *   • NO reference at all — ALLOWED. For an invoice this is the ordinary
+ *     hand-marked case (an office cheque, a payment taken off-platform), and
+ *     `memberTotalPaidCents` already counts it as money received. Refusing it
+ *     would take a receipt away from someone who really paid, which is the
+ *     worse failure: the money is real and the member has nothing to show for
+ *     it;
+ *   • a reference Stripe could not have issued (`cs_demo_…` and any later
+ *     flavour of fake — see the marker veto in src/lib/figures.ts) — REFUSED.
+ *     That is positive evidence the row is seed data, not a payment.
+ */
+export function adminInvoiceReceiptRefusal(invoice: AdminInvoiceRowLike): string | null {
+  if (!isFabricatedPayment(invoice as PaymentFigureRow)) return null;
+  return (
+    "No receipt can be issued for this invoice. Its Stripe reference is one Stripe could not " +
+    "have issued, so no money was collected for it — a receipt would be a document asserting a " +
+    "payment that never happened. If you believe this invoice was paid, find the payment in " +
+    "Stripe first."
+  );
 }

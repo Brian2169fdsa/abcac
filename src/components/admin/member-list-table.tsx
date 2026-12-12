@@ -48,9 +48,36 @@ function displayName(m: MemberRow): string {
 /**
  * Server-friendly member directory table. Each row links to the member detail
  * page and keeps the inline `MemberManage` control (account status + role)
- * working. Renders an empty state when there are no matching rows.
+ * working.
+ *
+ * TWO empty states, never one. "No members match your filters." is a true and
+ * useful thing to say about a search term that matched nobody, and a lie about
+ * a read that failed — the page then shows an administrator a blank directory
+ * over a live roster of 288 and invites them to try a different term. So when
+ * the page could not read the roster at all it hands the sentence down here
+ * (`loadError`, from `adminReadError`), and that is what the empty state says
+ * instead. The two must stay distinguishable on the screen, because the right
+ * reaction to each is the opposite of the other.
  */
-export function MemberListTable({ members }: { members: MemberRow[] }) {
+export function MemberListTable({
+  members,
+  loadError = null,
+}: {
+  members: MemberRow[];
+  /** Staff sentence when the directory read failed. Never Postgres text. */
+  loadError?: string | null;
+}) {
+  if (loadError) {
+    return (
+      <div className="rounded-xl border border-amber-300 bg-amber-50 px-5 py-12 text-center">
+        <p className="text-sm font-medium text-amber-900">
+          The member directory could not be read, so nothing is listed.
+        </p>
+        <p className="mx-auto mt-1 max-w-2xl text-sm text-amber-900">{loadError}</p>
+      </div>
+    );
+  }
+
   if (members.length === 0) {
     return (
       <div className="rounded-xl border border-line bg-surface px-5 py-12 text-center">
