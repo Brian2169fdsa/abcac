@@ -8,6 +8,16 @@
 // depth. Functions take the client as an argument so they're unit-testable.
 
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { logAndMask } from "@/lib/member-safe-error";
+
+/**
+ * What a caller may show when a mark-read write fails. The raw `error.message`
+ * used to be returned from here — a caller that rendered it would have put a
+ * Postgres sentence in front of a member, so the masking happens at the source.
+ * "not_authenticated" stays a bare sentinel: it is a state, not a message.
+ */
+const MARK_READ_FAILED =
+  "We could not update your notifications just now. Please try again.";
 
 export type NotificationCategory =
   | "billing"
@@ -98,7 +108,7 @@ export async function markNotificationsRead(
     .eq("member_id", memberId) // belt-and-suspenders with RLS
     .is("read_at", null)
     .in("id", clean);
-  return { ok: !error, error: error?.message };
+  return { ok: !error, error: error ? logAndMask("notifications:mark-read", error, MARK_READ_FAILED) : undefined };
 }
 
 /** Mark every unread notification for the member read. */
@@ -112,5 +122,5 @@ export async function markAllNotificationsRead(
     .update({ read_at: new Date().toISOString() })
     .eq("member_id", memberId)
     .is("read_at", null);
-  return { ok: !error, error: error?.message };
+  return { ok: !error, error: error ? logAndMask("notifications:mark-all-read", error, MARK_READ_FAILED) : undefined };
 }

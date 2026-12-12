@@ -10,6 +10,22 @@ import {
 
 export const metadata = { title: "Payment Confirmed" };
 
+/**
+ * Never cached. This page is about ONE Stripe Checkout session, named in the
+ * query string, so a prerendered copy would tell every payer whatever the build
+ * machine saw — which is nothing.
+ *
+ * It was not pinned before, and it only avoided being prerendered by accident:
+ * the `searchParams` read sits behind `isStripeConfigured`, so a build with
+ * STRIPE_SECRET_KEY set accesses the query string (and Next makes the route
+ * dynamic), while a build WITHOUT it never touches `searchParams` and Next
+ * freezes the page as static content. Verified: building this tree with no
+ * Stripe key emits a static /checkout/success.html. A deploy that lost the key
+ * — which is also a deploy where nobody could pay — would have served every
+ * member the same cached confirmation page.
+ */
+export const dynamic = "force-dynamic";
+
 const portalDestinations = {
   "/account/testing": {
     label: "Track Exam Registration",

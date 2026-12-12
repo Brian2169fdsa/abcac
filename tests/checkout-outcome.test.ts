@@ -127,4 +127,13 @@ describe("the success page decides from the session", () => {
   it("starts from 'unknown', so a failed retrieve cannot read as paid", () => {
     expect(page).toMatch(/let outcome: CheckoutOutcome = "unknown"/);
   });
+
+  it("is pinned dynamic, so it is never served as a prerendered page", () => {
+    // It was only dynamic by accident: the searchParams read sits behind
+    // `isStripeConfigured`, so a build WITHOUT STRIPE_SECRET_KEY never touches
+    // the query string and Next prerenders /checkout/success as static
+    // content — one cached page for every payer. Confirmed against a real
+    // `next build` of this tree with no Stripe key.
+    expect(page).toMatch(/export const dynamic = "force-dynamic"/);
+  });
 });

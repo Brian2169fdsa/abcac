@@ -1,5 +1,6 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  distDir: process.env.ABCAC_DIST_DIR || ".next",
   reactStrictMode: true,
   async redirects() {
     // Preserve inbound links/bookmarks from the old abcac.org URL scheme.
