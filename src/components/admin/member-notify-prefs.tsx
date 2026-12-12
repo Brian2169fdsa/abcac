@@ -34,13 +34,15 @@ const TOGGLES: { key: PrefKey; label: string; help: string; badge?: string }[] =
   {
     key: "renewal_reminders",
     label: "Renewal reminders",
-    help: "Scheduled emails at 90, 60 and 30 days before certification expiry.",
+    // The sender's windows live in src/lib/reminders.ts; whether anything is
+    // emailed is the portal's reminder send mode (Automation console).
+    help: "Scheduled reminders a month before, a week before, and on the day of certification expiry.",
     badge: "gates reminders",
   },
   {
     key: "ceu_deadline_alerts",
     label: "CEU deadline alerts",
-    help: "Scheduled emails when the member is behind on CEU hours near renewal.",
+    help: "Scheduled reminders when the member is behind on CEU hours near renewal.",
     badge: "gates reminders",
   },
   {

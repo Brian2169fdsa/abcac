@@ -7,7 +7,10 @@ import { runMemberReminders } from "@/app/(admin)/admin/members/[id]/reminder-ac
 /**
  * "Run reminders now" — triggers the reminder engine for this member on demand.
  * Only delivers what's actually due (and is deduped), so it's safe to click. The
- * daily cron does the same automatically; this is for sending immediately.
+ * daily cron does the same automatically; this is for running it immediately.
+ *
+ * It obeys the same send policy as the cron (src/lib/reminder-policy.ts): in the
+ * shipped dry-run mode nothing is delivered and the result says so.
  */
 export function SendReminderButton({ memberId }: { memberId: string }) {
   const [pending, startTransition] = useTransition();
@@ -23,11 +26,9 @@ export function SendReminderButton({ memberId }: { memberId: string }) {
       setBusy(false);
       if (res.ok) {
         setIsError(false);
-        setMsg(
-          res.remindersSent === 0
-            ? "Nothing due right now — no reminders sent."
-            : `Sent ${res.remindersSent} reminder${res.remindersSent === 1 ? "" : "s"}${res.emailsSent ? ` (${res.emailsSent} email${res.emailsSent === 1 ? "" : "s"})` : ""}.`,
-        );
+        // The action reports what the current send mode actually did — in the
+        // shipped dry-run mode that is "nothing was sent", said plainly.
+        setMsg(res.note);
       } else {
         setIsError(true);
         setMsg(`Couldn't run reminders: ${res.error}`);
@@ -41,7 +42,8 @@ export function SendReminderButton({ memberId }: { memberId: string }) {
         <div className="min-w-0">
           <div className="text-sm font-semibold text-ink">Reminders</div>
           <p className="mt-0.5 text-xs text-muted">
-            Send any due renewal, CEU, document, or task reminders to this member now (email + portal).
+            Run any due renewal, CEU, document, or task reminders for this member now. What is actually
+            delivered depends on the portal&apos;s reminder send mode, and the result below says which.
           </p>
         </div>
         <button

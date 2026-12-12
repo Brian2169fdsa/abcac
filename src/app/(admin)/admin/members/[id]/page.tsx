@@ -530,7 +530,7 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
             fmt(r.completion_date),
             r.certificate_url ? <ViewFileButton key="v" bucket="ceu-certificates" path={r.certificate_url} /> : "—",
             <StatusBadge key="s" status={r.status} />,
-            <ReviewActions key="a" table="ceu_records" id={r.id} status={r.status} />,
+            <ReviewActions key="a" table="ceu_records" id={r.id} status={r.status} memberId={memberId} courseName={r.course_name} hours={r.hours} />,
           ])}
           empty="No CEU records."
         />
@@ -581,7 +581,7 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
             fmt(a.reviewed_at),
             fmt(a.est_completion),
             <StatusBadge key="s" status={a.status} />,
-            <AppStatusControl key="a" id={a.id} status={a.status} />,
+            <AppStatusControl key="a" id={a.id} status={a.status} memberId={memberId} appType={a.app_type} />,
           ])}
           empty="No applications submitted."
         />

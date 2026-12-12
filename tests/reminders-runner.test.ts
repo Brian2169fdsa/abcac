@@ -11,6 +11,14 @@ vi.mock("@/lib/email", () => ({
 }));
 
 import { runRemindersForMembers, runRemindersForAll } from "@/lib/reminders-runner";
+import type { ReminderSendConfig } from "@/lib/reminder-policy";
+
+/** Explicit configs: the runner's own default is dry-run, tested separately. */
+const LIVE: ReminderSendConfig = { mode: "live", allowlist: [], dailyCap: 25, emailConfigured: true };
+const DRY: ReminderSendConfig = { mode: "dry_run", allowlist: [], dailyCap: 25, emailConfigured: true };
+function testMode(allowlist: string[], dailyCap = 25): ReminderSendConfig {
+  return { mode: "test", allowlist, dailyCap, emailConfigured: true };
+}
 
 // ── Fake admin client ──────────────────────────────────────────────────────
 // The runner reads several tables via `.from(t).select(...).eq(...)...` chains
@@ -25,6 +33,8 @@ interface FakeOptions {
   rows: Rows;
   // Called per reminder_log insert; return an error to simulate dedupe.
   claim: (call: number) => { error: unknown };
+  // Error for the daily-cap count read on reminder_log (default: none).
+  countError?: unknown;
 }
 
 function makeFake(opts: FakeOptions) {
@@ -32,10 +42,14 @@ function makeFake(opts: FakeOptions) {
   let claimCalls = 0;
 
   function builder(table: string) {
-    const result = { data: opts.rows[table] ?? [], error: null };
+    // reminder_log is only ever READ for the daily-cap count.
+    const result =
+      table === "reminder_log"
+        ? { data: [], error: opts.countError ?? null, count: 0 }
+        : { data: opts.rows[table] ?? [], error: null, count: 0 };
     const chain: Record<string, unknown> = {};
     // Filter/selector methods just return the chain so calls compose.
-    for (const m of ["select", "eq", "not", "in", "order", "limit"]) {
+    for (const m of ["select", "eq", "not", "in", "order", "limit", "gte", "neq"]) {
       chain[m] = () => chain;
     }
     // Single-row terminals: pick the first canned row (or null).
@@ -97,9 +111,11 @@ describe("runner — successful delivery", () => {
       claim: () => ({ error: null }),
     });
 
-    const summary = await runRemindersForMembers(client, ["m1"]);
+    const summary = await runRemindersForMembers(client, ["m1"], null, LIVE);
 
-    expect(summary).toEqual({ membersProcessed: 1, remindersSent: 1, emailsSent: 1 });
+    expect(summary).toEqual({
+      membersProcessed: 1, remindersSent: 1, emailsSent: 1, mode: "live", recordedOnly: 0, capped: false,
+    });
 
     const logInserts = inserts.filter((i) => i.table === "reminder_log");
     const msgInserts = inserts.filter((i) => i.table === "messages");
@@ -125,9 +141,11 @@ describe("runner — dedupe (claim fails)", () => {
       claim: () => ({ error: { code: "23505", message: "duplicate key value violates unique constraint" } }),
     });
 
-    const summary = await runRemindersForMembers(client, ["m1"]);
+    const summary = await runRemindersForMembers(client, ["m1"], null, LIVE);
 
-    expect(summary).toEqual({ membersProcessed: 1, remindersSent: 0, emailsSent: 0 });
+    expect(summary).toEqual({
+      membersProcessed: 1, remindersSent: 0, emailsSent: 0, mode: "live", recordedOnly: 0, capped: false,
+    });
     // The claim was attempted...
     expect(inserts.filter((i) => i.table === "reminder_log")).toHaveLength(1);
     // ...but nothing was delivered.
@@ -144,10 +162,12 @@ describe("runner — email best-effort", () => {
       claim: () => ({ error: null }),
     });
 
-    const summary = await runRemindersForMembers(client, ["m1"]);
+    const summary = await runRemindersForMembers(client, ["m1"], null, LIVE);
 
     // Reminder + portal message recorded; emailsSent stays 0; never throws.
-    expect(summary).toEqual({ membersProcessed: 1, remindersSent: 1, emailsSent: 0 });
+    expect(summary).toEqual({
+      membersProcessed: 1, remindersSent: 1, emailsSent: 0, mode: "live", recordedOnly: 0, capped: false,
+    });
     expect(inserts.filter((i) => i.table === "messages")).toHaveLength(1);
     expect(sendEmail).toHaveBeenCalledTimes(1);
   });
@@ -158,9 +178,11 @@ describe("runner — email best-effort", () => {
       claim: () => ({ error: null }),
     });
 
-    const summary = await runRemindersForMembers(client, ["m1"]);
+    const summary = await runRemindersForMembers(client, ["m1"], null, LIVE);
 
-    expect(summary).toEqual({ membersProcessed: 1, remindersSent: 1, emailsSent: 0 });
+    expect(summary).toEqual({
+      membersProcessed: 1, remindersSent: 1, emailsSent: 0, mode: "live", recordedOnly: 0, capped: false,
+    });
     expect(inserts.filter((i) => i.table === "messages")).toHaveLength(1);
     expect(sendEmail).not.toHaveBeenCalled();
   });
@@ -173,7 +195,7 @@ describe("runner — sentBy provenance", () => {
       claim: () => ({ error: null }),
     });
 
-    await runRemindersForMembers(client, ["m1"], "admin-123");
+    await runRemindersForMembers(client, ["m1"], "admin-123", LIVE);
 
     const log = inserts.find((i) => i.table === "reminder_log");
     expect(log?.payload.sent_by).toBe("admin-123");
@@ -191,5 +213,122 @@ describe("runner — sentBy provenance", () => {
     expect(summary.membersProcessed).toBe(1);
     const log = inserts.find((i) => i.table === "reminder_log");
     expect(log?.payload.sent_by).toBeNull();
+  });
+});
+
+// ── The three safety rules ─────────────────────────────────────────────────
+// February 2026: an automated run put 122 emails into ~25 mailboxes. Production
+// holds 260 certifications across 288 profiles, so these are the tests that say
+// a repeat cannot happen.
+
+describe("runner — default mode reaches no one", () => {
+  it("sends nothing at all with no REMINDER_SEND_MODE set", async () => {
+    const { client, inserts } = makeFake({
+      rows: rowsForOneTaskMember("sam@example.com"),
+      claim: () => ({ error: null }),
+    });
+
+    // No config argument: the runner reads the environment, where nothing is set.
+    const summary = await runRemindersForMembers(client, ["m1"]);
+
+    expect(summary.mode).toBe("dry_run");
+    expect(summary.remindersSent).toBe(0);
+    expect(summary.recordedOnly).toBe(1);
+    expect(sendEmail).not.toHaveBeenCalled();
+    // Nothing a member can see was written...
+    expect(inserts.filter((i) => i.table === "messages")).toHaveLength(0);
+    // ...but what WOULD have been sent is recorded, under its own key, so the
+    // real send is still possible afterwards.
+    const log = inserts.find((i) => i.table === "reminder_log");
+    expect(log?.payload.mode).toBe("dry_run");
+    expect(log?.payload.channel).toBe("none");
+    expect(String(log?.payload.dedupe_key)).toMatch(/^dryrun:task:t1:/);
+  });
+
+  it("an unrecognized mode falls back to dry run rather than sending", async () => {
+    const { client, inserts } = makeFake({
+      rows: rowsForOneTaskMember("sam@example.com"),
+      claim: () => ({ error: null }),
+    });
+    const summary = await runRemindersForMembers(client, ["m1"], null, {
+      mode: "dry_run", allowlist: [], dailyCap: 25, emailConfigured: true, downgradedFrom: "test",
+    });
+    expect(summary.remindersSent).toBe(0);
+    expect(inserts.filter((i) => i.table === "messages")).toHaveLength(0);
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+});
+
+describe("runner — test mode cannot reach an address that is not allowlisted", () => {
+  it("records, and sends nothing, for a member who is not on the list", async () => {
+    const { client, inserts } = makeFake({
+      rows: rowsForOneTaskMember("real.member@example.org"),
+      claim: () => ({ error: null }),
+    });
+
+    const summary = await runRemindersForMembers(client, ["m1"], null, testMode(["qa@abcac.org"]));
+
+    expect(summary).toMatchObject({ mode: "test", remindersSent: 0, recordedOnly: 1 });
+    expect(sendEmail).not.toHaveBeenCalled();
+    expect(inserts.filter((i) => i.table === "messages")).toHaveLength(0);
+  });
+
+  it("delivers to an allowlisted address, matched case-insensitively", async () => {
+    const { client, inserts } = makeFake({
+      rows: rowsForOneTaskMember("QA@abcac.org"),
+      claim: () => ({ error: null }),
+    });
+
+    const summary = await runRemindersForMembers(client, ["m1"], null, testMode(["qa@abcac.org"]));
+
+    expect(summary).toMatchObject({ mode: "test", remindersSent: 1 });
+    expect(sendEmail).toHaveBeenCalledWith(expect.objectContaining({ to: "qa@abcac.org" }));
+    expect(inserts.filter((i) => i.table === "messages")).toHaveLength(1);
+    expect(inserts.find((i) => i.table === "reminder_log")?.payload.mode).toBe("test");
+  });
+});
+
+describe("runner — daily cap", () => {
+  it("stops before the first send when the cap is zero, claiming nothing", async () => {
+    const { client, inserts } = makeFake({
+      rows: rowsForOneTaskMember("sam@example.com"),
+      claim: () => ({ error: null }),
+    });
+
+    const summary = await runRemindersForMembers(client, ["m1"], null, { ...LIVE, dailyCap: 0 });
+
+    expect(summary).toMatchObject({ remindersSent: 0, capped: true });
+    expect(sendEmail).not.toHaveBeenCalled();
+    // Nothing claimed → the reminder is still due on the next run.
+    expect(inserts.filter((i) => i.table === "reminder_log")).toHaveLength(0);
+    expect(inserts.filter((i) => i.table === "messages")).toHaveLength(0);
+  });
+
+  it("stops the whole run, not just the member it reached the cap on", async () => {
+    const rows = rowsForOneTaskMember("sam@example.com");
+    const { client, inserts } = makeFake({ rows, claim: () => ({ error: null }) });
+
+    const summary = await runRemindersForMembers(client, ["m1", "m2", "m3"], null, { ...LIVE, dailyCap: 1 });
+
+    expect(summary.remindersSent).toBe(1);
+    expect(summary.capped).toBe(true);
+    expect(inserts.filter((i) => i.table === "messages")).toHaveLength(1);
+    expect(sendEmail).toHaveBeenCalledTimes(1);
+  });
+
+  it("delivers nothing when the cap count cannot be read (fails closed)", async () => {
+    const { client, inserts } = makeFake({
+      rows: rowsForOneTaskMember("sam@example.com"),
+      claim: () => ({ error: null }),
+      // reminder_log is not readable — e.g. migration 065 has not been applied,
+      // so the `mode` column the count filters on does not exist yet.
+      countError: { message: 'column "mode" does not exist' },
+    });
+
+    const summary = await runRemindersForMembers(client, ["m1"], null, LIVE);
+
+    expect(summary).toMatchObject({ remindersSent: 0, capped: true, membersProcessed: 0 });
+    expect(sendEmail).not.toHaveBeenCalled();
+    expect(inserts).toHaveLength(0);
   });
 });

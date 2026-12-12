@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { isAdminRole } from "@/lib/auth/roles";
 import { sendEmail } from "@/lib/email";
 import { createSupabaseAdminClient, createSupabaseServerClient } from "@/lib/supabase/server";
+import { ensureNotification, examRegistrationNotification } from "@/lib/notification-events";
 import {
   canConfirmAzbbheApproval,
   canMarkExamPreRegistered,
@@ -51,20 +52,25 @@ export async function updateTestingRequest(id: string, status: TestingDecision, 
   const { error } = await admin.from("testing_requests").update(patch).eq("id", id);
   if (error) return { ok: false, error: error.message };
 
-  const statusContent = status === "pre_registered"
-    ? {
-        title: "Your exam pre-registration is complete",
-        body: "ABCAC completed your pre-registration with Schroeder Measurement Technologies (SMT). Watch for an SMT email with instructions to continue registration and schedule your exam.",
-        subject: "ABCAC completed your IC&RC exam pre-registration",
-      }
-    : status === "on_hold"
-      ? { title: "Your exam registration needs more information", body: note.trim() || "ABCAC needs additional information before completing your SMT pre-registration.", subject: "Update needed for your ABCAC exam registration" }
-      : status === "processing"
-        ? { title: "ABCAC started your exam pre-registration", body: "Your paid request is now being processed by the ABCAC testing team.", subject: "Your ABCAC exam registration is being processed" }
-        : { title: "Your exam registration was cancelled", body: note.trim() || "Your ABCAC exam registration request was cancelled.", subject: "ABCAC exam registration update" };
+  // The member's in-app notification and the copy for the portal message +
+  // email all come from one place (src/lib/notification-events.ts), and the
+  // notification goes in through ensureNotification(), so re-saving the same
+  // status — or a retried server action — cannot notify the member twice.
+  const notification = examRegistrationNotification(status, { member_id: request.member_id, exam_code: request.exam_code }, note);
+  const statusContent = {
+    title: notification?.title ?? "ABCAC exam registration update",
+    body: notification?.body ?? (note.trim() || "Your ABCAC exam registration was updated."),
+    subject: status === "pre_registered"
+      ? "ABCAC completed your IC&RC exam pre-registration"
+      : status === "on_hold"
+        ? "Update needed for your ABCAC exam registration"
+        : status === "processing"
+          ? "Your ABCAC exam registration is being processed"
+          : "ABCAC exam registration update",
+  };
 
   await Promise.all([
-    admin.from("notifications").insert({ member_id: request.member_id, category: "application", title: statusContent.title, body: statusContent.body, link: "/account/testing" }),
+    ensureNotification(admin, notification, "admin/testing:notify"),
     admin.from("messages").insert({ member_id: request.member_id, from_name: "ABCAC Testing Team", sender_role: "admin", subject: statusContent.title, body: statusContent.body }),
   ]);
 
@@ -193,8 +199,9 @@ export async function recordExamResult(id: string, input: ExamResultInput): Prom
   if (error) return { ok: false, error: "Could not save the exam result." };
 
   const passed = input.examResult === "pass";
-  try {
-    await admin.from("notifications").insert({
+  await ensureNotification(
+    admin,
+    {
       member_id: request.member_id,
       category: "application",
       title: `Your ${request.exam_code} exam result is available`,
@@ -202,10 +209,9 @@ export async function recordExamResult(id: string, input: ExamResultInput): Prom
         ? `ABCAC recorded a passing result for your ${request.exam_code} exam. Open Exam Registration to see the score and score report.`
         : `ABCAC recorded the result of your ${request.exam_code} exam. Open Exam Registration to see the score and score report.`,
       link: "/account/testing",
-    });
-  } catch (err) {
-    console.error("exam result notification skipped:", err);
-  }
+    },
+    "admin/testing:result-notify",
+  );
 
   revalidatePath("/admin/testing");
   revalidatePath(`/admin/testing/${id}`);

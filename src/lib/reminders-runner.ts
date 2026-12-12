@@ -1,11 +1,31 @@
 // ABCAC — reminder runner (server-side delivery + dedupe)
 //
 // Wraps the pure `computeReminders` engine with data loading and delivery.
-// Used by the daily Vercel-cron route and by the admin "send reminder now"
-// action. Every reminder is recorded in `reminder_log` (UNIQUE dedupe_key)
-// BEFORE it is sent, so a reminder is delivered at most once. Email is sent via
-// Resend (a no-op without RESEND_API_KEY) and an in-portal message is always
-// written, so reminders work in-platform even before email is configured.
+// Used by the daily Vercel-cron route (vercel.json: /api/cron/reminders at
+// 14:00 UTC) and by the admin "send reminder now" action.
+//
+// Three safety rules govern every send, and all three are decided BEFORE
+// anything is written or mailed (src/lib/reminder-policy.ts explains why —
+// February 2026, 122 emails to ~25 people):
+//
+//   1. ONCE ONLY  — the row is claimed in `reminder_log` (UNIQUE dedupe_key)
+//      before delivery, so a re-run, a second run the same day or a retry
+//      claims nothing and delivers nothing.
+//   2. MODE       — `dry_run` is the default and reaches no one; `test` reaches
+//      only REMINDER_TEST_RECIPIENTS; only REMINDER_SEND_MODE=live reaches
+//      members. A dry run still records what it WOULD have sent, under a
+//      namespaced key so the real send remains possible.
+//   3. DAILY CAP  — at most REMINDER_DAILY_CAP deliveries per rolling 24h
+//      (default 25). When the cap is spent the run stops; nothing is claimed,
+//      so the reminders it did not reach are still due on the next run.
+//
+// Email is sent via Resend (a no-op without RESEND_API_KEY). The in-portal
+// message is written only for a real delivery — a dry run writes nothing a
+// member can see.
+//
+// NOTE: migration 065 adds reminder_log.mode. Until it is applied the claim
+// insert fails, so the runner delivers nothing at all. That is deliberate:
+// the interlock fails closed.
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { sendEmail } from "@/lib/email";
@@ -13,11 +33,47 @@ import { computeReminders, type ReminderContext, type ReminderCertInput } from "
 import { computeCompliance, requirementsFromSchedule, type CeuLike } from "@/lib/ceu-compliance";
 import { findScheduleFor, type CertSchedule } from "@/lib/schedules";
 import { recordReminderRun } from "@/lib/automation/reminders-bridge";
+import {
+  planDelivery,
+  reminderSendConfig,
+  type ReminderSendConfig,
+  type ReminderSendMode,
+} from "@/lib/reminder-policy";
+import { describeError } from "@/lib/member-safe-error";
 
 export interface ReminderRunSummary {
   membersProcessed: number;
+  /** Reminders actually delivered (portal message written, email attempted). */
   remindersSent: number;
   emailsSent: number;
+  /** The mode this run used — "dry_run" unless someone switched it on. */
+  mode: ReminderSendMode;
+  /** Due reminders recorded without being delivered (dry run / not allowlisted). */
+  recordedOnly: number;
+  /** True when the run stopped on the daily cap with reminders still due. */
+  capped: boolean;
+}
+
+/** Deliveries counted against the cap, per rolling 24 hours. */
+const CAP_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * How many reminders have actually been delivered inside the cap window.
+ * Returns null when the count cannot be established — the caller then refuses
+ * to deliver, because an unknown count is not a reason to send 288 emails.
+ */
+async function countDeliveredInWindow(admin: SupabaseClient, now: Date): Promise<number | null> {
+  const since = new Date(now.getTime() - CAP_WINDOW_MS).toISOString();
+  const { count, error } = await admin
+    .from("reminder_log")
+    .select("id", { count: "exact", head: true })
+    .gte("sent_at", since)
+    .neq("mode", "dry_run");
+  if (error) {
+    console.error(`[reminders:cap] ${describeError(error)} — refusing to deliver this run`);
+    return null;
+  }
+  return count ?? 0;
 }
 
 function htmlFromText(text: string): string {
@@ -100,11 +156,16 @@ async function loadContext(
   };
 }
 
-/** Deliver all currently-due reminders for the given members. */
+/**
+ * Deliver all currently-due reminders for the given members, under the send
+ * policy. `config` is read from the environment unless a caller passes one
+ * (the tests do).
+ */
 export async function runRemindersForMembers(
   admin: SupabaseClient,
   memberIds: string[],
   sentBy: string | null = null,
+  config: ReminderSendConfig = reminderSendConfig(),
 ): Promise<ReminderRunSummary> {
   const today = new Date();
   const { data: scheds } = await admin
@@ -114,39 +175,81 @@ export async function runRemindersForMembers(
 
   let remindersSent = 0;
   let emailsSent = 0;
+  let recordedOnly = 0;
+  let capped = false;
 
+  // A mode that delivers needs the cap count up front. A dry run reaches no
+  // one, so it neither needs nor consumes the cap.
+  let deliveredInWindow = 0;
+  if (config.mode !== "dry_run") {
+    const counted = await countDeliveredInWindow(admin, today);
+    if (counted === null) {
+      // Unknown count → deliver nothing this run (fail closed).
+      return { membersProcessed: 0, remindersSent: 0, emailsSent: 0, mode: config.mode, recordedOnly: 0, capped: true };
+    }
+    deliveredInWindow = counted;
+  }
+
+  let membersProcessed = 0;
   for (const memberId of memberIds) {
+    if (capped) break;
     const ctx = await loadContext(admin, memberId, schedules, today);
     if (!ctx) continue;
+    membersProcessed += 1;
     const email = (await admin.from("profiles").select("email").eq("id", memberId).maybeSingle()).data?.email as string | undefined;
 
     for (const reminder of computeReminders(ctx)) {
-      // Claim the reminder first — UNIQUE dedupe_key makes this idempotent.
+      const plan = planDelivery({
+        config,
+        email: email ?? null,
+        dedupeKey: reminder.dedupeKey,
+        deliveredInWindow,
+      });
+      if (plan.action === "stop") {
+        // Cap spent. Nothing is claimed, so these reminders are still due.
+        console.warn(`[reminders:cap] stopping run — ${config.dailyCap} deliveries already made in the last 24h`);
+        capped = true;
+        break;
+      }
+
+      // Claim the reminder BEFORE delivering — UNIQUE dedupe_key makes this
+      // idempotent, and a dry run claims its own namespaced key so the real
+      // send stays available.
       const { error: claimErr } = await admin.from("reminder_log").insert({
         member_id: memberId,
         reminder_type: reminder.type,
-        dedupe_key: reminder.dedupeKey,
-        channel: "both",
+        dedupe_key: plan.dedupeKey,
+        channel: plan.action === "send" ? "both" : "none",
+        mode: plan.logMode,
         sent_by: sentBy,
-        detail: { subject: reminder.subject },
+        detail: { subject: reminder.subject, reason: plan.reason, would_email: plan.emailTo ?? null },
       });
       if (claimErr) continue; // 23505 (already sent) or any error → skip delivery
 
-      // In-portal message (always) — reminders work even before email is set up.
-      await admin.from("messages").insert({
-        member_id: memberId,
-        from_name: "ABCAC",
-        subject: reminder.subject,
-        body: reminder.body,
-        is_read: false,
-      });
+      if (plan.action === "record_only") {
+        recordedOnly += 1;
+        continue; // nothing is written where a member can see it, nothing is mailed
+      }
 
-      // Email (best-effort; no-op without RESEND_API_KEY).
-      if (email) {
-        const ok = await sendEmail({ to: email, subject: reminder.subject, html: htmlFromText(reminder.body) });
+      // In-portal message — reminders work in-platform even before email is set up.
+      if (plan.portal) {
+        await admin.from("messages").insert({
+          member_id: memberId,
+          from_name: "ABCAC",
+          subject: reminder.subject,
+          body: reminder.body,
+          is_read: false,
+        });
+      }
+
+      // Email (best-effort; no-op without RESEND_API_KEY). `plan.emailTo` is
+      // the only address this may ever use.
+      if (plan.emailTo) {
+        const ok = await sendEmail({ to: plan.emailTo, subject: reminder.subject, html: htmlFromText(reminder.body) });
         if (ok) emailsSent += 1;
       }
       remindersSent += 1;
+      deliveredInWindow += 1;
 
       // Automation-engine visibility (observational): when the `reminders`
       // workflow is enabled in automation_config, mirror this send into
@@ -161,7 +264,7 @@ export async function runRemindersForMembers(
     }
   }
 
-  return { membersProcessed: memberIds.length, remindersSent, emailsSent };
+  return { membersProcessed, remindersSent, emailsSent, mode: config.mode, recordedOnly, capped };
 }
 
 /** Cron entry point: run reminders for every member who might be due. */

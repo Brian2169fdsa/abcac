@@ -11,9 +11,9 @@
 // once — re-runs are no-ops.
 
 export type ReminderType =
-  | "renewal_90"
-  | "renewal_60"
   | "renewal_30"
+  | "renewal_7"
+  | "renewal_due"
   | "ceu_shortfall"
   | "doc_request"
   | "task_due";
@@ -70,8 +70,23 @@ export function daysUntil(today: Date, date: string | Date): number {
   return Math.ceil((target.getTime() - today.getTime()) / MS_PER_DAY);
 }
 
-/** Renewal tiers in ascending order; the smallest crossed tier is emitted. */
-const RENEWAL_TIERS = [30, 60, 90] as const;
+/**
+ * Renewal tiers in ascending order; the smallest crossed tier is emitted, so a
+ * member hears once per window: a month out, a week out, and on the day.
+ *
+ * "One month" is 30 days. The codebase has no calendar-month definition for
+ * reminders — cert_schedules.renewal_cycle_months is the renewal CYCLE, not a
+ * notice period, and every other window here (CEU 60, doc-request 7, task 3)
+ * is a day count — so 30 days is the definition that matches the engine it
+ * lives in. `key` is the suffix of the reminder_log dedupe key; the 30-day key
+ * keeps its old spelling so a member who already had the 30-day notice under
+ * the previous 90/60/30 schedule is not sent it again.
+ */
+const RENEWAL_TIERS = [
+  { days: 0, type: "renewal_due", key: "0" },
+  { days: 7, type: "renewal_7", key: "7" },
+  { days: 30, type: "renewal_30", key: "30" },
+] as const;
 /** CEU alerts begin this many days before a credential expires. */
 const CEU_WINDOW_DAYS = 60;
 /** Open document requests older than this many days get a nudge. */
@@ -99,18 +114,18 @@ export function computeReminders(ctx: ReminderContext): Reminder[] {
   const out: Reminder[] = [];
   const hello = greet(ctx.firstName);
 
-  // ── Renewal reminders: one per crossed 90/60/30 tier, most urgent only ──
+  // ── Renewal reminders: one per crossed 30/7/day-of tier, most urgent only ──
   if (ctx.prefs.renewalReminders) {
     for (const cert of ctx.certs) {
       if (cert.status !== "active" || !cert.expiration) continue;
       const days = daysUntil(ctx.today, cert.expiration);
-      const tier = RENEWAL_TIERS.find((t) => days <= t); // smallest crossed
-      if (tier === undefined) continue; // more than 90 days out
+      const tier = RENEWAL_TIERS.find((t) => days <= t.days); // smallest crossed
+      if (tier === undefined) continue; // more than a month out
       const label = cert.certType ?? "certification";
       const when = days < 0 ? "has expired" : days === 0 ? "expires today" : `expires in ${days} days`;
       out.push({
-        type: `renewal_${tier}` as ReminderType,
-        dedupeKey: `renewal:${cert.id}:${tier}`,
+        type: tier.type,
+        dedupeKey: `renewal:${cert.id}:${tier.key}`,
         subject: `Your ${label} ${when}`,
         body: `${hello}\n\nYour ${label} ${when}. Renew now in your ABCAC member portal to keep your credential active.`,
       });

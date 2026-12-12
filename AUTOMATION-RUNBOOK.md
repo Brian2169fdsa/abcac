@@ -78,6 +78,38 @@ with no evaluator that gets dispatched simply escalates (`no_evaluator`).
 > **Deployment prerequisite:** `CRON_SECRET` must be set in Vercel for the cron
 > routes to run at all (they fail closed with 503 until then).
 
+### Member reminders — turning live sending on
+
+The reminder engine (renewal: a month before, a week before, and on the day;
+plus CEU, document-request and task nudges) is invoked **only** by the daily
+Vercel cron above. The `reminders` row in `automation_config` does not gate it —
+that flag only mirrors each send into the run history. What a run actually does
+is `REMINDER_SEND_MODE`, and it ships **off**:
+
+| `REMINDER_SEND_MODE` | What a run does |
+| --- | --- |
+| unset / anything else | **Dry run (the default).** Nothing is sent to anyone. Every due reminder is written to `reminder_log` with `mode='dry_run'` and a `dryrun:`-prefixed key, so you can read exactly what a live run would have sent without burning the real send. |
+| `test` | Only addresses in `REMINDER_TEST_RECIPIENTS` are reached; every other member is recorded, not sent. An empty list falls back to a dry run. |
+| `live` | Members are reached. |
+
+Three guards apply in every mode:
+
+1. **Once only, per person per event.** The row is claimed in `reminder_log`
+   (`UNIQUE dedupe_key`) *before* delivery, so a re-run, two runs in one day or
+   a retry delivers nothing a second time.
+2. **The default reaches no one.** See the table.
+3. **A daily cap.** `REMINDER_DAILY_CAP` (default 25) deliveries per rolling
+   24 hours. When it is spent the run stops without claiming anything, so the
+   rest are still due on the next run.
+
+Order to switch it on: apply migration **065** (it adds `reminder_log.mode`;
+until it is applied the claim fails and nothing is delivered) → set
+`CRON_SECRET` → run with `REMINDER_SEND_MODE` unset for a day and read
+`reminder_log` → set `REMINDER_SEND_MODE=test` with your own address in
+`REMINDER_TEST_RECIPIENTS` → only then `REMINDER_SEND_MODE=live`. The
+Automation console shows the current mode at the top of the page, and the
+member-facing Settings page only promises email when email is actually on.
+
 ## 4. Enabling a workflow (the safe order)
 
 1. Confirm the global pause is OFF and thresholds look right in
