@@ -42,4 +42,11 @@ export type DigitalApplicationDetails = {
   documents: DigitalFormDocument[];
   paperDocumentPath?: string | null;
   paperFileName?: string | null;
+  /**
+   * When this packet was last written, ISO 8601. `applications` has no
+   * created_at/updated_at column and a draft's submitted_at is null, so this is
+   * the only ordering signal between two drafts — and what the workspace shows
+   * as "Draft saved at <time>". Absent on packets saved before it existed.
+   */
+  savedAt?: string | null;
 };
