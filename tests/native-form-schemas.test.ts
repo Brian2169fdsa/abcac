@@ -66,7 +66,20 @@ describe("native form schemas", () => {
     const missing = missingRequiredNativeFields(schema, []);
     expect(missing.length).toBeGreaterThan(0);
     // Supervisor attestation lives in a signer section — never required of the applicant.
+    //
+    // Entries are now "<label> (<section title>)" (so that four required "Date"
+    // fields in four sections are four distinct, findable names). `toContain` on
+    // an ARRAY is exact-equality membership, so asserting the bare label here
+    // would pass for a reason that has nothing to do with signer sections and
+    // would keep passing if one leaked. Both forms are pinned, and the substring
+    // sweep below is the one that cannot go vacuous.
     expect(missing).not.toContain("Signature of supervisor");
+    expect(missing).not.toContain("Signature of supervisor (Supervisor Attestation)");
+    expect(missing.some((entry) => entry.includes("Signature of supervisor"))).toBe(false);
+    // Non-vacuity: the applicant's own required fields ARE listed, and each entry
+    // names its section, so the two assertions above are speaking about a real list.
+    expect(missing).toContain("ABCAC Certificate # (Certificate Numbers)");
+    expect(missing.every((entry) => entry.endsWith(")"))).toBe(true);
     const filled = listNativeFields(schema)
       .filter((field) => field.required)
       .map((field) => annotationFor(schema.formKey, field.id, field.type === "yesno" ? "No" : "value"));
@@ -76,7 +89,8 @@ describe("native form schemas", () => {
   it("treats blank values as missing", () => {
     const schema = getNativeFormSchema("board-member")!;
     const annotations = [annotationFor("board-member", "full-name", "   ")];
-    expect(missingRequiredNativeFields(schema, annotations)).toContain("Full name");
+    // Prefixed with its section, as every entry now is — see the note above.
+    expect(missingRequiredNativeFields(schema, annotations)).toContain("Full name (Applicant Information)");
   });
 
   it("builds sanitizer-compatible annotations", () => {

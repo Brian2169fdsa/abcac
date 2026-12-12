@@ -108,3 +108,37 @@ export function showsReopenedNotice(input: {
   if (!document) return false;
   return !isDigitalFormComplete(document);
 }
+
+/**
+ * The `member-documents` bucket's OWN `file_size_limit`, set by migration 054.
+ *
+ * Storage enforces it server-side and answers 413, so the limit is real whether
+ * or not the browser checks. What the browser decides is whether the member is
+ * told the NUMBER: a 413 arrives as a provider error, `logAndMask` must never
+ * show provider text to a member, and the masked sentence can only say there is
+ * "a size limit".
+ *
+ * It lives beside `isPacketReadyToSubmit` because that function is the symptom:
+ * in paper mode it returns `hasPaperUpload`, so a member whose scan was refused
+ * by Storage also had a Submit button that stayed dead, with nothing on screen
+ * tying the two together. The paper packet for a CAC initial application is 32
+ * scanned pages (17 + 15, see FORM_LIBRARY), which is routinely well over 10MB.
+ */
+export const MAX_PAPER_UPLOAD_BYTES = 10 * 1024 * 1024;
+
+export const PAPER_UPLOAD_TOO_LARGE =
+  "That file is larger than 10MB, which is the most we can store, so nothing has been uploaded. " +
+  "Scan in black and white or at a lower resolution, or upload the packet in parts from Documents — " +
+  "and contact ABCAC if you cannot get it under 10MB.";
+
+/**
+ * The sentence to show instead of attempting this upload, or `null` to proceed.
+ *
+ * Returns `null` for a file exactly at the limit: `file_size_limit` is the
+ * largest accepted size, not the first rejected one, so refusing it here would
+ * block an upload Storage would have taken.
+ */
+export function paperUploadRejection(file: { size: number } | null | undefined): string | null {
+  if (!file) return null;
+  return file.size > MAX_PAPER_UPLOAD_BYTES ? PAPER_UPLOAD_TOO_LARGE : null;
+}

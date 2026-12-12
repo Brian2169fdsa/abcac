@@ -8,7 +8,7 @@ import { MEMBER_LOAD_ERROR, logAndMask } from "@/lib/member-safe-error";
 import type { DigitalFormDocument, FormAnnotation, SmartFormField } from "@/lib/digital-form-types";
 import type { PaperExtractionJobView } from "@/lib/paper-extraction-jobs";
 import type { FormDefinition } from "@/lib/form-library";
-import { FORM_REOPENED_BY_EDIT, editClearsConfirmation, hasCompletedEntry, isDigitalFormComplete, isDigitalPacketComplete, isPacketReadyToSubmit, reopenedMarkerAfterToggle, showsReopenedNotice } from "@/lib/digital-form-progress";
+import { FORM_REOPENED_BY_EDIT, editClearsConfirmation, hasCompletedEntry, isDigitalFormComplete, isDigitalPacketComplete, isPacketReadyToSubmit, paperUploadRejection, reopenedMarkerAfterToggle, showsReopenedNotice } from "@/lib/digital-form-progress";
 import { getWorkflowFees } from "@/lib/form-library";
 import {
   AUTOSAVE_EDITABLE_STATUSES,
@@ -372,6 +372,10 @@ export function DigitalApplicationWorkspace({
 
   async function uploadPaper() {
     if (!paperFile) return;
+    // Before `busy` is raised and before any network call: nothing has been
+    // attempted, so the sentence can say "nothing has been uploaded" truthfully.
+    const tooLarge = paperUploadRejection(paperFile);
+    if (tooLarge) { setError(tooLarge); return; }
     setBusy("upload"); setError(null);
     const supabase = createSupabaseBrowserClient();
     const { data: { user } } = await supabase.auth.getUser();
@@ -379,7 +383,7 @@ export function DigitalApplicationWorkspace({
     const path = `${user.id}/applications/${Date.now()}_${paperFile.name.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
     const { error: uploadError } = await supabase.storage.from("member-documents").upload(path, paperFile);
     if (uploadError) {
-      setError(logAndMask("account/forms:upload-paper-packet", uploadError, "We could not upload that file. Check it is a PDF or image under the size limit and try again, then contact ABCAC if it keeps happening."));
+      setError(logAndMask("account/forms:upload-paper-packet", uploadError, "We could not upload that file. It must be a PDF, JPG or PNG under 10MB — check both and try again, then contact ABCAC if it keeps happening."));
       setBusy(null);
       return;
     }
