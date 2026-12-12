@@ -173,6 +173,52 @@ being advanced to "Paid — processing". **Fixed** by filtering with
 `/admin/finance` already uses). The rows themselves are untouched — deleting
 them is the owner's call.
 
+### 2.9 `/account/renewals` told a lapsed holder ABCAC had published nothing
+
+The money page a lapsed member lands on scored CEU compliance against
+**active credentials only**. Roughly 144 of the 260 live certifications are
+recorded expired — the legacy roster about to be invited — so for the majority
+of invitees the page said the renewal requirement "has not been published yet"
+about a credential such as a CAC, whose 40 / 3 / 3 schedule has been published
+for years. It told the member to wait for ABCAC when reinstating is the exact
+thing they opened the page to do, and its empty state sent them to
+`/account/apply` to "start an application" while `/account/certification`
+told the same member they did **not** need an initial application.
+
+**Fixed** by adopting the shared rule rather than writing a second copy of it:
+the page now reads `governingCredential()` and `standingNote()` from
+`src/lib/ceu-compliance.ts` (the same functions the dashboard, `/account/ceus`
+and `/account/certification` read), selects **all** certifications instead of
+filtering to `status = "active"`, blames an unpublished requirement only when
+the holder's credential is active, hides the Clinical Supervision tile for
+someone with no credential (the gate `/account/ceus` uses), and points a lapsed
+holder at `/account/certification` to recertify. The "Active certifications"
+table still lists only active rows — that heading is still true.
+
+**Caveat passed through, not solved:** whether reinstatement after a lapse
+carries a different CE requirement (back hours, a fresh cycle) is **not**
+expressed in `cert_schedules`, and nothing in the migrations or docs confirms
+or contradicts it. The public FAQ on `/certification-renewal` says only that
+staff "can explain the options that apply to your credential and whether
+additional reinstatement steps are required". Showing a lapsed holder the
+schedule for the credential they held is the best available answer; the empty
+state now adds that ABCAC will confirm any additional reinstatement steps.
+**This needs the administrator's answer before it is written into
+`cert_schedules`.**
+
+### 2.10 Pay buttons raised browser `alert()` dialogs
+
+`PayInvoiceButton` raised `alert("Could not start checkout.")` for every cause
+— including an invoice ABCAC had already voided or refunded, where retrying can
+only fail the same way — and `ReceiptDownload` raised one for a blocked pop-up.
+An `alert()` loses the member's place in the table and cannot be read again once
+dismissed. **Fixed:** both now render the failure inline next to the button
+(`role="alert"`), and the per-code copy moved into
+`src/lib/checkout-error-copy.ts`, which the invoice, exam-seat and reciprocity
+buttons all read. A test asserts no `alert()` call is left in any of the four
+member pay/receipt components, and that every error code the two Checkout routes
+can return has had its member-facing wording decided.
+
 ---
 
 ## 3. What is still blocked, and on whom
@@ -268,6 +314,8 @@ The notice itself names the alternative: a cheque or money order payable to
 | Which `payments` rows are real money | `src/lib/figures.ts` (`countsTowardRevenue`) |
 | Staff gates on an exam request (refund checked **before** paid) | `src/lib/testing-requests.ts` (`examPaymentGate`) |
 | One exam seat, one exam fee | `supabase/migrations/074_guard_duplicate_testing_payments.sql` *(new)* |
+| Which credential governs a member's renewal, and their standing | `src/lib/ceu-compliance.ts` (`governingCredential`, `standingNote`) |
+| What a member is told when a payment will not start | `src/lib/checkout-error-copy.ts` *(new)* |
 
 Tests: `tests/checkout-outcome.test.ts`, `tests/invoice-payability.test.ts`,
 `tests/payment-notifications.test.ts`, `tests/member-payment-path.test.ts`
