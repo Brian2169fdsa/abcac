@@ -4,7 +4,7 @@ import { useEffect, useState, useCallback } from "react";
 import { Loader2 } from "lucide-react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
-import { logAndMask, MEMBER_LOAD_ERROR } from "@/lib/member-safe-error";
+import { logAndMask, MEMBER_MESSAGES_LOAD_ERROR } from "@/lib/member-safe-error";
 import { rowsChanged, MESSAGES_MARK_READ_ERROR } from "@/lib/write-outcome";
 import { formatDate } from "@/lib/format";
 
@@ -36,7 +36,7 @@ export function MessagesPanel() {
     // A failed read used to fall through to "No messages yet." — a member with
     // an unanswered question then has no reason to look again, and emails the
     // administrator instead.
-    setLoadError(loadReadError ? logAndMask("account/messages:load", loadReadError, MEMBER_LOAD_ERROR) : null);
+    setLoadError(loadReadError ? logAndMask("account/messages:load", loadReadError, MEMBER_MESSAGES_LOAD_ERROR) : null);
     const rows = (data as Message[]) ?? [];
     setMessages(rows);
     setLoading(false);

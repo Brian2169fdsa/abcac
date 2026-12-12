@@ -9,7 +9,7 @@ import { createSupabaseServerClient } from "@/lib/supabase/server";
 // The per-credential requirement list lives in lib/document-checklist so this
 // page and the dashboard's "Required documents" step cannot disagree.
 import { buildDocumentChecklist } from "@/lib/document-checklist";
-import { logAndMask, MEMBER_LOAD_ERROR } from "@/lib/member-safe-error";
+import { logAndMask, MEMBER_READ_ERROR } from "@/lib/member-safe-error";
 
 export const metadata = { title: "Documents" };
 export const dynamic = "force-dynamic";
@@ -53,7 +53,7 @@ export default async function DocumentsPage() {
       ? logAndMask(
           "account/documents:load",
           docsError ?? latestAppError ?? openReqError,
-          MEMBER_LOAD_ERROR,
+          MEMBER_READ_ERROR,
         )
       : null;
   const docs = (data as Doc[]) ?? [];

@@ -6,7 +6,7 @@ import { Section } from "@/components/section";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { governingCredential } from "@/lib/ceu-compliance";
 import { renewalWorkflowForCredential } from "@/lib/form-library";
-import { logAndMask, MEMBER_LOAD_ERROR } from "@/lib/member-safe-error";
+import { logAndMask, MEMBER_READ_ERROR } from "@/lib/member-safe-error";
 import { formatDate } from "@/lib/format";
 
 export const metadata = { title: "Certification" };
@@ -44,7 +44,7 @@ export default async function CertificationPage() {
   // A failed read must not make a credential holder look like a new applicant:
   // say the panel is unavailable and leave the hub un-preselected.
   const loadError = certError
-    ? logAndMask("account/certification:load", certError, MEMBER_LOAD_ERROR)
+    ? logAndMask("account/certification:load", certError, MEMBER_READ_ERROR)
     : null;
   const certs = certData ?? [];
   const { credential, standing } = governingCredential(certs);

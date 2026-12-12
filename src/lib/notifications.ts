@@ -8,7 +8,7 @@
 // depth. Functions take the client as an argument so they're unit-testable.
 
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { logAndMask, MEMBER_LOAD_ERROR } from "@/lib/member-safe-error";
+import { logAndMask, MEMBER_READ_ERROR } from "@/lib/member-safe-error";
 
 /**
  * What a caller may show when a mark-read write fails. The raw `error.message`
@@ -92,7 +92,7 @@ export async function readNotifications(
     .limit(opts.limit ?? 30);
   if (opts.unreadOnly) query = query.is("read_at", null);
   const { data, error } = await query;
-  if (error) logAndMask("notifications:fetch", error, MEMBER_LOAD_ERROR);
+  if (error) logAndMask("notifications:fetch", error, MEMBER_READ_ERROR);
   return { rows: (data as Notification[] | null) ?? [], failed: Boolean(error) };
 }
 
@@ -114,7 +114,7 @@ export async function readUnreadCount(
     .from("notifications")
     .select("*", { count: "exact", head: true })
     .is("read_at", null);
-  if (error) logAndMask("notifications:unread-count", error, MEMBER_LOAD_ERROR);
+  if (error) logAndMask("notifications:unread-count", error, MEMBER_READ_ERROR);
   return { count: count ?? 0, failed: Boolean(error) };
 }
 

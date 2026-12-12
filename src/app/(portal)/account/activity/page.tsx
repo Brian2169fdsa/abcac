@@ -10,7 +10,7 @@ import {
   parseActivityType,
   ACTIVITY_TYPES,
 } from "@/lib/account-activity";
-import { logAndMask, MEMBER_LOAD_ERROR } from "@/lib/member-safe-error";
+import { logAndMask, MEMBER_READ_ERROR } from "@/lib/member-safe-error";
 
 export const metadata = { title: "Activity" };
 export const dynamic = "force-dynamic";
@@ -55,7 +55,7 @@ export default async function AccountActivityPage({
   // the portal lost their history. Say the feed is incomplete instead.
   const readError = results.find((r) => r.error)?.error ?? null;
   const loadError = readError
-    ? logAndMask("account/activity:load", readError, MEMBER_LOAD_ERROR)
+    ? logAndMask("account/activity:load", readError, MEMBER_READ_ERROR)
     : null;
 
   const sources = assembleSources({

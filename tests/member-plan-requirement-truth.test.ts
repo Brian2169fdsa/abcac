@@ -69,7 +69,7 @@ vi.mock("next/headers", () => ({
 
 import { buildMemberPlan, type MemberPlanInput, type PlanStep } from "@/lib/member-plan";
 import { REQUIREMENT_UNAVAILABLE_PLAN_NOTE } from "@/lib/ceu-compliance";
-import { MEMBER_LOAD_ERROR } from "@/lib/member-safe-error";
+import { MEMBER_READ_ERROR } from "@/lib/member-safe-error";
 import { CERT_SCHEDULE_SELECT } from "@/lib/schedules";
 import { getMemberExecutors } from "@/lib/assistant/member-tools";
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -494,7 +494,7 @@ describe("/account keeps the rail's TRUE sentences", () => {
     });
     expect(printed).toContain(BLAMES_ABCAC);
     expect(printed).not.toContain(REQUIREMENT_UNAVAILABLE_PLAN_NOTE);
-    expect(printed).not.toContain(MEMBER_LOAD_ERROR);
+    expect(printed).not.toContain(MEMBER_READ_ERROR);
   });
 
   it("a published requirement still names the shortfall in the rail", async () => {

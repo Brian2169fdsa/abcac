@@ -5,7 +5,7 @@ import { PageHero } from "@/components/page-hero";
 import { CtaButton } from "@/components/cta-button";
 import { RenewalCertStatus } from "@/components/account/renewals-cert-status";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { logAndMask, MEMBER_LOAD_ERROR } from "@/lib/member-safe-error";
+import { logAndMask, MEMBER_READ_ERROR } from "@/lib/member-safe-error";
 import {
   computeCompliance,
   governingCredential,
@@ -99,7 +99,7 @@ export default async function RenewalsPage() {
       ? logAndMask(
           "account/renewals load",
           certRes.error ?? ceuRes.error ?? scheduleRes.error,
-          MEMBER_LOAD_ERROR,
+          MEMBER_READ_ERROR,
         )
       : null;
 

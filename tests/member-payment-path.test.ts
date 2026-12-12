@@ -244,7 +244,9 @@ describe("/account/renewals reads the one credential interpreter", () => {
     // With the governing-credential rule, an unreadable certifications table
     // would otherwise tell a CAC holder they do not hold an ABCAC credential.
     expect(page).toContain("logAndMask");
-    expect(page).toContain("MEMBER_LOAD_ERROR");
+    expect(page).toContain("MEMBER_READ_ERROR");
+    // And not the packet sentence: there is no packet on /account/renewals.
+    expect(page).not.toContain("MEMBER_LOAD_ERROR");
     expect(page).toContain("loadError");
   });
 

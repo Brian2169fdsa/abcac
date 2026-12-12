@@ -4,7 +4,7 @@ import { PageHero } from "@/components/page-hero";
 import { PayInvoiceButton } from "@/components/pay-invoice-button";
 import { ReceiptDownload } from "@/components/receipt-download";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { logAndMask, MEMBER_LOAD_ERROR } from "@/lib/member-safe-error";
+import { logAndMask, MEMBER_READ_ERROR } from "@/lib/member-safe-error";
 import { InvoicesStatusChip } from "@/components/account/invoices-status-chip";
 import { isInvoicePayable, isNonPayableInvoiceStatus } from "@/lib/invoice-payability";
 import { formatDate as fmt } from "@/lib/format";
@@ -109,7 +109,7 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: { 
       ? logAndMask(
           "account/invoices:load",
           invError ?? payError ?? profError,
-          MEMBER_LOAD_ERROR,
+          MEMBER_READ_ERROR,
         )
       : null;
 

@@ -16,7 +16,7 @@ import { MemberAgentPanel } from "@/components/agent/member-agent-panel";
 import { TaskRail } from "@/components/agent/task-rail";
 import { buildMemberPlan, type AccountStatus } from "@/lib/member-plan";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { logAndMask, MEMBER_LOAD_ERROR } from "@/lib/member-safe-error";
+import { logAndMask, MEMBER_READ_ERROR } from "@/lib/member-safe-error";
 import {
   computeCompliance,
   governingCredential,
@@ -189,7 +189,7 @@ export default async function AccountPage() {
         if (schedsError) throw schedsError;
         schedules = (scheds as CertSchedule[]) ?? [];
       } catch (reason) {
-        logAndMask("account/dashboard:cert-schedules", reason, MEMBER_LOAD_ERROR);
+        logAndMask("account/dashboard:cert-schedules", reason, MEMBER_READ_ERROR);
         schedulesUnavailable = true;
         schedules = [];
       }
@@ -208,7 +208,7 @@ export default async function AccountPage() {
       } catch (reason) {
         // The task rail is additive — an empty one states nothing about the
         // member — so this stays best-effort, with the reason logged.
-        logAndMask("account/dashboard:member-tasks", reason, MEMBER_LOAD_ERROR);
+        logAndMask("account/dashboard:member-tasks", reason, MEMBER_READ_ERROR);
         memberTasks = [];
       }
       unreadMessages = msgCount ?? 0;
@@ -217,7 +217,7 @@ export default async function AccountPage() {
     } catch (reason) {
       // The detail goes to the server log; the member reads the plain banner
       // below. Nothing from Postgres reaches the screen.
-      logAndMask("account/dashboard:load", reason, MEMBER_LOAD_ERROR);
+      logAndMask("account/dashboard:load", reason, MEMBER_READ_ERROR);
       backendReady = false;
     }
   }
@@ -239,7 +239,7 @@ export default async function AccountPage() {
         <PageHero eyebrow="Member Portal" title={`Welcome, ${displayName}`} />
         <Section compact>
           <div className="rounded-xl border border-amber-300 bg-amber-50 p-6 text-sm text-amber-900">
-            <p className="font-semibold">{MEMBER_LOAD_ERROR}</p>
+            <p className="font-semibold">{MEMBER_READ_ERROR}</p>
             <p className="mt-2">
               Your credentials, payments, CEU hours and applications are all unchanged — this page
               simply could not read them, so it is showing you no figures rather than zeros.

@@ -4,7 +4,7 @@ import { PageHero } from "@/components/page-hero";
 import { NotificationSettings, type AlertPrefs } from "@/components/notification-settings";
 import { DirectoryListingSettings } from "@/components/directory-listing-settings";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { logAndMask, MEMBER_LOAD_ERROR } from "@/lib/member-safe-error";
+import { logAndMask, MEMBER_READ_ERROR } from "@/lib/member-safe-error";
 import { reminderChannelBadge, reminderPromise, reminderSendConfig } from "@/lib/reminder-policy";
 
 export const metadata = { title: "Account Settings" };
@@ -38,7 +38,7 @@ export default async function SettingsPage() {
       ? logAndMask(
           "account/settings:load",
           profileError ?? prefsError,
-          MEMBER_LOAD_ERROR,
+          MEMBER_READ_ERROR,
         )
       : null;
 

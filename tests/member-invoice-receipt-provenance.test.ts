@@ -81,7 +81,7 @@ import {
   memberInvoiceReceiptRefused,
   memberInvoiceReceiptRefusal,
 } from "@/lib/member-invoice-receipt";
-import { MEMBER_LOAD_ERROR } from "@/lib/member-safe-error";
+import { MEMBER_READ_ERROR } from "@/lib/member-safe-error";
 import { adminReceiptRefusal } from "@/lib/admin-payment-provenance";
 import { memberTotalPaidCents, REAL_STRIPE_ID_PREFIXES } from "@/lib/figures";
 import { ReceiptDownload } from "@/components/receipt-download";
@@ -467,7 +467,7 @@ describe("/account/invoices offers a receipt only for a payment that happened", 
       invoices: { error: { code: "42501", message: "permission denied for table invoices" } },
     });
     const text = prose(node);
-    expect(text).toContain(MEMBER_LOAD_ERROR);
+    expect(text).toContain(MEMBER_READ_ERROR);
     expect(text).not.toContain("No invoices yet");
     expect(text).not.toContain(MEMBER_RECEIPT_UNAVAILABLE);
     expect(text).not.toContain("permission denied");

@@ -5,7 +5,7 @@ import { Section } from "@/components/section";
 import { PageHero } from "@/components/page-hero";
 import { ProfileForm, type ProfileData, type Prefs } from "@/components/profile-form";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { logAndMask, MEMBER_LOAD_ERROR } from "@/lib/member-safe-error";
+import { logAndMask, MEMBER_READ_ERROR } from "@/lib/member-safe-error";
 import { ExportButton } from "@/components/account/export-button";
 import { StatusChip } from "@/components/account/status-chip";
 import { ProfileCompleteness } from "@/components/account/profile-completeness";
@@ -38,7 +38,7 @@ export default async function ProfilePage() {
   // back. Say the profile could not be read; never the Postgres text.
   const loadError =
     profileError || prefsError
-      ? logAndMask("account/profile:load", profileError ?? prefsError, MEMBER_LOAD_ERROR)
+      ? logAndMask("account/profile:load", profileError ?? prefsError, MEMBER_READ_ERROR)
       : null;
 
   const profileData: ProfileData = (profile as ProfileData) ?? {

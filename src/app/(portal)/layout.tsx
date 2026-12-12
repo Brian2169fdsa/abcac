@@ -4,7 +4,7 @@ import { isAdminRole } from "@/lib/auth/roles";
 import { optionalUserId } from "@/lib/auth/current-user";
 import { readNotifications, readUnreadCount, type Notification } from "@/lib/notifications";
 import { countUnreadForMember } from "@/lib/application-threads-server";
-import { logAndMask, MEMBER_LOAD_ERROR } from "@/lib/member-safe-error";
+import { logAndMask, MEMBER_READ_ERROR } from "@/lib/member-safe-error";
 import {
   accountApprovalState,
   approvalRequired,
@@ -117,13 +117,13 @@ export default async function PortalLayout({ children }: { children: React.React
       // The real reason for every failure reaches the server log here, once per
       // request; logAndMask hands back only the plain sentence, so no provider
       // text can reach the chrome through these call sites.
-      if (profileError) logAndMask("portal/layout:profile", profileError, MEMBER_LOAD_ERROR);
+      if (profileError) logAndMask("portal/layout:profile", profileError, MEMBER_READ_ERROR);
       // The unread-message badge simply does not appear when the count cannot
       // be read. That is the benign direction of the same blindness and it gets
       // no chrome of its own: /account/messages reports its own read failure,
       // and a badge that announced our outage on every page would say nothing
       // the member can act on. It is logged so staff can see it happened.
-      if (messagesError) logAndMask("portal/layout:unread-messages", messagesError, MEMBER_LOAD_ERROR);
+      if (messagesError) logAndMask("portal/layout:unread-messages", messagesError, MEMBER_READ_ERROR);
 
       const name = [profile?.first_name, profile?.last_name].filter(Boolean).join(" ");
       if (name) memberName = name;
@@ -164,7 +164,7 @@ export default async function PortalLayout({ children }: { children: React.React
     // fault (no Supabase configuration, a transport error) leaves the profile
     // just as unread, so the chrome says the same thing rather than falling
     // back to an unspoken "approved".
-    logAndMask("portal/layout", error, MEMBER_LOAD_ERROR);
+    logAndMask("portal/layout", error, MEMBER_READ_ERROR);
     // A thrown fault left the thread counts unknown, not zero. For a signed-in
     // member that is a dash; for a signed-out shell there is nothing to count
     // and nothing to say, so `undefined` stands.

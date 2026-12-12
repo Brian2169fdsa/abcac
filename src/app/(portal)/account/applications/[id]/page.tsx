@@ -6,7 +6,7 @@ import { PageHero } from "@/components/page-hero";
 import { ApplicationsStatusChip } from "@/components/account/applications-status-chip";
 import { ApplicationThread } from "@/components/application-thread";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { logAndMask, MEMBER_LOAD_ERROR } from "@/lib/member-safe-error";
+import { logAndMask, MEMBER_READ_ERROR } from "@/lib/member-safe-error";
 import { listThreadMessages, markThreadRead } from "@/lib/application-threads-server";
 import { formatDate } from "@/lib/format";
 import { postMemberApplicationMessage } from "./actions";
@@ -53,7 +53,7 @@ export default async function ApplicationThreadPage({
     .maybeSingle();
 
   const headerError = error
-    ? logAndMask("account/applications/[id]:load", error, MEMBER_LOAD_ERROR)
+    ? logAndMask("account/applications/[id]:load", error, MEMBER_READ_ERROR)
     : null;
   const application = (data as ApplicationHeader | null) ?? null;
 
