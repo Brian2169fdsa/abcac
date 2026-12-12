@@ -5,9 +5,10 @@ import { useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { applyCertSync } from "@/app/(admin)/admin/members/[id]/cert-actions";
+import { ReadOnlyNotice, useCanWrite } from "@/components/admin/admin-capabilities";
 
 /** One-click "Apply synchronized dates" for a paid/under-review cert_sync application. */
-export function ApplyCertSyncButton({ applicationId }: { applicationId: string }) {
+function ApplyCertSyncButtonControl({ applicationId }: { applicationId: string }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -30,4 +31,11 @@ export function ApplyCertSyncButton({ applicationId }: { applicationId: string }
       {error && <p className="mt-1 text-xs text-red-600">{error}</p>}
     </div>
   );
+}
+
+/** Write gate — branch 1 (a bare action button; see admin-capabilities.tsx). */
+export function ApplyCertSyncButton(props: { applicationId: string }) {
+  const canWrite = useCanWrite();
+  if (!canWrite) return <ReadOnlyNotice action="Applying synchronized dates" />;
+  return <ApplyCertSyncButtonControl {...props} />;
 }

@@ -10,6 +10,7 @@ import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { rescheduleContentItem, skipContentItem, unskipContentItem } from "../actions";
+import { ReadOnlyFieldset } from "@/components/admin/admin-capabilities";
 
 const MESSAGES: Record<string, string> = {
   unauthorized: "Your session has expired — sign in again.",
@@ -83,80 +84,84 @@ export function ItemControls({
         </p>
       ) : null}
 
-      {status === "skipped" ? (
-        <div>
-          <h3 className="text-sm font-bold">Skipped</h3>
-          <p className="mt-1 text-sm text-muted">
-            Putting it back sets the status to <span className="font-semibold">planned</span>. If it
-            had been approved before, it will need approving again.
-          </p>
-          <Button
-            size="sm"
-            variant="outline"
-            className="mt-3"
-            disabled={pending}
-            onClick={() => act(() => unskipContentItem(itemId), "Back on the calendar as planned.")}
-          >
-            {pending ? "Working…" : "Put back on the calendar"}
-          </Button>
-        </div>
-      ) : (
-        <>
+      {/* Write gate — branch 2 (admin-capabilities.tsx): the current date and
+          the skip reason are the record, so the controls stay and go dead. */}
+      <ReadOnlyFieldset action="Rescheduling and skipping items">
+        {status === "skipped" ? (
           <div>
-            <h3 className="text-sm font-bold">Reschedule</h3>
-            <p className="mt-1 text-xs text-muted">
-              Time is {zoneLabel}. The planner will not refill the original slot.
+            <h3 className="text-sm font-bold">Skipped</h3>
+            <p className="mt-1 text-sm text-muted">
+              Putting it back sets the status to <span className="font-semibold">planned</span>. If it
+              had been approved before, it will need approving again.
             </p>
-            <div className="mt-2 flex flex-wrap items-center gap-2">
-              <input
-                type="datetime-local"
-                value={when}
-                disabled={!canEdit || pending}
-                onChange={(e) => setWhen(e.target.value)}
-                className="rounded-lg border border-line bg-surface px-3 py-2 text-sm text-ink"
-                aria-label={`New date and time (${zoneLabel})`}
-              />
-              <Button
-                size="sm"
-                disabled={!canEdit || pending || when === initialLocalDateTime || !when}
-                onClick={() =>
-                  act(() => rescheduleContentItem(itemId, when), "Moved to the new date.")
-                }
-              >
-                {pending ? "Saving…" : "Move"}
-              </Button>
-            </div>
+            <Button
+              size="sm"
+              variant="outline"
+              className="mt-3"
+              disabled={pending}
+              onClick={() => act(() => unskipContentItem(itemId), "Back on the calendar as planned.")}
+            >
+              {pending ? "Working…" : "Put back on the calendar"}
+            </Button>
           </div>
+        ) : (
+          <>
+            <div>
+              <h3 className="text-sm font-bold">Reschedule</h3>
+              <p className="mt-1 text-xs text-muted">
+                Time is {zoneLabel}. The planner will not refill the original slot.
+              </p>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <input
+                  type="datetime-local"
+                  value={when}
+                  disabled={!canEdit || pending}
+                  onChange={(e) => setWhen(e.target.value)}
+                  className="rounded-lg border border-line bg-surface px-3 py-2 text-sm text-ink"
+                  aria-label={`New date and time (${zoneLabel})`}
+                />
+                <Button
+                  size="sm"
+                  disabled={!canEdit || pending || when === initialLocalDateTime || !when}
+                  onClick={() =>
+                    act(() => rescheduleContentItem(itemId, when), "Moved to the new date.")
+                  }
+                >
+                  {pending ? "Saving…" : "Move"}
+                </Button>
+              </div>
+            </div>
 
-          <div className="border-t border-line pt-5">
-            <h3 className="text-sm font-bold">Skip this item</h3>
-            <p className="mt-1 text-xs text-muted">
-              It stays on the calendar, struck through, and nothing will be generated or published
-              for it. A reason is required.
-            </p>
-            <div className="mt-2 flex flex-wrap items-center gap-2">
-              <input
-                type="text"
-                value={reason}
-                disabled={!canEdit || pending}
-                maxLength={500}
-                onChange={(e) => setReason(e.target.value)}
-                placeholder="Why is this being skipped?"
-                className="min-w-[18rem] flex-1 rounded-lg border border-line bg-surface px-3 py-2 text-sm text-ink"
-                aria-label="Reason for skipping"
-              />
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={!canEdit || pending || !reason.trim()}
-                onClick={() => act(() => skipContentItem(itemId, reason), "Item skipped.")}
-              >
-                {pending ? "Saving…" : "Skip"}
-              </Button>
+            <div className="border-t border-line pt-5">
+              <h3 className="text-sm font-bold">Skip this item</h3>
+              <p className="mt-1 text-xs text-muted">
+                It stays on the calendar, struck through, and nothing will be generated or published
+                for it. A reason is required.
+              </p>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={reason}
+                  disabled={!canEdit || pending}
+                  maxLength={500}
+                  onChange={(e) => setReason(e.target.value)}
+                  placeholder="Why is this being skipped?"
+                  className="min-w-[18rem] flex-1 rounded-lg border border-line bg-surface px-3 py-2 text-sm text-ink"
+                  aria-label="Reason for skipping"
+                />
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={!canEdit || pending || !reason.trim()}
+                  onClick={() => act(() => skipContentItem(itemId, reason), "Item skipped.")}
+                >
+                  {pending ? "Saving…" : "Skip"}
+                </Button>
+              </div>
             </div>
-          </div>
-        </>
-      )}
+          </>
+        )}
+      </ReadOnlyFieldset>
     </div>
   );
 }

@@ -5,6 +5,7 @@ import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { formatDateTime } from "@/lib/format";
 import { resolveEscalatedRun } from "./actions";
+import { ReadOnlyFieldset } from "@/components/admin/admin-capabilities";
 
 // Escalated runs the engine refused to act on. There is nothing to "approve" —
 // the admin handles the underlying record manually (member link / detail view)
@@ -82,12 +83,19 @@ function EscalatedCard({ run }: { run: EscalatedRun }) {
       {done ? (
         <p className="mt-4 text-sm font-semibold text-brand">Dismissed.</p>
       ) : (
-        <div className="mt-4 flex flex-wrap items-center gap-2">
-          <Button size="sm" variant="outline" disabled={pending} onClick={dismiss}>
-            {pending ? "Working…" : "Dismiss escalation"}
-          </Button>
-          {error ? <span className="text-sm font-semibold text-accent">Error: {error}</span> : null}
-        </div>
+        // Write gate — branch 2 of the rule in admin-capabilities.tsx. The card
+        // above is the escalation record, so it stays; only the dismiss control
+        // goes dead.
+        <ReadOnlyFieldset action="Dismissing an escalation">
+          <div className="mt-4 flex flex-wrap items-center gap-2">
+            <Button size="sm" variant="outline" disabled={pending} onClick={dismiss}>
+              {pending ? "Working…" : "Dismiss escalation"}
+            </Button>
+            {error ? (
+              <span className="text-sm font-semibold text-accent">Error: {error}</span>
+            ) : null}
+          </div>
+        </ReadOnlyFieldset>
       )}
     </div>
   );

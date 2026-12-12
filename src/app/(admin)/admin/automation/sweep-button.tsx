@@ -3,6 +3,7 @@
 import { useState, useTransition } from "react";
 import { Button } from "@/components/ui/button";
 import { runSweepNow } from "./actions";
+import { ReadOnlyNotice, useCanWrite } from "@/components/admin/admin-capabilities";
 
 // Manual trigger for the cron sweep. Calls the admin-gated runSweepNow server
 // action and renders its per-workflow scanned/dispatched/skipped summary inline.
@@ -22,7 +23,7 @@ function outcomeLabel(v: unknown): string {
   return `scanned ${o.scanned ?? 0}, dispatched ${o.dispatched ?? 0}`;
 }
 
-export function SweepButton() {
+function SweepButtonControl() {
   const [pending, startTransition] = useTransition();
   const [result, setResult] = useState<Record<string, unknown> | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -69,4 +70,15 @@ export function SweepButton() {
       ) : null}
     </div>
   );
+}
+
+/**
+ * Write gate — branch 1 of the rule in admin-capabilities.tsx: a bare action
+ * button holds no record data, so for a limited-staff viewer it is not drawn and
+ * a one-line notice takes its place.
+ */
+export function SweepButton() {
+  const canWrite = useCanWrite();
+  if (!canWrite) return <ReadOnlyNotice action="Running the sweep" />;
+  return <SweepButtonControl />;
 }

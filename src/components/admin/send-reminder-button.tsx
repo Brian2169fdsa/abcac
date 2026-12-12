@@ -3,6 +3,7 @@
 import { useState, useTransition } from "react";
 import { Bell } from "lucide-react";
 import { runMemberReminders } from "@/app/(admin)/admin/members/[id]/reminder-actions";
+import { ReadOnlyNotice, useCanWrite } from "@/components/admin/admin-capabilities";
 
 /**
  * "Run reminders now" — triggers the reminder engine for this member on demand.
@@ -12,7 +13,7 @@ import { runMemberReminders } from "@/app/(admin)/admin/members/[id]/reminder-ac
  * It obeys the same send policy as the cron (src/lib/reminder-policy.ts): in the
  * shipped dry-run mode nothing is delivered and the result says so.
  */
-export function SendReminderButton({ memberId }: { memberId: string }) {
+function SendReminderButtonControl({ memberId }: { memberId: string }) {
   const [pending, startTransition] = useTransition();
   const [msg, setMsg] = useState<string | null>(null);
   const [isError, setIsError] = useState(false);
@@ -61,4 +62,15 @@ export function SendReminderButton({ memberId }: { memberId: string }) {
       )}
     </div>
   );
+}
+
+/**
+ * Write gate — branch 1 (see admin-capabilities.tsx). The card around the button
+ * is static prose about what the reminder run does, not a record, so hiding it
+ * takes no information off the page.
+ */
+export function SendReminderButton(props: { memberId: string }) {
+  const canWrite = useCanWrite();
+  if (!canWrite) return <ReadOnlyNotice action="Running reminders" />;
+  return <SendReminderButtonControl {...props} />;
 }

@@ -3,6 +3,7 @@
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
+import { ReadOnlyFieldset } from "@/components/admin/admin-capabilities";
 import {
   upsertEmployment,
   deleteEmployment,
@@ -180,15 +181,19 @@ export function MemberEmploymentManage({
   rows: any[];
 }) {
   return (
-    <div className="space-y-4">
-      {rows.length === 0 ? (
-        <p className="rounded-xl border border-line bg-surface p-5 text-sm text-muted">
-          No employment records yet. Add one below.
-        </p>
-      ) : (
-        rows.map((row) => <EmploymentEditRow key={row.id} memberId={memberId} row={row} />)
-      )}
-      <AddEmploymentForm memberId={memberId} />
-    </div>
+    // Write gate — branch 2 (admin-capabilities.tsx): each row's fields ARE
+    // the employment record, so the cards stay readable and go dead.
+    <ReadOnlyFieldset action="Editing employment records">
+      <div className="space-y-4">
+        {rows.length === 0 ? (
+          <p className="rounded-xl border border-line bg-surface p-5 text-sm text-muted">
+            No employment records yet. Add one below.
+          </p>
+        ) : (
+          rows.map((row) => <EmploymentEditRow key={row.id} memberId={memberId} row={row} />)
+        )}
+        <AddEmploymentForm memberId={memberId} />
+      </div>
+    </ReadOnlyFieldset>
   );
 }

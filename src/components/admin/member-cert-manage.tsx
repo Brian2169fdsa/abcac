@@ -3,6 +3,7 @@
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
+import { ReadOnlyFieldset } from "@/components/admin/admin-capabilities";
 import {
   updateCertification,
   setCertStatus,
@@ -70,11 +71,16 @@ export function MemberCertManage({
   }
 
   return (
-    <div className="space-y-4">
-      {(certs as Cert[]).map((c) => (
-        <CertRow key={c.id} memberId={memberId} cert={c} />
-      ))}
-    </div>
+    // Write gate — branch 2 (admin-capabilities.tsx): a row's number, dates,
+    // status and revocation note ARE the credential record. Hiding the rows
+    // would empty the cockpit's certification section for a reader.
+    <ReadOnlyFieldset action="Editing certifications">
+      <div className="space-y-4">
+        {(certs as Cert[]).map((c) => (
+          <CertRow key={c.id} memberId={memberId} cert={c} />
+        ))}
+      </div>
+    </ReadOnlyFieldset>
   );
 }
 

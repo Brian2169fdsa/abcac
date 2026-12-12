@@ -10,6 +10,15 @@
 //
 // Nothing here generates, writes or publishes content: Chunk 2 is the dashboard
 // only. The planner action just re-runs the Chunk 1 slot filler.
+//
+// EVERY action in this file writes one admin_audit_log row after its write
+// lands, through the `audit()` helper below — same shape as the rest of the
+// console (change-requests/actions.ts, automation/config/config-actions.ts).
+// Content decisions are accountable decisions: who confirmed an ABCAC fee,
+// who skipped an article, who paused the engine. The test file
+// tests/admin-content-audit.test.ts enumerates the exported actions and fails
+// if one of them does not audit, so a new action cannot be added without a
+// trail — and checks every column the insert names against the migrations.
 
 import { revalidatePath } from "next/cache";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
@@ -56,6 +65,51 @@ async function requireAdmin(): Promise<
   if (!isAdminRole(profile?.portal_role ?? null)) return { ok: false, error: "forbidden" };
 
   return { ok: true, userId: user.id };
+}
+
+/**
+ * One audit row per action. Best-effort: a failed log must never undo a write
+ * that already landed, so it is wrapped and swallowed exactly as the other
+ * console actions do.
+ *
+ * ── Why `targetId` is so often null ──────────────────────────────────────────
+ * `admin_audit_log.target_id` is a UUID (migration 002_admin_portal.sql:32), and
+ * PostgREST fails the WHOLE insert on a bad value — so only a genuine UUID may
+ * go in it. `content_items.id` and `content_topics.id` are UUIDs and are passed;
+ * `abcac_facts.key` is TEXT, `content_cadence.platform` is TEXT and
+ * `content_settings.id` is BOOLEAN (migration 070_content_engine.sql), so those
+ * rows are identified inside `details` instead and `targetId` stays null.
+ *
+ * Every column named here exists in the migrations the owner applies:
+ * admin_id (002_admin_portal.sql:29), action (:30), target_table (:31),
+ * target_id (:32) and details (:33); payload_before and payload_after come from
+ * 032_audit_log_automation_columns.sql:19 and :20.
+ */
+async function audit(
+  sb: ReturnType<typeof createSupabaseServerClient>,
+  adminId: string,
+  action: string,
+  targetTable: string,
+  targetId: string | null,
+  details: Record<string, unknown>,
+  payloads?: {
+    before?: Record<string, unknown>;
+    after?: Record<string, unknown>;
+  },
+): Promise<void> {
+  try {
+    await sb.from("admin_audit_log").insert({
+      admin_id: adminId,
+      action,
+      target_table: targetTable,
+      target_id: targetId,
+      details,
+      ...(payloads?.before ? { payload_before: payloads.before } : {}),
+      ...(payloads?.after ? { payload_after: payloads.after } : {}),
+    });
+  } catch {
+    /* best-effort: the trail matters, the write already happened */
+  }
 }
 
 /**
@@ -117,6 +171,12 @@ export async function rescheduleContentItem(
   // No row came back: either the id is unknown or the item is published.
   if (!data || data.length === 0) return { ok: false, error: "not_reschedulable" };
 
+  await audit(sb, caller.userId, "content_item_rescheduled", "content_items", itemId, {
+    scheduled_at: at.toISOString(),
+    local_datetime: `${year}-${month}-${day}T${hour}:${minute}`,
+    timezone: settings.timezone,
+  });
+
   revalidateAll(itemId);
   return { ok: true };
 }
@@ -145,6 +205,10 @@ export async function skipContentItem(itemId: string, reason: string): Promise<A
   if (error) return { ok: false, error: logAndMask("admin/content:write", error, ADMIN_ACTION_FAILED) };
   if (!data || data.length === 0) return { ok: false, error: "not_skippable" };
 
+  await audit(sb, caller.userId, "content_item_skipped", "content_items", itemId, {
+    skip_reason: trimmed,
+  });
+
   revalidateAll(itemId);
   return { ok: true };
 }
@@ -171,6 +235,10 @@ export async function unskipContentItem(itemId: string): Promise<ActionResult> {
     .select("id");
   if (error) return { ok: false, error: logAndMask("admin/content:write", error, ADMIN_ACTION_FAILED) };
   if (!data || data.length === 0) return { ok: false, error: "not_skipped" };
+
+  await audit(sb, caller.userId, "content_item_unskipped", "content_items", itemId, {
+    status: "planned",
+  });
 
   revalidateAll(itemId);
   return { ok: true };
@@ -261,6 +329,31 @@ export async function updateContentDraft(
     return { ok: false, error: logAndMask("admin/content:write", error, ADMIN_ACTION_FAILED) };
   }
 
+  // The body can be 100 kB, so the payloads carry the SHAPE of the edit, not the
+  // text: the audit log is read by every admin and is not a revision store.
+  await audit(
+    sb,
+    caller.userId,
+    "content_draft_updated",
+    "content_items",
+    itemId,
+    {
+      platform: row.platform,
+      content_changed: contentChanged,
+      status_from: row.status,
+      status_to: (patch.status as string | undefined) ?? row.status,
+      approval_cleared: patch.status === "needs_review",
+    },
+    {
+      before: { status: row.status, title: row.title, body_length: (row.body ?? "").length },
+      after: {
+        status: (patch.status as string | undefined) ?? row.status,
+        title: title || null,
+        body_length: body.length,
+      },
+    },
+  );
+
   revalidateAll(itemId);
   return { ok: true };
 }
@@ -273,6 +366,16 @@ export async function runPlannerNow(): Promise<PlanActionResult> {
   const sb = createSupabaseServerClient();
   try {
     const result = await runContentPlanner(sb, { createdBy: caller.userId });
+    // One row for the run, not one per slot: the planner is a single decision.
+    // target_id stays null — the run created many content_items, not one.
+    await audit(sb, caller.userId, "content_planner_run", "content_items", null, {
+      created: result.created,
+      existing: result.existing,
+      promos_created: result.promosCreated,
+      horizon_days: result.horizonDays,
+      unassigned_topics: result.unassignedTopics,
+      paused: result.paused,
+    });
     revalidateAll();
     return { ok: true, result };
   } catch (error) {
@@ -343,6 +446,16 @@ export async function updateContentSettings(input: ContentSettingsInput): Promis
     .eq("id", true);
   if (error) return { ok: false, error: logAndMask("admin/content:write", error, ADMIN_ACTION_FAILED) };
 
+  // content_settings is a single row keyed by a BOOLEAN, so target_id is null.
+  await audit(sb, caller.userId, "content_settings_updated", "content_settings", null, {
+    paused: Boolean(input.paused),
+    auto_publish: Boolean(input.autoPublish),
+    min_topic_gap_days: gap,
+    planning_horizon_days: horizon,
+    alert_email: alertEmail || null,
+    image_style_guide_set: Boolean((input.imageStyleGuide ?? "").trim()),
+  });
+
   revalidateAll();
   return { ok: true };
 }
@@ -409,6 +522,17 @@ export async function updateCadence(input: CadenceInput): Promise<ActionResult> 
     .eq("platform", input.platform);
   if (error) return { ok: false, error: logAndMask("admin/content:write", error, ADMIN_ACTION_FAILED) };
 
+  // content_cadence is keyed by TEXT platform, so target_id is null.
+  await audit(sb, caller.userId, "content_cadence_updated", "content_cadence", null, {
+    platform: input.platform,
+    enabled: Boolean(input.enabled),
+    frequency: input.frequency,
+    days_of_week: days,
+    nth_occurrences: nths,
+    weekday,
+    time_of_day: `${input.timeOfDay}:00`,
+  });
+
   revalidateAll();
   return { ok: true };
 }
@@ -436,6 +560,14 @@ export async function createTopic(topic: string, category: string): Promise<Acti
     return { ok: false, error: logAndMask("admin/content:write", error, ADMIN_ACTION_FAILED) };
   }
 
+  // The insert does not return the new id, and the unique index on lower(topic)
+  // makes the text itself identifying, so target_id stays null.
+  await audit(sb, caller.userId, "content_topic_created", "content_topics", null, {
+    topic: trimmed,
+    source: "backlog",
+    category: (category ?? "").trim() || null,
+  });
+
   revalidateAll();
   return { ok: true };
 }
@@ -452,6 +584,10 @@ export async function setTopicActive(topicId: string, active: boolean): Promise<
     .update({ active: Boolean(active), updated_at: new Date().toISOString() })
     .eq("id", topicId);
   if (error) return { ok: false, error: logAndMask("admin/content:write", error, ADMIN_ACTION_FAILED) };
+
+  await audit(sb, caller.userId, "content_topic_active_changed", "content_topics", topicId, {
+    active: Boolean(active),
+  });
 
   revalidateAll();
   return { ok: true };
@@ -481,6 +617,9 @@ export async function verifyFact(key: string): Promise<ActionResult> {
     .eq("key", key);
   if (error) return { ok: false, error: logAndMask("admin/content:write", error, ADMIN_ACTION_FAILED) };
 
+  // abcac_facts is keyed by TEXT, so the key goes in details and target_id null.
+  await audit(sb, caller.userId, "fact_verified", "abcac_facts", null, { key });
+
   revalidateAll();
   return { ok: true };
 }
@@ -498,6 +637,8 @@ export async function unverifyFact(key: string): Promise<ActionResult> {
     .update({ verified: false, verified_by: null, verified_at: null })
     .eq("key", key);
   if (error) return { ok: false, error: logAndMask("admin/content:write", error, ADMIN_ACTION_FAILED) };
+
+  await audit(sb, caller.userId, "fact_unverified", "abcac_facts", null, { key });
 
   revalidateAll();
   return { ok: true };
@@ -520,6 +661,14 @@ export async function updateFactValue(key: string, value: string): Promise<Actio
   const sb = createSupabaseServerClient();
   const { error } = await sb.from("abcac_facts").update({ value: trimmed }).eq("key", key);
   if (error) return { ok: false, error: logAndMask("admin/content:write", error, ADMIN_ACTION_FAILED) };
+
+  // The new value is the point of the entry; the DB trigger drops the
+  // confirmation on any change, which the reader needs to know happened.
+  await audit(sb, caller.userId, "fact_value_updated", "abcac_facts", null, {
+    key,
+    value: trimmed,
+    verification_cleared: true,
+  });
 
   revalidateAll();
   return { ok: true };

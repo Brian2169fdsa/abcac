@@ -2,6 +2,7 @@
 
 import { useMemo, useState, useTransition } from "react";
 import { Button } from "@/components/ui/button";
+import { ReadOnlyFieldset } from "@/components/admin/admin-capabilities";
 import {
   upsertSupervisionRecord,
   deleteSupervisionRecord,
@@ -71,20 +72,25 @@ export function MemberSupervisionManage({
   );
 
   return (
-    <div className="space-y-4">
-      <AddRecordForm memberId={memberId} />
-      {sorted.length === 0 ? (
-        <div className="rounded-xl border border-line bg-surface px-5 py-6 text-center text-sm text-muted">
-          No supervision records.
-        </div>
-      ) : (
-        <ul className="space-y-3">
-          {sorted.map((rec) => (
-            <RecordRow key={rec.id} memberId={memberId} rec={rec} />
-          ))}
-        </ul>
-      )}
-    </div>
+    // Write gate — branch 2 (admin-capabilities.tsx): each row IS the
+    // supervision record (dates, supervisee, hours), so the list stays
+    // readable for a limited-staff viewer.
+    <ReadOnlyFieldset action="Editing supervision records">
+      <div className="space-y-4">
+        <AddRecordForm memberId={memberId} />
+        {sorted.length === 0 ? (
+          <div className="rounded-xl border border-line bg-surface px-5 py-6 text-center text-sm text-muted">
+            No supervision records.
+          </div>
+        ) : (
+          <ul className="space-y-3">
+            {sorted.map((rec) => (
+              <RecordRow key={rec.id} memberId={memberId} rec={rec} />
+            ))}
+          </ul>
+        )}
+      </div>
+    </ReadOnlyFieldset>
   );
 }
 

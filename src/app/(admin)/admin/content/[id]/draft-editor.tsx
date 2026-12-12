@@ -8,6 +8,7 @@ import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { WRITER_MODEL_NAME } from "@/lib/content/model";
 import { updateContentDraft, type DraftInput } from "../actions";
+import { ReadOnlyFieldset } from "@/components/admin/admin-capabilities";
 
 const MESSAGES: Record<string, string> = {
   unauthorized: "Your session has expired — sign in again.",
@@ -80,9 +81,12 @@ export function DraftEditor({
           Nothing written yet. {WRITER_MODEL_NAME} will draft this item once generation is
           switched on — or you can write it yourself now.
         </p>
-        <Button size="sm" variant="outline" className="mt-3" onClick={() => setOpen(true)}>
-          Write it now
-        </Button>
+        {/* Write gate — branch 2 (admin-capabilities.tsx): the note above stays. */}
+        <ReadOnlyFieldset action="Writing a draft">
+          <Button size="sm" variant="outline" className="mt-3" onClick={() => setOpen(true)}>
+            Write it now
+          </Button>
+        </ReadOnlyFieldset>
       </div>
     );
   }
@@ -100,114 +104,118 @@ export function DraftEditor({
         </p>
       ) : null}
 
-      <div className="space-y-4">
-        <label className="block">
-          <span className="text-sm font-semibold">Title</span>
-          <input
-            type="text"
-            value={form.title}
-            maxLength={300}
-            onChange={(e) => set("title", e.target.value)}
-            placeholder="Headline"
-            className="mt-1 block w-full rounded-lg border border-line bg-surface px-3 py-2 text-sm text-ink"
-          />
-        </label>
-
-        <div className="grid gap-4 sm:grid-cols-2">
+      {/* Write gate — branch 2: the draft text IS the record, so the fields
+          stay on screen and go dead rather than disappearing. */}
+      <ReadOnlyFieldset action="Editing a draft">
+        <div className="space-y-4">
           <label className="block">
-            <span className="text-sm font-semibold">Topic</span>
+            <span className="text-sm font-semibold">Title</span>
             <input
               type="text"
-              value={form.topic}
-              onChange={(e) => set("topic", e.target.value)}
+              value={form.title}
+              maxLength={300}
+              onChange={(e) => set("title", e.target.value)}
+              placeholder="Headline"
               className="mt-1 block w-full rounded-lg border border-line bg-surface px-3 py-2 text-sm text-ink"
             />
           </label>
+
+          <div className="grid gap-4 sm:grid-cols-2">
+            <label className="block">
+              <span className="text-sm font-semibold">Topic</span>
+              <input
+                type="text"
+                value={form.topic}
+                onChange={(e) => set("topic", e.target.value)}
+                className="mt-1 block w-full rounded-lg border border-line bg-surface px-3 py-2 text-sm text-ink"
+              />
+            </label>
+            <label className="block">
+              <span className="text-sm font-semibold">Category</span>
+              <input
+                type="text"
+                value={form.category}
+                onChange={(e) => set("category", e.target.value)}
+                className="mt-1 block w-full rounded-lg border border-line bg-surface px-3 py-2 text-sm text-ink"
+              />
+            </label>
+          </div>
+
+          {isBlog ? (
+            <>
+              <label className="block">
+                <span className="text-sm font-semibold">URL slug</span>
+                <span className="mt-0.5 block text-xs text-muted">
+                  The public address: /blog/{form.slug || "…"}
+                </span>
+                <input
+                  type="text"
+                  value={form.slug}
+                  onChange={(e) => set("slug", e.target.value)}
+                  placeholder="exam-fees-explained"
+                  className="mt-1 block w-full rounded-lg border border-line bg-surface px-3 py-2 font-mono text-sm text-ink"
+                />
+              </label>
+
+              <label className="block">
+                <span className="text-sm font-semibold">Excerpt</span>
+                <span className="mt-0.5 block text-xs text-muted">
+                  The summary shown on the blog index and in search results.
+                </span>
+                <textarea
+                  rows={2}
+                  value={form.excerpt}
+                  onChange={(e) => set("excerpt", e.target.value)}
+                  className="mt-1 block w-full rounded-lg border border-line bg-surface px-3 py-2 text-sm text-ink"
+                />
+              </label>
+            </>
+          ) : null}
+
           <label className="block">
-            <span className="text-sm font-semibold">Category</span>
-            <input
-              type="text"
-              value={form.category}
-              onChange={(e) => set("category", e.target.value)}
-              className="mt-1 block w-full rounded-lg border border-line bg-surface px-3 py-2 text-sm text-ink"
+            <span className="text-sm font-semibold">
+              {isBlog ? "Article body" : "Post text"}
+            </span>
+            <span className="mt-0.5 block text-xs text-muted">
+              {isBlog
+                ? "Markdown, the same as the articles already on /blog."
+                : "Plain text, as it will appear on the platform."}
+            </span>
+            <textarea
+              rows={isBlog ? 22 : 6}
+              value={form.body}
+              onChange={(e) => set("body", e.target.value)}
+              className="mt-1 block w-full rounded-lg border border-line bg-surface px-3 py-2 font-mono text-sm leading-relaxed text-ink"
             />
           </label>
         </div>
 
-        {isBlog ? (
-          <>
-            <label className="block">
-              <span className="text-sm font-semibold">URL slug</span>
-              <span className="mt-0.5 block text-xs text-muted">
-                The public address: /blog/{form.slug || "…"}
-              </span>
-              <input
-                type="text"
-                value={form.slug}
-                onChange={(e) => set("slug", e.target.value)}
-                placeholder="exam-fees-explained"
-                className="mt-1 block w-full rounded-lg border border-line bg-surface px-3 py-2 font-mono text-sm text-ink"
-              />
-            </label>
-
-            <label className="block">
-              <span className="text-sm font-semibold">Excerpt</span>
-              <span className="mt-0.5 block text-xs text-muted">
-                The summary shown on the blog index and in search results.
-              </span>
-              <textarea
-                rows={2}
-                value={form.excerpt}
-                onChange={(e) => set("excerpt", e.target.value)}
-                className="mt-1 block w-full rounded-lg border border-line bg-surface px-3 py-2 text-sm text-ink"
-              />
-            </label>
-          </>
+        {willReopen ? (
+          <p className="mt-4 rounded-lg border border-accent/30 bg-accent/[0.06] px-3 py-2 text-sm text-accent">
+            Saving this will send the item back to <span className="font-semibold">needs review</span>{" "}
+            and clear its approval. The accuracy check was run against the previous text, so edited
+            copy has to be checked and approved again.
+          </p>
         ) : null}
 
-        <label className="block">
-          <span className="text-sm font-semibold">
-            {isBlog ? "Article body" : "Post text"}
+        <div className="mt-4 flex flex-wrap items-center gap-3">
+          <Button size="sm" disabled={pending} onClick={save}>
+            {pending ? "Saving…" : "Save"}
+          </Button>
+          {!hasContent ? (
+            <button
+              type="button"
+              onClick={() => setOpen(false)}
+              className="text-sm font-semibold text-muted hover:text-brand"
+            >
+              Cancel
+            </button>
+          ) : null}
+          <span className="text-xs text-muted">
+            Staff edits are never overwritten by the model.
           </span>
-          <span className="mt-0.5 block text-xs text-muted">
-            {isBlog
-              ? "Markdown, the same as the articles already on /blog."
-              : "Plain text, as it will appear on the platform."}
-          </span>
-          <textarea
-            rows={isBlog ? 22 : 6}
-            value={form.body}
-            onChange={(e) => set("body", e.target.value)}
-            className="mt-1 block w-full rounded-lg border border-line bg-surface px-3 py-2 font-mono text-sm leading-relaxed text-ink"
-          />
-        </label>
-      </div>
-
-      {willReopen ? (
-        <p className="mt-4 rounded-lg border border-accent/30 bg-accent/[0.06] px-3 py-2 text-sm text-accent">
-          Saving this will send the item back to <span className="font-semibold">needs review</span>{" "}
-          and clear its approval. The accuracy check was run against the previous text, so edited
-          copy has to be checked and approved again.
-        </p>
-      ) : null}
-
-      <div className="mt-4 flex flex-wrap items-center gap-3">
-        <Button size="sm" disabled={pending} onClick={save}>
-          {pending ? "Saving…" : "Save"}
-        </Button>
-        {!hasContent ? (
-          <button
-            type="button"
-            onClick={() => setOpen(false)}
-            className="text-sm font-semibold text-muted hover:text-brand"
-          >
-            Cancel
-          </button>
-        ) : null}
-        <span className="text-xs text-muted">
-          Staff edits are never overwritten by the model.
-        </span>
-      </div>
+        </div>
+      </ReadOnlyFieldset>
     </div>
   );
 }

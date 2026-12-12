@@ -3,6 +3,7 @@
 import { useState, useTransition } from "react";
 import { Button } from "@/components/ui/button";
 import { issueRefund } from "./refund-actions";
+import { ReadOnlyFieldset } from "@/components/admin/admin-capabilities";
 
 // Staff-facing refund control on the payment detail page. The amount box is
 // optional: left blank it refunds everything still outstanding on the charge,
@@ -78,70 +79,75 @@ export function RefundPanel({
       {blockedReason ? (
         <p className="mt-4 text-sm font-semibold text-accent">{blockedReason}</p>
       ) : (
-        <>
-          <div className="mt-4 grid gap-4 sm:grid-cols-3">
-            <label className="text-sm">
-              <span className="text-xs font-semibold uppercase tracking-wide text-muted">
-                Amount ({currency.toUpperCase()})
-              </span>
-              <input
-                type="number"
-                min="0.01"
-                step="0.01"
-                value={amount}
-                onChange={(e) => setAmount(e.target.value)}
-                placeholder={`${dollars(remainingCents)} (full)`}
-                className="mt-1 w-full rounded-lg border border-line bg-bg px-3 py-2"
-              />
-            </label>
-            <label className="text-sm">
-              <span className="text-xs font-semibold uppercase tracking-wide text-muted">Reason</span>
-              <select
-                value={reason}
-                onChange={(e) => setReason(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-line bg-bg px-3 py-2"
-              >
-                {REASONS.map((r) => (
-                  <option key={r.value} value={r.value}>
-                    {r.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="text-sm">
-              <span className="text-xs font-semibold uppercase tracking-wide text-muted">
-                Internal note
-              </span>
-              <input
-                type="text"
-                value={note}
-                onChange={(e) => setNote(e.target.value)}
-                placeholder="Optional"
-                className="mt-1 w-full rounded-lg border border-line bg-bg px-3 py-2"
-              />
-            </label>
-          </div>
+        // Write gate — branch 2 (admin-capabilities.tsx). The panel says how
+        // much is still refundable; a dead Refund button still tells the reader
+        // a refund is possible, where hiding it would not.
+        <ReadOnlyFieldset action="Issuing a refund">
+          <>
+            <div className="mt-4 grid gap-4 sm:grid-cols-3">
+              <label className="text-sm">
+                <span className="text-xs font-semibold uppercase tracking-wide text-muted">
+                  Amount ({currency.toUpperCase()})
+                </span>
+                <input
+                  type="number"
+                  min="0.01"
+                  step="0.01"
+                  value={amount}
+                  onChange={(e) => setAmount(e.target.value)}
+                  placeholder={`${dollars(remainingCents)} (full)`}
+                  className="mt-1 w-full rounded-lg border border-line bg-bg px-3 py-2"
+                />
+              </label>
+              <label className="text-sm">
+                <span className="text-xs font-semibold uppercase tracking-wide text-muted">Reason</span>
+                <select
+                  value={reason}
+                  onChange={(e) => setReason(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-line bg-bg px-3 py-2"
+                >
+                  {REASONS.map((r) => (
+                    <option key={r.value} value={r.value}>
+                      {r.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="text-sm">
+                <span className="text-xs font-semibold uppercase tracking-wide text-muted">
+                  Internal note
+                </span>
+                <input
+                  type="text"
+                  value={note}
+                  onChange={(e) => setNote(e.target.value)}
+                  placeholder="Optional"
+                  className="mt-1 w-full rounded-lg border border-line bg-bg px-3 py-2"
+                />
+              </label>
+            </div>
 
-          <label className="mt-4 flex items-start gap-2 text-sm">
-            <input
-              type="checkbox"
-              checked={confirmed}
-              onChange={(e) => setConfirmed(e.target.checked)}
-              className="mt-1"
-            />
-            <span>
-              I confirm this refund should be sent to the payer now. Money leaves ABCAC&apos;s Stripe
-              account immediately.
-            </span>
-          </label>
+            <label className="mt-4 flex items-start gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={confirmed}
+                onChange={(e) => setConfirmed(e.target.checked)}
+                className="mt-1"
+              />
+              <span>
+                I confirm this refund should be sent to the payer now. Money leaves ABCAC&apos;s Stripe
+                account immediately.
+              </span>
+            </label>
 
-          <div className="mt-4 flex flex-wrap items-center gap-3">
-            <Button size="sm" disabled={pending || !confirmed} onClick={submit}>
-              {pending ? "Refunding…" : amount.trim() ? "Refund this amount" : "Refund in full"}
-            </Button>
-            {error ? <span className="text-sm font-semibold text-accent">{error}</span> : null}
-          </div>
-        </>
+            <div className="mt-4 flex flex-wrap items-center gap-3">
+              <Button size="sm" disabled={pending || !confirmed} onClick={submit}>
+                {pending ? "Refunding…" : amount.trim() ? "Refund this amount" : "Refund in full"}
+              </Button>
+              {error ? <span className="text-sm font-semibold text-accent">{error}</span> : null}
+            </div>
+          </>
+        </ReadOnlyFieldset>
       )}
 
       {done ? (

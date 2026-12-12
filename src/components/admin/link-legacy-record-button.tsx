@@ -3,6 +3,7 @@
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { linkLegacyRecord } from "@/app/(admin)/admin/approvals/link-legacy-record";
+import { ReadOnlyNotice, useCanWrite } from "@/components/admin/admin-capabilities";
 
 const MESSAGES: Record<string, string> = {
   unauthorized: "Your session expired — sign in again.",
@@ -17,16 +18,18 @@ const MESSAGES: Record<string, string> = {
 /** Staff action on /admin/approvals: tie this signup to the legacy roster
  *  record shown beside it, so the Legacy page stops reporting the person as
  *  having no account and the invite scripts stop queueing them a second one. */
-export function LinkLegacyRecordButton({
-  memberId,
-  legacyRecordId,
-  needsConfirmation = false,
-}: {
+interface LinkLegacyRecordButtonProps {
   memberId: string;
   legacyRecordId: string;
   /** A name-only or contested match: ask before linking. */
   needsConfirmation?: boolean;
-}) {
+}
+
+function LinkLegacyRecordButtonControl({
+  memberId,
+  legacyRecordId,
+  needsConfirmation = false,
+}: LinkLegacyRecordButtonProps) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
@@ -61,4 +64,11 @@ export function LinkLegacyRecordButton({
       {error ? <span className="text-xs font-semibold text-red-600">{error}</span> : null}
     </span>
   );
+}
+
+/** Write gate — branch 1 (a bare action button; see admin-capabilities.tsx). */
+export function LinkLegacyRecordButton(props: LinkLegacyRecordButtonProps) {
+  const canWrite = useCanWrite();
+  if (!canWrite) return <ReadOnlyNotice action="Linking a roster record" />;
+  return <LinkLegacyRecordButtonControl {...props} />;
 }

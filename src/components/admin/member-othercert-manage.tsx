@@ -3,6 +3,7 @@
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
+import { ReadOnlyFieldset } from "@/components/admin/admin-capabilities";
 import {
   upsertOtherCert,
   deleteOtherCert,
@@ -183,15 +184,19 @@ export function MemberOtherCertManage({
   rows: any[];
 }) {
   return (
-    <div className="space-y-4">
-      {rows.length === 0 ? (
-        <p className="rounded-xl border border-line bg-surface p-5 text-sm text-muted">
-          No certifications recorded yet. Add one below.
-        </p>
-      ) : (
-        rows.map((row) => <OtherCertEditRow key={row.id} memberId={memberId} row={row} />)
-      )}
-      <AddOtherCertForm memberId={memberId} />
-    </div>
+    // Write gate — branch 2 (admin-capabilities.tsx): each row's fields ARE
+    // the certification record, so the cards stay readable and go dead.
+    <ReadOnlyFieldset action="Editing other certifications">
+      <div className="space-y-4">
+        {rows.length === 0 ? (
+          <p className="rounded-xl border border-line bg-surface p-5 text-sm text-muted">
+            No certifications recorded yet. Add one below.
+          </p>
+        ) : (
+          rows.map((row) => <OtherCertEditRow key={row.id} memberId={memberId} row={row} />)
+        )}
+        <AddOtherCertForm memberId={memberId} />
+      </div>
+    </ReadOnlyFieldset>
   );
 }
