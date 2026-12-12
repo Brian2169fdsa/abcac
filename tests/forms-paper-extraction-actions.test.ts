@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { makeClient, type ResultFor } from "./helpers/supabase-fake";
+import { landedPacketRow } from "./helpers/packet-write-echo";
 
 // ---------------------------------------------------------------------------
 // The member's four verbs on the packet page: start a reading, check it, put
@@ -89,7 +90,10 @@ function jobRow(overrides: Record<string, unknown> = {}) {
 function setup(job: Record<string, unknown> | null, applications: unknown[] = []) {
   const resultFor: ResultFor = (table, op) => {
     if (table === "paper_extraction_jobs") return op === "select" ? { data: job } : { data: { id: JOB_ID } };
-    if (table === "applications") return op === "select" ? { data: applications } : { data: { id: "app-new" } };
+    if (table === "applications")
+      return op === "select"
+        ? { data: applications }
+        : landedPacketRow(adminRef.current, op === "update" ? "update" : "insert", "app-new");
     return { data: null };
   };
   adminRef.current = makeClient({ id: "m1" }, resultFor);

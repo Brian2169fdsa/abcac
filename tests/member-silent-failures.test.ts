@@ -778,15 +778,22 @@ const ALLOWED_UNGUARDED: Record<string, string> = {
   // tests/cert-sync-refusal-cause.test.ts.
   "src/app/(portal)/account/testing/testing-registration-form.tsx :: const { data: auth } = await supabase.auth.getUser()":
     "client component reading its own auth user before checkout; a failed read yields no user and the next line throws MemberMessageError(\"Your session expired...\"), which the form shows inline — it cannot read as an empty state.",
-  'src/app/(portal)/account/forms/actions.ts :: const { data: testingRequest } = await admin.from("testing_requests").select("id").eq("id", input.testingRequestId).eq("member_id", memberId).maybeSingle()':
-    "server ACTION ownership pre-check: a failed read takes the `if (!testingRequest)` branch, which returns \"Select one of your own exam pre-registrations.\" — the member is refused in a sentence, never shown an empty list as the truth.",
-  'src/app/(portal)/account/forms/actions.ts :: const { data: application } = await admin.from("applications").select("id,status,member_notes").eq("id", input.applicationId).eq("member_id", memberId).maybeSingle()':
-    "server ACTION pre-check before inviting a signer: a failed read takes the `if (!application || ...)` branch, which returns \"Save the application before inviting a signer.\" — an explicit refusal, never an empty state.",
+  // The three /account/forms reads that used to sit here are gone: all three
+  // now bind `error`. Their reasons conceded what was wrong with them — each
+  // one "refuses in a sentence", but the sentence was about the MEMBER. A
+  // failed read told an applicant whose exam pre-registration is sitting there
+  // to "Select one of your own exam pre-registrations" (after refusing a save
+  // carrying a whole packet of typing), and told an applicant whose packet is
+  // saved to "Save the application before inviting a signer" / "Save your
+  // packet before we read your upload into it" — a loop they cannot leave,
+  // whose one available move is to start the packet again. A refusal naming
+  // the wrong cause is a false statement said confidently, not an exemption.
+  // Each now answers a read failure with "we could not open/check ... just
+  // now", and the three member-caused sentences are still returned where they
+  // are true. See tests/forms-save-return-truth.test.ts.
+  //
   // The two signer-invitation reads that used to sit here (revoke and resend)
-  // now bind `error` and separate "we could not look it up" from "that
-  // invitation does not exist" — see src/lib/signer-invitation.ts.
-  'src/app/(portal)/account/forms/actions.ts :: const { data: application } = await admin.from("applications").select("id").eq("id", input.applicationId).eq("member_id", memberId).maybeSingle()':
-    "server ACTION pre-check before reading a paper upload into a packet: a failed read takes the `if (!application)` branch, which returns \"Save your packet before we read your upload into it.\" — an explicit refusal, never an empty state.",
+  // bind `error` the same way — see src/lib/signer-invitation.ts.
 };
 
 /** Enumerated once: the resolver matches these objects, not copies of them. */

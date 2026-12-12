@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { makeClient, type ResultFor } from "./helpers/supabase-fake";
+import { landedPacketRow } from "./helpers/packet-write-echo";
 
 // ---------------------------------------------------------------------------
 // Draft save + restore round trip for /account/forms?workflow=initial:cac.
@@ -49,7 +50,13 @@ function setup(adminResult: ResultFor) {
 /** Only the applications row is interesting; everything else is empty. */
 const savesCleanly =
   (rowId = "app-1"): ResultFor =>
-  (table, op) => (table === "applications" && (op === "insert" || op === "update") ? { data: { id: rowId } } : { data: null });
+  (table, op) =>
+    table === "applications" && (op === "insert" || op === "update")
+      // The row a database that STORED this write would hand back: the save
+      // asks its own columns back in the writing statement and reports "saved"
+      // only when they come back holding it.
+      ? landedPacketRow(adminRef.current, op, rowId)
+      : { data: null };
 
 /**
  * The read path: what the forms page would hand the workspace for a member
@@ -157,7 +164,7 @@ describe("saveDigitalApplication — draft save", () => {
     };
     setup((table, op) => {
       if (table === "applications" && op === "select") return { data: [existing] };
-      if (table === "applications" && op === "update") return { data: { id: "app-existing" } };
+      if (table === "applications" && op === "update") return landedPacketRow(adminRef.current, op, "app-existing");
       return { data: null };
     });
 
@@ -172,7 +179,7 @@ describe("saveDigitalApplication — draft save", () => {
   it("does not touch a legacy draft row that holds the member's own free-text notes", async () => {
     setup((table, op) => {
       if (table === "applications" && op === "select") return { data: [{ id: "legacy", status: "draft", submitted_at: null, member_notes: "I called the office about my transcript." }] };
-      if (table === "applications" && op === "insert") return { data: { id: "app-new" } };
+      if (table === "applications" && op === "insert") return landedPacketRow(adminRef.current, op, "app-new");
       return { data: null };
     });
     const result = await saveDigitalApplication({ workflowKey: "initial:cac", submissionMode: "digital", status: "draft", documents: typedPacket() });
@@ -184,7 +191,7 @@ describe("saveDigitalApplication — draft save", () => {
   it("updates the packet the page opened, matching both app_type spellings", async () => {
     setup((table, op) => {
       if (table === "applications" && op === "select") return { data: { id: "app-1", status: "draft" } };
-      if (table === "applications" && op === "update") return { data: { id: "app-1" } };
+      if (table === "applications" && op === "update") return landedPacketRow(adminRef.current, op, "app-1");
       return { data: null };
     });
     const result = await saveDigitalApplication({ id: "app-1", workflowKey: "initial:cac", submissionMode: "digital", status: "draft", documents: typedPacket("Updated") });

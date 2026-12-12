@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { readFileSync } from "fs";
 import { makeClient, type ResultFor } from "./helpers/supabase-fake";
+import { landedPacketRow } from "./helpers/packet-write-echo";
 import { blankComments } from "./helpers/supabase-queries";
 
 // ---------------------------------------------------------------------------
@@ -90,7 +91,8 @@ function setup(rows: unknown[] | null, writtenId = "app-new"): ResultFor {
   const resolver: ResultFor = (table, op) => {
     if (table !== "applications") return { data: null };
     if (op === "select") return { data: rows };
-    return { data: { id: writtenId } };
+    // The write comes back holding what it wrote — see landedPacketRow.
+    return landedPacketRow(adminRef.current, op === "update" ? "update" : "insert", writtenId);
   };
   adminRef.current = makeClient({ id: "m1" }, resolver);
   return resolver;
@@ -234,7 +236,7 @@ describe("a failed read is still not 'you have no draft'", () => {
     adminRef.current = makeClient({ id: "m1" }, (table, op) => {
       if (table !== "applications") return { data: null };
       if (op === "select") return { data: null, error: { message: "upstream timeout" } };
-      return { data: { id: "app-new" } };
+      return landedPacketRow(adminRef.current, op === "update" ? "update" : "insert", "app-new");
     });
     const result = await save();
     expect(result.ok).toBe(false);
