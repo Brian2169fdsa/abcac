@@ -284,42 +284,42 @@ describe("marking a thread read", () => {
 });
 
 /**
- * The builder the fake handed out for the first `.from()` of a chain.
- *
- * `callsFor(...).filters` records a filter's column and value but NOT which
- * operator applied it — `.eq` and `.neq` are the same vi.fn there. For the
- * badge counts that distinction IS the behaviour: `author_role = 'member'` and
+ * `callsFor(...).filters` flattens every filter method to `{ col, val }`, so a
+ * test reading it cannot tell `.eq` from `.neq`. For the badge counts that
+ * distinction IS the behaviour — `author_role = 'member'` and
  * `author_role <> 'member'` are opposite questions, and a test blind to the
- * difference would pass with the counts inverted. So these two assert on the
- * builder's own method mocks instead.
+ * difference would pass with the two counts inverted. `filtersFor(table,
+ * method)` keeps the method, so these two use it.
  */
-function builderOf(): Record<string, { mock: { calls: unknown[][] } }> {
-  const results = (fake.client.from as unknown as { mock: { results: { value: unknown }[] } }).mock
-    .results;
-  return results[0].value as never;
-}
-
 describe("the unread badges", () => {
   it("counts the member's unread with the same rule the in-memory counter uses", async () => {
     const sb = client(() => ({ data: null, error: null, count: 3 }));
     const result = await countUnreadForMember(sb, MEMBER);
     expect(result).toEqual({ ok: true, count: 3 });
-    const b = builderOf();
-    expect(b.eq.mock.calls).toEqual([["member_id", MEMBER]]);
-    // NOT eq: a member's own messages are never unread mail from themselves.
-    expect(b.neq.mock.calls).toEqual([["author_role", "member"]]);
-    expect(b.is.mock.calls).toEqual([["read_by_member_at", null]]);
+    expect(fake.filtersFor("application_messages", "eq").map((f) => [f.col, f.val])).toEqual([
+      ["member_id", MEMBER],
+    ]);
+    // NEQ, not eq: a member's own messages are never unread mail from themselves.
+    expect(fake.filtersFor("application_messages", "neq").map((f) => [f.col, f.val])).toEqual([
+      ["author_role", "member"],
+    ]);
+    expect(fake.filtersFor("application_messages", "is").map((f) => [f.col, f.val])).toEqual([
+      ["read_by_member_at", null],
+    ]);
   });
 
   it("counts only member questions for ABCAC's badge", async () => {
     const sb = client(() => ({ data: null, error: null, count: 7 }));
     const result = await countUnreadForAdmin(sb);
     expect(result).toEqual({ ok: true, count: 7 });
-    const b = builderOf();
-    // eq this time: an admin reply is not work waiting on the administrator.
-    expect(b.eq.mock.calls).toEqual([["author_role", "member"]]);
-    expect(b.neq.mock.calls).toEqual([]);
-    expect(b.is.mock.calls).toEqual([["read_by_admin_at", null]]);
+    // EQ this time: an admin reply is not work waiting on the administrator.
+    expect(fake.filtersFor("application_messages", "eq").map((f) => [f.col, f.val])).toEqual([
+      ["author_role", "member"],
+    ]);
+    expect(fake.filtersFor("application_messages", "neq")).toEqual([]);
+    expect(fake.filtersFor("application_messages", "is").map((f) => [f.col, f.val])).toEqual([
+      ["read_by_admin_at", null],
+    ]);
   });
 
   it("reads a null count as zero, and a failure as a failure", async () => {
