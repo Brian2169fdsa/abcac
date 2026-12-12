@@ -23,13 +23,15 @@ const HELPER = "@/lib/checkout-error-copy";
 /**
  * Surfaces allowed to map codes themselves, each with the reason. A file leaves
  * this list by being fixed, never by being added to it to make the test pass.
+ *
+ * Empty, and meant to stay that way. The one entry was
+ * src/components/portal-forms.tsx, held back while claude/silent-write-failures
+ * rewrote its error path; that branch merged, so the exemption was stale and
+ * the form now routes the reciprocity fee's failure through the shared map like
+ * every other surface. `routes every pay surface's error copy through the
+ * shared map` is what holds it there.
  */
-const ALLOWED_WITHOUT_SHARED_MAP: Record<string, string> = {
-  // In the open PR for silent write failures (claude/silent-write-failures),
-  // which rewrites this file's whole error path. Converting it here would
-  // conflict; it joins the roster once that merges.
-  "src/components/portal-forms.tsx": "rewritten in the silent-write-failures branch",
-};
+const ALLOWED_WITHOUT_SHARED_MAP: Record<string, string> = {};
 
 function walk(dir: string, out: string[] = []): string[] {
   for (const entry of readdirSync(path.join(ROOT, dir), { withFileTypes: true })) {
@@ -59,7 +61,25 @@ describe("checkout pay surfaces", () => {
     expect(offenders).toEqual([]);
   });
 
+  it("includes the reciprocity submit form, which was the allowlist's last entry", () => {
+    // Named rather than left to the sweep above: the sweep would also pass if
+    // portal-forms.tsx stopped POSTing to a Checkout route at all, and the
+    // $150 IC&RC transfer fee is started from this form and nowhere else.
+    const form = PAY_SURFACES.find(({ rel }) => rel === "src/components/portal-forms.tsx");
+    expect(form, "portal-forms.tsx no longer POSTs to a Checkout route").toBeDefined();
+    expect(form!.text).toContain(HELPER);
+    expect(form!.text).toContain("checkoutErrorMessage(checkoutCode, RECIPROCITY_CHECKOUT_COPY)");
+    // The sentence the form OWNS about the request having saved. Replacing the
+    // old blanket "ABCAC will invoice you the $150 transfer fee" with the
+    // shared map must not cost the member the one fact that is always true.
+    expect(form!.text).toContain("Your outbound IC&RC reciprocity request was submitted");
+    // And the paused-payments branch keeps its own note: there the invoice
+    // promise is true, so it is not routed through the code map.
+    expect(form!.text).toContain('setDone("out_invoice")');
+  });
+
   it("keeps the allowlist honest", () => {
+    // Empty today, so this loop guards the next entry rather than this one.
     for (const rel of Object.keys(ALLOWED_WITHOUT_SHARED_MAP)) {
       const surface = PAY_SURFACES.find((s) => s.rel === rel);
       expect(surface, `${rel} is allowlisted but is no longer a pay surface`).toBeDefined();

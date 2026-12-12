@@ -21,13 +21,16 @@ const RECIPROCITY_SLUG = "icrc-reciprocity-transfer";
  *
  * ReciprocityForm (src/components/portal-forms.tsx) saves the request FIRST and
  * then starts Checkout, and on any failure — a transient error, payments
- * paused, an unseeded price — it falls back to "ABCAC will invoice you the $150
- * transfer fee" and refreshes the page. Cancelling at Stripe lands the member
- * back on /account/requests the same way. In both cases the request sat in the
- * history list reading "Awaiting payment" with NO way to pay it: unlike
+ * paused, an unseeded price — it falls back to a note that the request is saved
+ * and refreshes the page. Cancelling at Stripe lands the member back on
+ * /account/requests the same way. In both cases the request sat in the history
+ * list reading "Awaiting payment" with NO way to pay it: unlike
  * /account/testing ("Complete payment") and /account/certification-sync ("Pay …
  * securely"), the reciprocity fee had no resume path anywhere in the portal, so
  * a member who got that far could only wait for staff to invoice them by hand.
+ * That form now points at this button by name through
+ * RECIPROCITY_CHECKOUT_COPY.fallback, and translates the route's code through
+ * the same checkoutErrorMessage map this file does.
  *
  * The amount is read from the catalog — the same source of truth Stripe prices
  * off — rather than typed here, so the button can never quote a stale fee.

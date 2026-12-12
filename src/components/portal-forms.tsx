@@ -6,6 +6,8 @@ import { useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { logAndMask } from "@/lib/member-safe-error";
+import { MemberMessageError } from "@/lib/member-message-error";
+import { checkoutErrorMessage } from "@/lib/checkout-error-copy";
 import { MEMBER_WRITE_MISSED, writeLanded } from "@/lib/scoped-write";
 import {
   canRequestReciprocity,
@@ -41,13 +43,6 @@ function DeleteNotice({ children }: { children: React.ReactNode }) {
     </p>
   );
 }
-
-/**
- * A message that was written FOR the member (a file too big, a wrong file
- * type), so it may be shown as-is. Anything else thrown is a system failure and
- * is masked by logAndMask().
- */
-class MemberMessageError extends Error {}
 
 /** Validate + upload a member file to a private bucket under <uid>/. Returns the stored path. */
 async function uploadMemberFile(
@@ -618,13 +613,34 @@ export function VerificationForm({ certOptions = [] }: { certOptions?: VerifyCer
 //    member abandons payment), then start a credit-card-only Stripe Checkout via
 //    the existing /api/stripe/checkout. We capture the DESTINATION BOARD EMAIL so
 //    the admin can notify the receiving board on approval. If online payment is
-//    not configured/seeded, the request still persists and the member is told
-//    ABCAC will invoice the $150 fee — `npm run build` stays green with no env.
+//    paused the request still persists and the member is told ABCAC will
+//    invoice the $150 fee; if Checkout refuses for any other reason the request
+//    still persists and the member reads the shared checkout sentence for that
+//    reason — `npm run build` stays green with no env.
 //
 //  • Transfer INTO Arizona (inbound notice): no fee. Creates an admin-visible
 //    record (origin board + credential) and confirms to the member.
 const RECIPROCITY_FEE_CENTS = 15000; // $150 IC&RC transfer fee (OUT only)
 const RECIPROCITY_SLUG = "icrc-reciprocity-transfer"; // catalog slug for the $150 fee, if seeded
+
+// What the member reads when the request landed but Checkout did not open.
+//
+// This used to be the paused-payments note for every failure: "Online payment
+// isn't available right now — ABCAC will invoice you the $150 transfer fee."
+// That threw the route's answer away, so a member whose fee the guard refused
+// as already paid was promised a second invoice, and a member who hit a
+// transient failure was told to wait for staff instead of pressing the resume
+// button that is already on this page. The request is saved either way, so the
+// member is told that first — it is ABCAC's own sentence and masking must not
+// swallow it — and then why payment could not start, in the wording every
+// other checkout surface uses (`checkoutErrorMessage`).
+const RECIPROCITY_REQUEST_SAVED =
+  "Your outbound IC&RC reciprocity request was submitted, and we’ll notify the destination board once your transfer is approved.";
+/** Flow-specific wording; everything else comes from checkoutErrorMessage. */
+const RECIPROCITY_CHECKOUT_COPY = {
+  alreadyPaid: "The $150 transfer fee is already paid — refresh this page to see its status.",
+  fallback: "Payment could not start. Use the pay button beside this request in your history below to try again, or contact ABCAC and we will invoice the $150 fee.",
+};
 
 export function ReciprocityForm({ certOptions = [] }: { certOptions?: CredentialOnFile[] }) {
   const router = useRouter();
@@ -634,6 +650,9 @@ export function ReciprocityForm({ certOptions = [] }: { certOptions?: Credential
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<null | "out_paid" | "out_invoice" | "into">(null);
+  // Set when the request saved but Checkout did not open: holds the shared
+  // checkout sentence for whatever the route (or the network) answered.
+  const [unpaidNote, setUnpaidNote] = useState<string | null>(null);
   const outCheck = canRequestReciprocity("out_of_az", certOptions);
 
   if (done === "into")
@@ -642,6 +661,8 @@ export function ReciprocityForm({ certOptions = [] }: { certOptions?: Credential
     return <SuccessNote>Your outbound IC&RC reciprocity request was submitted. Online payment isn’t available right now — ABCAC will invoice you the $150 transfer fee. We’ll notify the destination board once your transfer is approved.</SuccessNote>;
   if (done === "out_paid")
     return <SuccessNote>Your outbound IC&RC reciprocity request was submitted. Redirecting you to pay the $150 transfer fee…</SuccessNote>;
+  if (unpaidNote)
+    return <SuccessNote>{RECIPROCITY_REQUEST_SAVED} {unpaidNote}</SuccessNote>;
 
   async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -692,6 +713,10 @@ export function ReciprocityForm({ certOptions = [] }: { certOptions?: Credential
       // OUT of Arizona: start the $150 credit-card Stripe Checkout. Degrade
       // gracefully if payments aren't configured/seeded, or are paused for launch.
       if (!paymentsEnabled) { setDone("out_invoice"); router.refresh(); return; }
+      // The route answers a refusal with a machine code, never a sentence. Hold
+      // it so the member gets the shared copy for that code; a network failure
+      // leaves it null, which is the shared helper's fallback.
+      let checkoutCode: unknown = null;
       try {
         const res = await fetch("/api/stripe/checkout", {
           method: "POST",
@@ -700,9 +725,11 @@ export function ReciprocityForm({ certOptions = [] }: { certOptions?: Credential
         });
         const data = await res.json().catch(() => ({}));
         if (res.ok && data?.url) { setDone("out_paid"); window.location.href = data.url as string; return; }
-      } catch { /* fall through to invoice messaging */ }
-      // Checkout unavailable — request is saved; ABCAC will invoice the fee.
-      setDone("out_invoice");
+        checkoutCode = data?.error ?? null;
+      } catch { /* network failure — no code to translate */ }
+      // Checkout did not open. The request is saved, so say that, then say why
+      // payment could not start in the one shared wording.
+      setUnpaidNote(checkoutErrorMessage(checkoutCode, RECIPROCITY_CHECKOUT_COPY));
       router.refresh();
     } catch (err) {
       setError(logAndMask("portal/reciprocity_requests:submit", err));

@@ -11,9 +11,11 @@
  *
  *   err instanceof MemberMessageError ? err.message : logAndMask(context, err)
  *
- * This is the pattern `src/components/portal-forms.tsx` established with a
- * file-local copy of this class; it lives here so a second member-facing form
- * does not need a third. (portal-forms.tsx still has its own — it is in an
- * open PR, so collapsing the two is a follow-up, not this change.)
+ * `src/components/portal-forms.tsx` established the pattern with a file-local
+ * copy of this class. Two classes of the same name doing the same job is the
+ * drift this module exists to prevent: an `instanceof` against the wrong one
+ * either masks a sentence meant for the member or leaks one that was not. So
+ * portal-forms.tsx now imports this class, and every member-facing form that
+ * needs the marker imports it from here rather than declaring its own.
  */
 export class MemberMessageError extends Error {}
