@@ -4,7 +4,14 @@ import { useState } from "react";
 import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { formatPrice, getProductBySlug } from "@/lib/catalog";
+import { checkoutErrorMessage } from "@/lib/checkout-error-copy";
 import { PAYMENTS_PAUSED_TITLE, paymentsEnabled } from "@/lib/feature-flags";
+
+/** Flow-specific wording; everything else comes from checkoutErrorMessage. */
+const RECIPROCITY_COPY = {
+  alreadyPaid: "This fee is already paid — refresh the page.",
+  fallback: "Payment could not start. Contact ABCAC and we will invoice this fee.",
+};
 
 /** Catalog slug for the IC&RC transfer fee, as src/lib/portal-routing.ts names it. */
 const RECIPROCITY_SLUG = "icrc-reciprocity-transfer";
@@ -56,13 +63,9 @@ export function ReciprocityPayButton({ requestId }: { requestId: string }) {
         window.location.href = data.url as string;
         return;
       }
-      setError(
-        data?.error === "already_paid"
-          ? "This fee is already paid — refresh the page."
-          : "Payment could not start. Contact ABCAC and we will invoice this fee.",
-      );
+      setError(checkoutErrorMessage(data?.error, RECIPROCITY_COPY));
     } catch {
-      setError("Payment could not start. Contact ABCAC and we will invoice this fee.");
+      setError(checkoutErrorMessage(null, RECIPROCITY_COPY));
     }
     setLoading(false);
   }

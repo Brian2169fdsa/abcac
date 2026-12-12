@@ -242,7 +242,8 @@ export default async function RenewalsPage() {
                     there is nothing in the renewal window right now.
                   </p>
                   <p className="mt-2 text-sm text-muted">
-                    Recertification reinstates it — you do not need a new initial application.{" "}
+                    Recertification reinstates it — you do not need a new initial application.
+                    ABCAC will confirm any additional reinstatement steps for your credential.{" "}
                     <Link
                       href="/account/certification"
                       className="font-semibold text-brand hover:underline"

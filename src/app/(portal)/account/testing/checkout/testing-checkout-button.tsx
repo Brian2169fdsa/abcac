@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { checkoutErrorMessage } from "@/lib/checkout-error-copy";
 
 export function TestingCheckoutButton({ requestId }: { requestId: string }) {
   const [loading, setLoading] = useState(false);
@@ -17,9 +18,11 @@ export function TestingCheckoutButton({ requestId }: { requestId: string }) {
       // double-submitting it). Telling them to "try again" would invite the
       // second charge the guard just refused.
       setError(
-        data.error === "already_paid" || data.error === "testing_request_not_payable"
-          ? "This exam registration has already been paid. Open Exam Registration to see its status."
-          : "Payment could not start. Please try again.",
+        checkoutErrorMessage(data.error, {
+          alreadyPaid:
+            "This exam registration has already been paid. Open Exam Registration to see its status.",
+          fallback: "Payment could not start. Please try again.",
+        }),
       );
       setLoading(false);
       return;

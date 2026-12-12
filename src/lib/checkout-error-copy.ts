@@ -45,7 +45,8 @@ export function isSettledCheckoutError(code: unknown): boolean {
   return (
     code === "already_paid" ||
     code === "invoice_not_payable" ||
-    code === "testing_request_not_payable"
+    code === "testing_request_not_payable" ||
+    code === "application_not_payable"
   );
 }
 
@@ -60,12 +61,21 @@ export function checkoutErrorMessage(
   switch (code) {
     case "payments_paused":
     case "payments_not_configured":
-    case "price_not_configured":
+    // An unseeded Stripe price is ABCAC's to fix, not the member's: from the
+    // member's side it is indistinguishable from payments being closed.
+    case "price_not_found":
+    case "certification_price_not_found":
       return PAYMENTS_UNAVAILABLE;
     case "unauthorized":
+    case "authentication_required":
       return "Please sign in again and retry the payment.";
     case "forbidden":
     case "invoice_not_found":
+    case "testing_request_not_found":
+    case "reciprocity_request_not_found":
+    case "application_not_found":
+    case "sync_request_not_found":
+    case "product_not_found":
       return "We could not find that item on your account. Please contact ABCAC.";
     case "payment_profile_incomplete":
       return "Add an email address to your profile before paying, then try again.";
