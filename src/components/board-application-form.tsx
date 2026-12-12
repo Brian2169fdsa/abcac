@@ -143,6 +143,15 @@ export function BoardApplicationForm() {
           <div>
             <label htmlFor="email" className={label}>Email Address *</label>
             <input id="email" name="email" type="email" className={field} required />
+            {/* Said to everyone, so that it never has to be said to someone in
+                particular: this form cannot tell an applicant whether ABCAC
+                already holds a record for their email, and the endpoint behind
+                it does not look. */}
+            <p className="mt-1.5 text-xs text-muted">
+              This application is for the Board of Directors and does not create or change an ABCAC
+              account. If you already have an ABCAC record, sign in to the member portal for anything
+              to do with your certification.
+            </p>
           </div>
         </div>
         <div className="grid gap-4 sm:grid-cols-2">
@@ -247,7 +256,9 @@ export function BoardApplicationForm() {
         </span>
       </label>
 
-      {status === "error" && <p className="text-sm text-red-600">{errorMsg}</p>}
+      <div role="alert" aria-live="assertive">
+        {status === "error" && <p className="text-sm text-red-600">{errorMsg}</p>}
+      </div>
 
       <Button type="submit" disabled={status === "sending"} size="lg" className="w-full sm:w-auto">
         {status === "sending" ? <Loader2 className="h-5 w-5 animate-spin" aria-hidden /> : "Submit Application"}

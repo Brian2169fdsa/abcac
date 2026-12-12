@@ -303,7 +303,9 @@ describe("createTestingRequest — AZBBHE branch", () => {
   });
 
   it("attaches the approval letter only from the member's own request folder", async () => {
-    setupMember(() => ({ data: null }));
+    // The update now RETURNS the row it changed (a PostgREST update matching no
+    // row is not an error), so the fake hands one back.
+    setupMember(() => ({ data: { id: "tr-1" } }));
     expect(await attachAzbbheLetter("tr-1", { name: "approval.pdf", path: `${MEMBER_ID}/testing/tr-1/azbbhe-1-approval.pdf` })).toEqual({ ok: true });
     expect(adminRef.current!.callsFor("testing_requests", "update")[0].payload).toMatchObject({
       azbbhe_letter_path: `${MEMBER_ID}/testing/tr-1/azbbhe-1-approval.pdf`,

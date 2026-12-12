@@ -3,13 +3,13 @@ import { NextResponse } from "next/server";
 import { createSupabaseAdminClient } from "@/lib/supabase/server";
 import { checkRateLimit, getClientIp } from "@/lib/public-rate-limit";
 import { siteConfig } from "@/lib/site-config";
+import {
+  boardApplicationSummaryRows,
+  normalizeBoardApplication,
+  type BoardApplicationAttachment,
+} from "@/lib/board-application";
 
 export const runtime = "nodejs";
-
-interface Attachment {
-  filename: string;
-  content: string; // base64
-}
 
 /** One stored file, as recorded in contact_messages.attachments. */
 interface StoredAttachment {
@@ -42,7 +42,7 @@ function attachmentContentType(filename: string): string {
  */
 async function storeAttachments(
   admin: ReturnType<typeof createSupabaseAdminClient>,
-  attachments: Attachment[],
+  attachments: BoardApplicationAttachment[],
 ): Promise<StoredAttachment[]> {
   if (!attachments.length) return [];
   const folder = `${new Date().toISOString().slice(0, 10)}/${randomUUID()}`;
@@ -86,62 +86,31 @@ export async function POST(req: Request) {
   } catch {
     return NextResponse.json({ error: "invalid_json" }, { status: 400 });
   }
-  const {
-    fullName,
-    preferredName,
-    email,
-    phone,
-    mailingAddress,
-    jobTitle,
-    organization,
-    yearsInField,
-    certifications,
-    certificationOther,
-    whyJoin,
-    strengths,
-    experience,
-    quarterlyMeetings,
-    quarterlyExplain,
-    committees,
-    committeesExplain,
-    attachments,
-  } = body ?? {};
-
-  if (!fullName || !email || !phone || !whyJoin) {
-    return NextResponse.json({ error: "missing_fields" }, { status: 400 });
+  // Shape, type and length are decided in one pure place (src/lib/board-application.ts)
+  // so a field that arrived as an object cannot be written into contact_messages,
+  // where Postgres rejects the row and the application is lost. That module also
+  // carries the rule this endpoint must keep: it never reads `profiles`, so the
+  // response cannot tell a caller whether an email already belongs to a member.
+  const normalized = normalizeBoardApplication(body);
+  if (!normalized.ok) {
+    return NextResponse.json({ error: normalized.error }, { status: 400 });
   }
-
-  const certs = Array.isArray(certifications) ? certifications.join(", ") : "";
-  const summaryRows: [string, string][] = [
-    ["Full Name", fullName],
-    ["Preferred Name", preferredName],
-    ["Email", email],
-    ["Phone", phone],
-    ["Mailing Address", mailingAddress],
-    ["Current Job Title", jobTitle],
-    ["Organization / Employer", organization],
-    ["Years in Field", yearsInField],
-    ["Certifications", [certs, certificationOther].filter(Boolean).join(certs && certificationOther ? ", Other: " : "Other: ")],
-    ["Why join the Board", whyJoin],
-    ["Strengths / skills", strengths],
-    ["Certification / credentialing / ethics experience", experience],
-    ["Available for quarterly meetings", [quarterlyMeetings, quarterlyExplain].filter(Boolean).join(" — ")],
-    ["Willing to join committees", [committees, committeesExplain].filter(Boolean).join(" — ")],
-  ];
+  const { fields, attachments: validAttachments, droppedAttachments } = normalized.value;
+  const { fullName, email, phone } = fields;
+  if (droppedAttachments > 0) {
+    console.error(`[api/board-application:attachments-dropped] ${droppedAttachments} attachment(s) were unusable`);
+  }
+  const summaryRows = boardApplicationSummaryRows(fields);
 
   const html = `<h2>ABCAC Board Member Application</h2>${summaryRows
-    .map(([k, v]) => `<p><strong>${escapeHtml(k)}:</strong><br>${escapeHtml(v ?? "—") || "—"}</p>`)
+    .map(([k, v]) => `<p><strong>${escapeHtml(k)}:</strong><br>${escapeHtml(v || "—")}</p>`)
     .join("")}`;
-
-  const validAttachments: Attachment[] = Array.isArray(attachments)
-    ? attachments.filter((a: Attachment) => a && a.filename && a.content)
-    : [];
 
   // Source of truth: ALWAYS persist the text summary to contact_messages so the
   // admin Inbox has a record, regardless of the (best-effort) email outcome.
   // The resume and any references are uploaded to private storage first and
   // indexed on the row, so the Inbox can link to the documents themselves.
-  const message = `BOARD MEMBER APPLICATION\n\n${summaryRows.map(([k, v]) => `${k}: ${v ?? "—"}`).join("\n")}${
+  const message = `BOARD MEMBER APPLICATION\n\n${summaryRows.map(([k, v]) => `${k}: ${v || "—"}`).join("\n")}${
     validAttachments.length ? `\n\nAttachments submitted: ${validAttachments.map((a) => a.filename).join(", ")}` : ""
   }`;
   let persisted = false;
@@ -153,7 +122,7 @@ export async function POST(req: Request) {
     } catch (detail) {
       console.error(`[api/board-application:store-attachments] ${String((detail as { message?: string })?.message ?? detail)}`);
     }
-    const row = { name: fullName, email, phone: phone ?? null, message };
+    const row = { name: fullName, email, phone: phone || null, message };
     const { error } = await admin
       .from("contact_messages")
       .insert({ ...row, attachments: storedAttachments });

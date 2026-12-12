@@ -81,6 +81,7 @@ import AccountInvoicesPage from "@/app/(portal)/account/invoices/page";
 import AccountApplicationsPage from "@/app/(portal)/account/applications/page";
 import AccountRequestsPage from "@/app/(portal)/account/requests/page";
 import AccountTestingPage from "@/app/(portal)/account/testing/page";
+import AccountTestingCheckoutPage from "@/app/(portal)/account/testing/checkout/page";
 import AccountCertificationSyncPage from "@/app/(portal)/account/certification-sync/page";
 import AccountSettingsPage from "@/app/(portal)/account/settings/page";
 import AccountProfilePage from "@/app/(portal)/account/profile/page";
@@ -238,6 +239,18 @@ const SURFACES: Surface[] = [
     table: "testing_requests",
     failure: "refresh in a moment rather than registering again",
     marker: "New pre-registration request",
+  },
+  {
+    // The resume-payment page. Its failure mode was not an empty state but a
+    // BARE REDIRECT onto /account/testing, which offers a new registration — so
+    // a dropped read error sent the member round to paying a second exam fee
+    // with nothing on screen to explain the trip.
+    label: "/account/testing/checkout (resume payment)",
+    page: AccountTestingCheckoutPage as MemberPage,
+    props: { searchParams: { id: "00000000-0000-4000-8000-0000000000aa" } },
+    table: "testing_requests",
+    failure: "do not register again",
+    marker: "Back to Exam Registration",
   },
   {
     label: "/account/certification-sync",
@@ -733,7 +746,7 @@ const ALLOWED_UNGUARDED: Record<string, string> = {
     "server ACTION, not a render: the member gets an explicit masked failure from logAndMask at :105, never an empty state.",
   "src/app/(portal)/account/certification-sync/save-certification-sync.ts:79":
     "server action pre-check; the same masked failure path as above.",
-  "src/app/(portal)/account/testing/testing-registration-form.tsx:67":
+  "src/app/(portal)/account/testing/testing-registration-form.tsx:86":
     "client component reading its own auth user before checkout; failure surfaces inline on the form.",
   "src/app/(portal)/account/forms/actions.ts:96":
     "server action pre-check; every branch returns a masked sentence to the member.",
@@ -745,8 +758,6 @@ const ALLOWED_UNGUARDED: Record<string, string> = {
     "server action pre-check; returns a masked sentence, never an empty state.",
   "src/app/(portal)/account/forms/actions.ts:417":
     "server action pre-check; returns a masked sentence, never an empty state.",
-  "src/app/(portal)/account/testing/checkout/page.tsx:17":
-    "a failed read redirects to /account/testing, which reports the failure itself; this page never renders an empty state.",
 };
 
 describe("every member-facing read handles its own error", () => {
@@ -828,6 +839,8 @@ const SURFACE_SOURCES: Record<string, string> = {
     "src/app/(portal)/account/certifications/page.tsx",
   "/account/invoices": "src/app/(portal)/account/invoices/page.tsx",
   "/account/applications": "src/app/(portal)/account/applications/page.tsx",
+  "/account/testing/checkout (resume payment)":
+    "src/app/(portal)/account/testing/checkout/page.tsx",
   "/account/requests": "src/app/(portal)/account/requests/page.tsx",
   "/account/testing (exam pre-registration)": "src/app/(portal)/account/testing/page.tsx",
   "/account/certification-sync": "src/app/(portal)/account/certification-sync/page.tsx",
