@@ -7,6 +7,7 @@ import {
   type ComplianceResult,
 } from "@/lib/ceu-compliance";
 import {
+  CERT_SCHEDULE_SELECT,
   findScheduleFor,
   computeDueFromExpiration,
   addDays,
@@ -94,7 +95,10 @@ export interface MemberStatusSummary {
   pending_credentials: number;
   open_applications: Array<{ type: string | null; cert: string | null; status: string | null }>;
   documents: { total: number; pending: number; approved: number; rejected: number };
-  ceu: Pick<ComplianceResult, "totalApproved" | "remaining" | "ethicsRemaining" | "culturalRemaining" | "compliant">;
+  ceu: Pick<
+    ComplianceResult,
+    "totalApproved" | "remaining" | "ethicsRemaining" | "culturalRemaining" | "compliant" | "status"
+  >;
 }
 
 export interface MemberPlan {
@@ -229,7 +233,7 @@ export function buildPlan(args: {
     const records = ceus;
     const compliance = computeCompliance(records, requirementsFromSchedule(schedule ?? undefined));
 
-    if (compliance.remaining > 0) {
+    if (compliance.remaining !== null && compliance.remaining > 0) {
       steps.push({
         order: 0,
         title: `Earn ${compliance.remaining} more CEU hour(s)`,
@@ -238,7 +242,7 @@ export function buildPlan(args: {
         category: "ceu",
       });
     }
-    if (compliance.ethicsRemaining > 0) {
+    if (compliance.ethicsRemaining !== null && compliance.ethicsRemaining > 0) {
       steps.push({
         order: 0,
         title: `Earn ${compliance.ethicsRemaining} more Ethics CEU hour(s)`,
@@ -247,11 +251,23 @@ export function buildPlan(args: {
         category: "ceu",
       });
     }
-    if (compliance.culturalRemaining > 0) {
+    if (compliance.culturalRemaining !== null && compliance.culturalRemaining > 0) {
       steps.push({
         order: 0,
         title: `Earn ${compliance.culturalRemaining} more Cultural Diversity CEU hour(s)`,
         detail: `Cultural Diversity requirement is ${compliance.requiredCultural} hour(s); ${compliance.culturalRemaining} still needed.`,
+        due_date: null,
+        category: "ceu",
+      });
+    }
+
+    // A requirement ABCAC has not published is not "nothing to do" — it is a
+    // blocker the admin needs to see, so it becomes its own step.
+    if (compliance.unknownRequirements.length > 0) {
+      steps.push({
+        order: 0,
+        title: "CEU requirement not published for this credential",
+        detail: `ABCAC has not set the ${compliance.unknownRequirements.join(", ")} for this credential, so renewal readiness cannot be scored. ${compliance.totalApproved} approved hours are on file. Set the figures in Admin → Cert Schedules.`,
         due_date: null,
         category: "ceu",
       });
@@ -394,9 +410,7 @@ async function fetchSchedules(client: SupabaseClient): Promise<CertSchedule[]> {
   try {
     const { data } = await client
       .from("cert_schedules")
-      .select(
-        "credential_type, renewal_cycle_months, ceu_total_required, ceu_ethics_required, ceu_cultural_required, grace_period_days, notes",
-      );
+      .select(CERT_SCHEDULE_SELECT);
     return (data as CertSchedule[]) ?? [];
   } catch {
     return [];
@@ -469,6 +483,7 @@ export function getPlanningExecutors(ctx: PlanningToolContext): Record<string, T
           ethicsRemaining: compliance.ethicsRemaining,
           culturalRemaining: compliance.culturalRemaining,
           compliant: compliance.compliant,
+          status: compliance.status,
         },
       };
       return JSON.stringify(summary);

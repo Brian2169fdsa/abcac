@@ -1,10 +1,19 @@
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { computeCompliance, CeuLike } from "@/lib/ceu-compliance";
+import {
+  computeCompliance,
+  requirementLabel,
+  requirementsFromSchedule,
+  type CeuLike,
+  type ComplianceResult,
+} from "@/lib/ceu-compliance";
+import { CERT_SCHEDULE_SELECT, type CertSchedule, findScheduleFor } from "@/lib/schedules";
 
 export const dynamic = "force-dynamic";
 
 interface CertRow {
   member_id: string;
+  cert_type: string | null;
+  expiration_date: string | null;
 }
 
 interface CeuRow {
@@ -20,23 +29,64 @@ interface ProfileRow {
   email: string | null;
 }
 
+/**
+ * One cell of the table. A requirement ABCAC has not set prints "not set",
+ * never "x / 0" and never "x / 40" — staff must be able to see at a glance
+ * which credentials are still waiting on a decision.
+ */
+function Progress({ earned, required }: { earned: number; required: number | null }) {
+  if (required === null) {
+    return <span className="text-muted">{earned} / not set</span>;
+  }
+  return (
+    <span className="text-muted">
+      {earned} / {required}
+    </span>
+  );
+}
+
+function StatusBadge({ comp }: { comp: ComplianceResult }) {
+  if (comp.status === "unknown") {
+    return (
+      <span
+        className="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-700"
+        title={`Requirement not set by ABCAC: ${comp.unknownRequirements.join(", ")}`}
+      >
+        Requirement not set
+      </span>
+    );
+  }
+  if (comp.compliant) {
+    return (
+      <span className="inline-flex items-center rounded-full bg-green-100 px-2.5 py-0.5 text-xs font-semibold text-green-800">
+        Compliant{comp.requirementsConfirmed ? "" : " (provisional)"}
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-semibold text-amber-800">
+      Behind{comp.requirementsConfirmed ? "" : " (provisional)"}
+    </span>
+  );
+}
+
 export default async function AdminCompliancePage() {
   const sb = createSupabaseServerClient();
 
-  // Fetch active certifications, approved CEU records, and relevant profiles in parallel
-  const [certsRes, ceusRes] = await Promise.all([
+  // Active certifications carry the credential whose SCHEDULE decides the
+  // requirement, so they are selected here rather than just the member id.
+  const [certsRes, ceusRes, schedulesRes] = await Promise.all([
     sb
       .from("certifications")
-      .select("member_id")
+      .select("member_id, cert_type, expiration_date")
       .eq("status", "active"),
-    sb
-      .from("ceu_records")
-      .select("member_id, hours, category")
-      .eq("status", "approved"),
+    sb.from("ceu_records").select("member_id, hours, category").eq("status", "approved"),
+    sb.from("cert_schedules").select(CERT_SCHEDULE_SELECT),
   ]);
 
   const certRows = (certsRes.data ?? []) as CertRow[];
   const ceuRows = (ceusRes.data ?? []) as CeuRow[];
+  const schedules = (schedulesRes.data ?? []) as CertSchedule[];
 
   // Unique member IDs that have at least one active certification
   const activeMemberIds = Array.from(new Set(certRows.map((c) => c.member_id)));
@@ -59,47 +109,100 @@ export default async function AdminCompliancePage() {
     return acc;
   }, {});
 
-  // Compute compliance per member
+  // The credential each member is measured against: the soonest-expiring
+  // active one, matching the member's own tracker and renewals pages.
+  const primaryCertByMember = certRows.reduce<Record<string, CertRow>>((acc, row) => {
+    const held = acc[row.member_id];
+    if (!held) {
+      acc[row.member_id] = row;
+      return acc;
+    }
+    const a = row.expiration_date ? new Date(row.expiration_date).getTime() : Infinity;
+    const b = held.expiration_date ? new Date(held.expiration_date).getTime() : Infinity;
+    if (a < b) acc[row.member_id] = row;
+    return acc;
+  }, {});
+
+  // Compute compliance per member against THAT member's credential schedule.
   const rows = profileRows.map((p) => {
     const records = ceuByMember[p.id] ?? [];
-    const comp = computeCompliance(records);
-    return { profile: p, comp };
+    const cert = primaryCertByMember[p.id];
+    const schedule = findScheduleFor(schedules, cert?.cert_type);
+    const comp = computeCompliance(records, requirementsFromSchedule(schedule));
+    return { profile: p, credential: cert?.cert_type ?? null, comp };
   });
 
-  // Sort: Behind first, then Compliant
-  rows.sort((a, b) => {
-    if (a.comp.compliant === b.comp.compliant) return 0;
-    return a.comp.compliant ? 1 : -1;
-  });
+  // Sort: Behind first, then credentials with no published requirement, then Compliant.
+  const rank = (s: ComplianceResult["status"]) =>
+    s === "behind" ? 0 : s === "unknown" ? 1 : 2;
+  rows.sort((a, b) => rank(a.comp.status) - rank(b.comp.status));
+
+  const unsetCredentials = Array.from(
+    new Set(
+      rows
+        .filter((r) => r.comp.status === "unknown")
+        .map((r) => r.credential ?? "no credential on file"),
+    ),
+  ).sort();
+  const provisionalCredentials = Array.from(
+    new Set(
+      rows
+        .filter((r) => r.comp.status !== "unknown" && !r.comp.requirementsConfirmed)
+        .map((r) => r.credential ?? "no credential on file"),
+    ),
+  ).sort();
 
   return (
     <>
       <h1 className="text-2xl font-bold">CEU Compliance</h1>
-      <p className="mb-6 text-muted">
-        Renewal compliance status for all members with an active certification. Requires 40 total
-        approved hours, including 3 in Ethics and 3 in Cultural Diversity.
+      <p className="mb-4 text-muted">
+        Renewal compliance for every member with an active certification, scored against that
+        credential&rsquo;s row in{" "}
+        <a href="/admin/schedules" className="font-semibold text-brand hover:underline">
+          Cert Schedules
+        </a>{" "}
+        — not a single fixed 40/3/3. Change a requirement there and this screen, the member&rsquo;s
+        CEU tracker and renewals all follow.
       </p>
+
+      {unsetCredentials.length > 0 && (
+        <div className="mb-4 rounded-xl border border-amber-300 bg-amber-50 px-5 py-4 text-sm text-amber-900">
+          <strong>Awaiting an ABCAC decision.</strong> No published CE requirement for{" "}
+          {unsetCredentials.join(", ")}. Those members are shown as &ldquo;Requirement not
+          set&rdquo; rather than scored against another credential&rsquo;s hours. Enter the hours in
+          Cert Schedules once ABCAC confirms them.
+        </div>
+      )}
+      {provisionalCredentials.length > 0 && (
+        <div className="mb-6 rounded-xl border border-line bg-surface px-5 py-4 text-sm text-muted">
+          <strong className="text-ink">Provisional requirements.</strong> The hours on file for{" "}
+          {provisionalCredentials.join(", ")} are placeholders pending ABCAC confirmation. Do not
+          quote them to a member as final.
+        </div>
+      )}
 
       <div className="overflow-x-auto rounded-xl border border-line bg-surface">
         <table className="w-full text-sm">
           <thead>
             <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-muted">
               <th className="px-5 py-3">Member</th>
+              <th className="px-5 py-3">Credential</th>
               <th className="px-5 py-3">Approved hrs</th>
               <th className="px-5 py-3">Ethics</th>
               <th className="px-5 py-3">Cultural Diversity</th>
+              <th className="px-5 py-3">Clinical Supervision</th>
               <th className="px-5 py-3">Status</th>
             </tr>
           </thead>
           <tbody>
             {rows.length === 0 ? (
               <tr>
-                <td colSpan={5} className="px-5 py-8 text-center text-muted">
+                <td colSpan={7} className="px-5 py-8 text-center text-muted">
                   No members with active certifications found.
                 </td>
               </tr>
             ) : (
-              rows.map(({ profile, comp }) => {
+              rows.map(({ profile, credential, comp }) => {
                 const name =
                   [profile.first_name, profile.last_name].filter(Boolean).join(" ") ||
                   profile.email ||
@@ -110,19 +213,28 @@ export default async function AdminCompliancePage() {
                       <div>{name}</div>
                       <div className="text-xs text-muted">{profile.email}</div>
                     </td>
-                    <td className="px-5 py-3 text-muted">{comp.totalApproved} / 40</td>
-                    <td className="px-5 py-3 text-muted">{comp.ethics} / 3</td>
-                    <td className="px-5 py-3 text-muted">{comp.cultural} / 3</td>
+                    <td className="px-5 py-3 text-muted">{credential ?? "—"}</td>
                     <td className="px-5 py-3">
-                      {comp.compliant ? (
-                        <span className="inline-flex items-center rounded-full bg-green-100 px-2.5 py-0.5 text-xs font-semibold text-green-800">
-                          Compliant
-                        </span>
+                      <Progress earned={comp.totalApproved} required={comp.requiredTotal} />
+                    </td>
+                    <td className="px-5 py-3">
+                      <Progress earned={comp.ethics} required={comp.requiredEthics} />
+                    </td>
+                    <td className="px-5 py-3">
+                      <Progress earned={comp.cultural} required={comp.requiredCultural} />
+                    </td>
+                    <td className="px-5 py-3">
+                      {comp.requiredClinicalSupervision === 0 ? (
+                        <span className="text-muted">not required</span>
                       ) : (
-                        <span className="inline-flex items-center rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-semibold text-amber-800">
-                          Behind
-                        </span>
+                        <Progress
+                          earned={comp.clinicalSupervision}
+                          required={comp.requiredClinicalSupervision}
+                        />
                       )}
+                    </td>
+                    <td className="px-5 py-3">
+                      <StatusBadge comp={comp} />
                     </td>
                   </tr>
                 );
@@ -131,6 +243,12 @@ export default async function AdminCompliancePage() {
           </tbody>
         </table>
       </div>
+
+      <p className="mt-4 text-xs text-muted">
+        In-service hours above a credential&rsquo;s ceiling are kept on the member&rsquo;s record but
+        do not count toward the total. A requirement shown as &ldquo;{requirementLabel(null)}&rdquo;
+        has no number in Cert Schedules yet.
+      </p>
     </>
   );
 }

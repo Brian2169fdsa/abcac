@@ -16,9 +16,9 @@ import { MemberAgentPanel } from "@/components/agent/member-agent-panel";
 import { TaskRail } from "@/components/agent/task-rail";
 import { buildMemberPlan, type AccountStatus } from "@/lib/member-plan";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { computeCompliance, requirementsFromSchedule, CeuLike } from "@/lib/ceu-compliance";
+import { computeCompliance, requirementLabel, requirementsFromSchedule, CeuLike } from "@/lib/ceu-compliance";
 import { countOutstandingRequiredDocuments, type ChecklistDocument } from "@/lib/document-checklist";
-import { type CertSchedule, findScheduleFor, computeDueFromExpiration } from "@/lib/schedules";
+import { CERT_SCHEDULE_SELECT, type CertSchedule, findScheduleFor, computeDueFromExpiration } from "@/lib/schedules";
 import { isAdminRole } from "@/lib/auth/roles";
 import { agentWorkspaceEnabled, paymentsEnabled } from "@/lib/feature-flags";
 import { formatDate as fmtDate, formatMonthYear } from "@/lib/format";
@@ -136,13 +136,12 @@ export default async function AccountPage() {
       ceuRecords = (ceus as CeuRecord[]) ?? [];
       applications = (apps as Application[]) ?? [];
       // Reference rules — fetched separately and best-effort so a missing
-      // cert_schedules table never breaks the dashboard (falls back to 90d / 40 CEU).
+      // cert_schedules table never breaks the dashboard; a credential with no row
+      // reads as "requirement not yet set" rather than the counselor 40/3/3.
       try {
         const { data: scheds } = await supabase
           .from("cert_schedules")
-          .select(
-            "credential_type, renewal_cycle_months, ceu_total_required, ceu_ethics_required, ceu_cultural_required, grace_period_days, notes",
-          );
+          .select(CERT_SCHEDULE_SELECT);
         schedules = (scheds as CertSchedule[]) ?? [];
       } catch {
         schedules = [];
@@ -204,7 +203,9 @@ export default async function AccountPage() {
   // Only nag about CEUs once the member actually holds an active credential to
   // renew — otherwise a brand-new member with no certs sees "40 hours needed."
   const hasActiveCert = certifications.some((c) => c.status === "active");
-  const showCeuActionItem = hasActiveCert && !ceuCompliance.compliant;
+  // Only prompt for more hours when there is a published figure to work toward.
+  const showCeuActionItem =
+    hasActiveCert && !ceuCompliance.compliant && ceuCompliance.remaining !== null;
   const hasActionItems =
     unreadMessages > 0 || openDocRequests > 0 || showCeuActionItem || expiringCerts.length > 0;
 
@@ -247,7 +248,9 @@ export default async function AccountPage() {
       ? formerHolder
         ? "Welcome back. Your previous ABCAC credential has expired — start a renewal from the Certification tab to reinstate it."
         : "Complete your profile and upload your supporting documents to get started with your certification."
-      : ceuCompliance.remaining > 0
+      : ceuCompliance.remaining === null
+        ? "Your certifications are active. ABCAC has not published the CEU requirement for your credential yet — keep logging your hours."
+        : ceuCompliance.remaining > 0
         ? `Your certifications are active. ${ceuCompliance.remaining} CEU hour${ceuCompliance.remaining !== 1 ? "s" : ""} remaining to stay compliant.`
         : primaryDue?.days && primaryDue.days > 0
           ? `Your certifications are active and in good standing — ${primaryDue.days} days until your next renewal.`
@@ -386,9 +389,13 @@ export default async function AccountPage() {
           />
           <KpiCard
             label="CEUs Completed"
-            value={`${ceuCompliance.totalApproved} / ${ceuCompliance.requiredTotal}`}
-            sub={`${ceuCompliance.remaining} hour${ceuCompliance.remaining !== 1 ? "s" : ""} remaining`}
-            progress={ceuCompliance.percent}
+            value={`${ceuCompliance.totalApproved} / ${requirementLabel(ceuCompliance.requiredTotal)}`}
+            sub={
+              ceuCompliance.remaining === null
+                ? "Requirement not yet set by ABCAC"
+                : `${ceuCompliance.remaining} hour${ceuCompliance.remaining !== 1 ? "s" : ""} remaining`
+            }
+            progress={ceuCompliance.percent ?? undefined}
           />
           <KpiCard
             label="Next Renewal"

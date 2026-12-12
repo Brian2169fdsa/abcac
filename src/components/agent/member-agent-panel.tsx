@@ -107,11 +107,19 @@ export interface MemberAgentPanelProps {
 }
 
 export function MemberAgentPanel({ ceu, tasks }: MemberAgentPanelProps) {
+  // A requirement ABCAC has not published has no bar to draw and no shortfall
+  // to name: the panel says so instead of charting an invented target.
+  const requirementUnknown = ceu.status === "unknown" || ceu.requiredTotal === null;
+  const requiredTotal = ceu.requiredTotal;
+
   // Approved vs required, from real compliance numbers.
-  const progressData = [
-    { label: "Approved", value: ceu.totalApproved },
-    { label: "Required", value: ceu.requiredTotal },
-  ];
+  const progressData =
+    requiredTotal === null
+      ? [{ label: "Approved", value: ceu.totalApproved }]
+      : [
+          { label: "Approved", value: ceu.totalApproved },
+          { label: "Required", value: requiredTotal },
+        ];
 
   // Category donut: use the real ethics / cultural breakdown when any of those
   // hours exist; otherwise fall back to approved vs remaining — never invent
@@ -127,13 +135,15 @@ export function MemberAgentPanel({ ceu, tasks }: MemberAgentPanelProps) {
         ]
       : [
           { label: "Approved", value: ceu.totalApproved },
-          { label: "Remaining", value: ceu.remaining },
+          { label: "Remaining", value: ceu.remaining ?? 0 },
         ]
   ).filter((d) => d.value > 0);
 
   const categoryShortfalls = [
-    ceu.ethicsRemaining > 0 ? `${hoursLabel(ceu.ethicsRemaining)} of ethics` : null,
-    ceu.culturalRemaining > 0
+    ceu.ethicsRemaining !== null && ceu.ethicsRemaining > 0
+      ? `${hoursLabel(ceu.ethicsRemaining)} of ethics`
+      : null,
+    ceu.culturalRemaining !== null && ceu.culturalRemaining > 0
       ? `${hoursLabel(ceu.culturalRemaining)} of cultural diversity`
       : null,
   ].filter((s): s is string => s !== null);
@@ -167,7 +177,7 @@ export function MemberAgentPanel({ ceu, tasks }: MemberAgentPanelProps) {
                 <DonutChart
                   data={categoryData}
                   centerLabel={String(ceu.totalApproved)}
-                  centerSub={`of ${ceu.requiredTotal} hrs`}
+                  centerSub={requiredTotal === null ? "hrs approved" : `of ${requiredTotal} hrs`}
                   size={180}
                 />
               )
@@ -175,23 +185,29 @@ export function MemberAgentPanel({ ceu, tasks }: MemberAgentPanelProps) {
           />
 
           <InsightCallout>
-            {ceu.compliant ? (
+            {requirementUnknown ? (
+              <>
+                You have {hoursLabel(ceu.totalApproved)} approved this cycle. ABCAC has not
+                published the renewal requirement for your credential yet, so your progress
+                cannot be scored — keep logging your hours.
+              </>
+            ) : ceu.compliant ? (
               <>
                 You&rsquo;ve completed this cycle&rsquo;s CEU requirement &mdash;{" "}
-                {ceu.totalApproved} of {ceu.requiredTotal} approved hours, with the ethics and
+                {ceu.totalApproved} of {requiredTotal} approved hours, with the ethics and
                 cultural diversity minimums met. Nice work.
               </>
             ) : (
               <>
-                {ceu.remaining > 0 ? (
+                {ceu.remaining !== null && ceu.remaining > 0 ? (
                   <>
                     You&rsquo;re {hoursLabel(ceu.remaining)} from completing this cycle&rsquo;s{" "}
-                    {ceu.requiredTotal}-hour CEU requirement ({ceu.totalApproved} approved so
+                    {requiredTotal}-hour CEU requirement ({ceu.totalApproved} approved so
                     far).
                   </>
                 ) : (
                   <>
-                    Your {ceu.requiredTotal} total hours are approved, but a category minimum is
+                    Your {requiredTotal} total hours are approved, but a category minimum is
                     still open.
                   </>
                 )}

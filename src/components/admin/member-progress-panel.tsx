@@ -1,4 +1,4 @@
-import type { ComplianceResult } from "@/lib/ceu-compliance";
+import { requirementLabel, type ComplianceResult } from "@/lib/ceu-compliance";
 
 export interface ProgressCert {
   cert_type?: string | null;
@@ -66,8 +66,14 @@ export function MemberProgressPanel({
         />
         <Tile
           label="CEU progress"
-          value={`${compliance.totalApproved} / ${compliance.requiredTotal} hrs`}
-          sub={compliance.compliant ? "Compliant" : `${compliance.remaining} hrs remaining`}
+          value={`${compliance.totalApproved} / ${requirementLabel(compliance.requiredTotal)} hrs`}
+          sub={
+            compliance.status === "unknown"
+              ? "Requirement not set by ABCAC"
+              : compliance.compliant
+                ? `Compliant${compliance.requirementsConfirmed ? "" : " (provisional)"}`
+                : `${compliance.remaining} hrs remaining`
+          }
         />
         <Tile
           label="Application"
@@ -80,21 +86,27 @@ export function MemberProgressPanel({
       <div className="mt-4">
         <div className="mb-1 flex items-center justify-between text-xs text-muted">
           <span>Renewal compliance</span>
-          <span>{compliance.percent}%</span>
+          <span>{compliance.percent === null ? "not scored" : `${compliance.percent}%`}</span>
         </div>
         <div className="h-2 w-full overflow-hidden rounded-full bg-bg">
           <div
             className={`h-full rounded-full ${compliance.compliant ? "bg-success" : "bg-brand"}`}
-            style={{ width: `${compliance.percent}%` }}
+            style={{ width: `${compliance.percent ?? 0}%` }}
           />
         </div>
         <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
           <span>
-            Ethics {compliance.ethics} / {compliance.requiredEthics}
+            Ethics {compliance.ethics} / {requirementLabel(compliance.requiredEthics)}
           </span>
           <span>
-            Cultural Diversity {compliance.cultural} / {compliance.requiredCultural}
+            Cultural Diversity {compliance.cultural} / {requirementLabel(compliance.requiredCultural)}
           </span>
+          {compliance.requiredClinicalSupervision !== 0 && (
+            <span>
+              Clinical Supervision {compliance.clinicalSupervision} /{" "}
+              {requirementLabel(compliance.requiredClinicalSupervision)}
+            </span>
+          )}
         </div>
       </div>
     </div>

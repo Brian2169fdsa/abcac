@@ -3,9 +3,11 @@ import type { AssistantTool, ToolExecutor } from "./run";
 import {
   computeCompliance,
   requirementsFromSchedule,
+  CEU_CATEGORIES as SHARED_CEU_CATEGORIES,
   type CeuLike,
 } from "@/lib/ceu-compliance";
 import {
+  CERT_SCHEDULE_SELECT,
   findScheduleFor,
   computeDueFromExpiration,
   type CertSchedule,
@@ -41,7 +43,9 @@ export interface MemberToolContext {
 }
 
 const ALLOWED_PROFILE_FIELDS = ["name", "phone", "address", "city", "state", "zip"] as const;
-const CEU_CATEGORIES = ["General", "Ethics", "Cultural Diversity", "HIV/AIDS"];
+// The allowed CE categories live in @/lib/ceu-compliance; re-exported here
+// under the name this file already used so the tool schema cannot drift.
+const CEU_CATEGORIES: readonly string[] = SHARED_CEU_CATEGORIES;
 
 /** Profile fields the dashboard counts toward completeness (mirror account page). */
 const PROFILE_COMPLETENESS_FIELDS = [
@@ -254,9 +258,7 @@ export function getMemberExecutors(ctx: MemberToolContext): Record<string, ToolE
     try {
       const { data } = await sb
         .from("cert_schedules")
-        .select(
-          "credential_type, renewal_cycle_months, ceu_total_required, ceu_ethics_required, ceu_cultural_required, grace_period_days, notes",
-        );
+        .select(CERT_SCHEDULE_SELECT);
       return (data as CertSchedule[]) ?? [];
     } catch {
       return [];
@@ -295,7 +297,9 @@ export function getMemberExecutors(ctx: MemberToolContext): Record<string, ToolE
       if (activeCerts.length === 0) {
         const compliance = computeCompliance(records);
         return JSON.stringify({
-          note: "No active credential on file; showing default 40/3/3 requirement.",
+          note:
+            "No active credential on file, so there is no cert_schedules row to read. " +
+            "Figures below are ABCAC's general counselor schedule (40/3/3), not this member's requirement.",
           compliance,
         });
       }

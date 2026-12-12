@@ -51,8 +51,12 @@ const PAYMENT_FORM = { firstName: "Jamie", lastName: "Counselor", email: "jamie@
  * guard looks for. The fake keys off the recorded .eq() filters so one test can
  * have app-old paid while app-new is not.
  */
-function fakeAdminClient(opts: { paidLinkedRecordIds?: string[] } = {}) {
+function fakeAdminClient(opts: { paidLinkedRecordIds?: string[]; heldCertifications?: boolean } = {}) {
   const paid = new Set(opts.paidLinkedRecordIds ?? []);
+  // Does this member hold an ABCAC certification? Defaults to yes, because the
+  // overwhelming majority of checkout paths are for members who do, and only
+  // the credential-dependent catalog items (the printed certificate copy) ask.
+  const heldCertifications = opts.heldCertifications ?? true;
   const calls: { table: string; op: string; payload: unknown; filters: Array<{ col: string; val: unknown }> }[] = [];
   return {
     calls,
@@ -73,6 +77,10 @@ function fakeAdminClient(opts: { paidLinkedRecordIds?: string[] } = {}) {
       builder.single = async () => ({ data: { id: "ps-1" }, error: null });
       // Duplicate-payment lookup: .select("id").eq(...).limit(1) -> rows array.
       builder.limit = async () => {
+        // Held-certification lookup for a credential-dependent catalog item.
+        if (table === "certifications") {
+          return { data: heldCertifications ? [{ id: "cert-1" }] : [], error: null };
+        }
         if (table !== "payment_submissions") return { data: [], error: null };
         const linked = filters.find((f) => f.col === "linked_record_id")?.val;
         const wantsPaid = filters.some((f) => f.col === "status" && f.val === "paid");
@@ -413,6 +421,96 @@ describe("POST /api/stripe/checkout", () => {
     ]);
   });
 
+  // ---- Every payment type stamps the record it pays for -------------------
+  //
+  // Matching a payment to its paperwork is the office's biggest manual task.
+  // The exam request was stamped from chunk 12; these cover the rest, so no
+  // admin detail page is left reading "Stripe session: —" while the member is
+  // in Checkout.
+
+  it("stamps the Checkout session id on a reciprocity request", async () => {
+    serverClient = fakeProfileClient({
+      user: { id: "user-r", email: "r@example.com" },
+      profile: { stripe_customer_id: null, first_name: "Robin", last_name: "Member", email: "r@example.com", phone: "4805551212" } as never,
+      reciprocityRequest: { id: "rr-5", member_id: "user-r", direction: "out", credential: "ADC", destination: "Nevada", status: "submitted", payment_status: "unpaid" },
+    });
+    getProductBySlug.mockReturnValue({ ...PRODUCT, slug: "icrc-reciprocity-transfer", name: "IC&RC transfer", category: "Reciprocity" });
+    sessionsCreate.mockResolvedValue({ id: "cs_recip_1", url: "https://stripe.test/recip" });
+    const res = await POST(req({ slug: "icrc-reciprocity-transfer", reciprocityRequestId: "rr-5" }));
+    expect(res.status).toBe(200);
+    const stamp = adminClient.calls.find((c) => c.table === "reciprocity_requests" && c.op === "update");
+    expect(stamp?.payload).toEqual({ stripe_session_id: "cs_recip_1" });
+    expect(stamp?.filters).toEqual([
+      { col: "id", val: "rr-5" },
+      { col: "member_id", val: "user-r" },
+    ]);
+  });
+
+  it("stamps the Checkout session id on an application paying a packet fee", async () => {
+    serverClient = fakeProfileClient({
+      user: { id: "user-a", email: "a@example.com" },
+      profile: { stripe_customer_id: null },
+      syncApplication: { id: "app-77", app_type: "initial", cert_type: "CAC", status: "submitted" },
+    });
+    getProductBySlug.mockReturnValue({ ...PRODUCT, slug: "initial-certification-full-application-exam-fee" });
+    sessionsCreate.mockResolvedValue({ id: "cs_app_1", url: "https://stripe.test/app" });
+    const res = await POST(req({ slug: "initial-certification-full-application-exam-fee", applicationId: "app-77" }));
+    expect(res.status).toBe(200);
+    const stamp = adminClient.calls.find((c) => c.table === "applications" && c.op === "update");
+    expect(stamp?.payload).toEqual({ stripe_session_id: "cs_app_1" });
+    // Scoped to the member; no status guard — the reference is how staff find
+    // the payment whatever state the application has reached by then.
+    expect(stamp?.filters).toEqual([
+      { col: "id", val: "app-77" },
+      { col: "member_id", val: "user-a" },
+    ]);
+  });
+
+  it("stamps the Checkout session id on a renewal application's fee", async () => {
+    serverClient = fakeProfileClient({
+      user: { id: "user-rn", email: "rn@example.com" },
+      profile: { stripe_customer_id: null },
+      syncApplication: { id: "app-renew", app_type: "renewal", cert_type: "CAC", status: "submitted" },
+    });
+    getProductBySlug.mockReturnValue({ ...PRODUCT, slug: "certification-renewal-2-year-credential-renewal-fee", category: "Renewal" });
+    sessionsCreate.mockResolvedValue({ id: "cs_renew_1", url: "https://stripe.test/renew" });
+    const res = await POST(req({ slug: "certification-renewal-2-year-credential-renewal-fee", applicationId: "app-renew" }));
+    expect(res.status).toBe(200);
+    const stamp = adminClient.calls.find((c) => c.table === "applications" && c.op === "update");
+    expect(stamp?.payload).toEqual({ stripe_session_id: "cs_renew_1" });
+    expect(stamp?.filters).toContainEqual({ col: "id", val: "app-renew" });
+  });
+
+  it("stamps the Checkout session id on a certification sync request", async () => {
+    serverClient = fakeProfileClient({
+      user: { id: "user-s", email: "s@example.com" },
+      profile: { stripe_customer_id: null },
+      syncApplication: { id: "app-sync-3", member_id: "user-s", app_type: "cert_sync", cert_type: "CAC", status: "submitted", member_notes: "{}" },
+    });
+    getProductBySlug.mockReturnValue({ ...PRODUCT, slug: "certification-sync", name: "Certification Sync", category: "Certification" });
+    sessionsCreate.mockResolvedValue({ id: "cs_sync_1", url: "https://stripe.test/sync" });
+    const res = await POST(req({ slug: "certification-sync", syncApplicationId: "app-sync-3", quantity: 6 }));
+    expect(res.status).toBe(200);
+    const stamp = adminClient.calls.find((c) => c.table === "applications" && c.op === "update");
+    expect(stamp?.payload).toEqual({ stripe_session_id: "cs_sync_1" });
+    expect(stamp?.filters).toContainEqual({ col: "id", val: "app-sync-3" });
+  });
+
+  it("stamps only the intake row for an ad-hoc catalog purchase", async () => {
+    // A printed certificate copy settles no workflow record, so there is
+    // nothing but the payment_submissions row to stamp — and nothing the
+    // route could stamp by mistake.
+    getProductBySlug.mockReturnValue({ ...PRODUCT, slug: "printed-certificate-copy", name: "Printed certificate copy", category: "Service" });
+    sessionsCreate.mockResolvedValue({ id: "cs_adhoc_1", url: "https://stripe.test/adhoc" });
+    const res = await POST(req({ slug: "printed-certificate-copy" }));
+    expect(res.status).toBe(200);
+    const submissionUpdate = adminClient.calls.find((c) => c.table === "payment_submissions" && c.op === "update");
+    expect(submissionUpdate?.payload).toMatchObject({ status: "checkout_created", stripe_session_id: "cs_adhoc_1" });
+    for (const table of ["applications", "invoices", "testing_requests", "reciprocity_requests"]) {
+      expect(adminClient.calls.find((c) => c.table === table && c.op === "update")).toBeUndefined();
+    }
+  });
+
   it("coerces caller-supplied metadata to strings", async () => {
     const res = await POST(req({ slug: "initial-cert", metadata: { qty: 3, flag: true, skip: null } }));
     expect(res.status).toBe(200);
@@ -528,12 +626,38 @@ describe("POST /api/stripe/checkout", () => {
   it("never duplicate-guards a repeatable catalog item with no linked record", async () => {
     // Printed certificate copies and other ad-hoc purchases must stay buyable
     // again and again — they carry no linked record, so the guard never runs.
+    // The member here holds a certification (fakeAdminClient's default), which
+    // is what the printed copy is a copy OF; the next test covers the member
+    // who holds none.
     getProductBySlug.mockReturnValue({ ...PRODUCT, slug: "printed-certificate-copy", name: "Printed certificate copy", category: "Service" });
     adminClient = fakeAdminClient({ paidLinkedRecordIds: ["anything"] });
     const res = await POST(req({ slug: "printed-certificate-copy" }));
     expect(res.status).toBe(200);
     expect(sessionsCreate).toHaveBeenCalled();
     expect(duplicateLookups(adminClient)).toHaveLength(0);
+  });
+
+  it("refuses the printed certificate fee when the member holds no certification", async () => {
+    // The portal page hides this item from an uncertified member, but the page
+    // is not the only way in: a hand-crafted POST straight to this route could
+    // pay the $25 printing fee with no certificate on file to print, leaving
+    // staff a paid order they cannot fulfil and a refund to issue by hand.
+    getProductBySlug.mockReturnValue({ ...PRODUCT, slug: "printed-certificate-copy", name: "Printed certificate copy", category: "Service" });
+    adminClient = fakeAdminClient({ heldCertifications: false });
+    const res = await POST(req({ slug: "printed-certificate-copy" }));
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: "certification_required" });
+    expect(sessionsCreate).not.toHaveBeenCalled();
+  });
+
+  it("still sells an unrelated catalog item to a member who holds no certification", async () => {
+    // The guard is per-product, never a blanket block: only the items that are
+    // a copy of a credential the member must already hold are gated.
+    getProductBySlug.mockReturnValue({ ...PRODUCT, slug: "ad-hoc-fee", name: "Ad-hoc fee", category: "Service" });
+    adminClient = fakeAdminClient({ heldCertifications: false });
+    const res = await POST(req({ slug: "ad-hoc-fee" }));
+    expect(res.status).toBe(200);
+    expect(sessionsCreate).toHaveBeenCalled();
   });
 
   it("returns 500 checkout_failed when Stripe throws", async () => {
