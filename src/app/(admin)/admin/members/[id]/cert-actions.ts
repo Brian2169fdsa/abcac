@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { createSupabaseServerClient, createSupabaseAdminClient } from "@/lib/supabase/server";
 import { isAdminRole } from "@/lib/auth/roles";
 import { applyCertSyncPlan } from "@/lib/automation/workflows/cert-sync-apply";
+import { REVOKE_REASON_MAX } from "@/lib/cert-revocation";
 
 // Certification lifecycle actions for the member-detail page. Closes parity gap
 // B5: admins can ISSUE a cert (issue-cert-form) but previously could not
@@ -29,8 +30,6 @@ const MEMBER_PAGE = (memberId: string) => `/admin/members/${memberId}`;
 const VALID_STATUSES = ["active", "expired"] as const;
 type CertStatus = (typeof VALID_STATUSES)[number];
 
-/** Max length of the staff-entered revocation reason stored on the row. */
-export const REVOKE_REASON_MAX = 2000;
 
 /** Editable scalar fields on a certification (lifecycle edit, not re-issue). */
 export type CertEditableFields = {
