@@ -594,6 +594,74 @@ describe("the component's wiring, as written", () => {
     expect(guard).not.toMatch(/packetSnapshot\(\s*current\.documents\s*\)/);
   });
 
+  // ── Rule 4, from the other side: the explicit actions themselves ────────
+  //
+  // The decision function refuses to autosave while `busy` is set. That is
+  // only worth anything if every function that writes sets `busy` BEFORE it
+  // awaits. `inviteSigner` used to set it AFTER its own first save, so the
+  // autosave timer could fire into that window and two first saves would race.
+  // Both carry no id, and neither can see a row the other has not inserted
+  // yet, so both insert: two drafts for one workflow, which is the state
+  // actions.ts is built to avoid.
+
+  /** The body of one of the workspace's write functions, comments blanked. */
+  function writeFunction(name: string): string {
+    const starts = ["async function uploadPaper(", "async function save(", "async function inviteSigner(", "async function revokeSigner("];
+    const at = code.indexOf(`async function ${name}(`);
+    expect(at, name).toBeGreaterThan(-1);
+    const ends = starts.map((start) => code.indexOf(start, at + 10)).filter((index) => index > at);
+    return code.slice(at, ends.length ? Math.min(...ends) : code.length);
+  }
+
+  it("shuts the autosave out before it awaits, in every function that writes", () => {
+    for (const name of ["uploadPaper", "save", "inviteSigner"]) {
+      const body = writeFunction(name);
+      const busy = body.search(/setBusy\(/);
+      const awaited = body.search(/\bawait /);
+      expect(busy, `${name}: no setBusy at all`).toBeGreaterThan(-1);
+      expect(awaited, `${name}: no await at all`).toBeGreaterThan(-1);
+      // If this ever reverses, that function's own first write races the
+      // autosave's and the member gets two draft rows for one workflow.
+      expect(busy, `${name}: awaits before shutting the autosave out`).toBeLessThan(awaited);
+    }
+  });
+
+  it("hands busy back on every failure path, so the page cannot lock up", () => {
+    // The other direction of the same change: raising the flag earlier means
+    // more exits to lower it on. A missed one disables Save draft, Submit,
+    // Upload and Invite for the rest of the session.
+    for (const name of ["uploadPaper", "save", "inviteSigner"]) {
+      const body = writeFunction(name);
+      const busy = body.search(/setBusy\(/);
+      const after = body.slice(busy);
+      const exits = [...after.matchAll(/\breturn;/g)];
+      for (const exit of exits) {
+        const before = after.slice(Math.max(0, (exit.index ?? 0) - 60), exit.index);
+        expect(before, `${name}: an early return past setBusy that never clears it`).toContain("setBusy(null)");
+      }
+    }
+  });
+
+  it("sends the whole packet on the invite's own first save, not the documents alone", () => {
+    // Omitting these wrote null over a member's attachment and over their
+    // linked testing request, on the one save they did not ask for.
+    const body = writeFunction("inviteSigner");
+    expect(body).toContain("submissionMode: mode,");
+    expect(body).toContain("paperDocumentPath: paperPath,");
+    expect(body).toContain("paperFileName: paperName,");
+    expect(body).toContain("testingRequestId: isTestingAccommodations ? (testingRequestId || null) : undefined,");
+    expect(body).not.toMatch(/submissionMode:\s*"digital"/);
+  });
+
+  it("moves the autosave baseline on the invite's own first save", () => {
+    // It is a save of this packet like any other. Without this the autosave's
+    // very next tick rewrites the same answers for nothing.
+    const body = writeFunction("inviteSigner");
+    expect(body).toContain(
+      "savedSnapshotRef.current = packetSnapshot({ mode, documents, paperPath, paperName, testingRequestId })",
+    );
+  });
+
   it("shows the member which of the three states it is in", () => {
     expect(code).toContain("AUTOSAVE_SAVING");
     expect(code).toContain("AUTOSAVE_SAVED");
