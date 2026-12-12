@@ -132,6 +132,12 @@ export function directoryListingLabel(optOut: boolean | null | undefined): "List
  * Compared as calendar dates, the same cutoff `currentListingFilter()` sends
  * to Postgres, so the badge on a card can never disagree with the filter that
  * selected it: a credential expiring today is still valid.
+ *
+ * Revocation is deliberately NOT checked here. `revoked_at` is not one of the
+ * view's columns, so selecting it would fail, and it would always be null if it
+ * were: the view's own WHERE clause excludes a revoked row before it reaches
+ * this function. The revocation lock lives in the view (migration 062), which
+ * is the only surface granted to anon.
  */
 export function isCurrentlyValid(cred: PublicCredential, now: Date = new Date()): boolean {
   if (cred.status !== "active") return false;
