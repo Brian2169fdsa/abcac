@@ -1,6 +1,10 @@
 export const runtime = "nodejs";
 
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import {
+  countHiddenMemberPayments,
+  memberVisiblePayments,
+} from "@/lib/member-payment-visibility";
 
 export async function GET(): Promise<Response> {
   const supabase = createSupabaseServerClient();
@@ -33,6 +37,18 @@ export async function GET(): Promise<Response> {
   const exportedAt = new Date().toISOString();
   const dateLabel = exportedAt.slice(0, 10); // YYYY-MM-DD
 
+  // `payments` holds seeded fabrications the owner has chosen to keep in the
+  // table (src/lib/member-payment-visibility.ts), so this file would otherwise
+  // hand the member a record of money they never paid — and this one is the
+  // copy they may forward to an employer or another board.
+  //
+  // But an export is the member's own record of their data, and silently
+  // dropping rows from it is not the same act as leaving them off a summary
+  // screen: on a screen the member can ask why a number looks wrong, whereas a
+  // file that quietly disagrees with ABCAC's table gives them nothing to ask
+  // about. So the export omits the rows AND accounts for the omission, with
+  // stable keys that are present whether or not anything was held back.
+  const paymentRows = payments ?? [];
   const payload = {
     exported_at: exportedAt,
     profile: profile ?? null,
@@ -40,7 +56,13 @@ export async function GET(): Promise<Response> {
     ceu_records: ceu_records ?? [],
     documents: documents ?? [],
     applications: applications ?? [],
-    payments: payments ?? [],
+    payments: memberVisiblePayments(paymentRows),
+    payments_excluded_count: countHiddenMemberPayments(paymentRows),
+    payments_excluded_note:
+      "Payment records held against this account that cannot be matched to a "
+      + "transaction at ABCAC's payment processor are counted in "
+      + "payments_excluded_count and are not listed under payments above. "
+      + "Contact ABCAC if your own records show a payment that is missing here.",
     invoices: invoices ?? [],
   };
 
