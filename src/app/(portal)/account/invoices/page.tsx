@@ -10,6 +10,7 @@ import { isInvoicePayable, isNonPayableInvoiceStatus } from "@/lib/invoice-payab
 import { formatDate as fmt } from "@/lib/format";
 import { memberTotalPaidCents } from "@/lib/figures";
 import { memberVisiblePayments } from "@/lib/member-payment-visibility";
+import { memberInvoiceReceiptRefusal } from "@/lib/member-invoice-receipt";
 
 export const metadata = { title: "Invoices" };
 export const dynamic = "force-dynamic";
@@ -42,6 +43,34 @@ function isPaid(status: string | null) { return status === "paid"; }
  */
 function isVoid(status: string | null) {
   return isNonPayableInvoiceStatus(status);
+}
+
+/**
+ * Whether this invoice may be offered a receipt, and the plain sentence to
+ * print instead when it may not.
+ *
+ * TWO conditions, and the second one was missing. `isPaid` says the invoice is
+ * closed out; it says nothing about whether money ever arrived. The Payments
+ * table below has been provenance-filtered since #205 — `memberVisiblePayments`
+ * means a fabricated row never reaches its receipt control — but this table was
+ * gated on the status column alone, so a paid invoice carrying a reference no
+ * payment provider could have issued handed the member a printable, branded
+ * ABCAC document stamped PAID for money nobody collected.
+ *
+ * The test is THE shared provenance rule (src/lib/member-invoice-receipt.ts →
+ * `isFabricatedPayment` in src/lib/figures.ts), not a prefix match written
+ * here. An invoice with no reference at all is NOT refused: that is the office
+ * cheque staff recorded by hand, real money this page already counts in "Total
+ * paid", and withholding its receipt would take a member's only proof of
+ * payment away from them.
+ */
+function receiptState(inv: Invoice): { offer: boolean; refusal: string | null } {
+  // The status half is left exactly as it was, so this adds one refusal and
+  // widens nothing. An unpaid invoice gets no receipt AND no refusal: the
+  // refusal is about money that was claimed, not money that is owed.
+  if (!isPaid(inv.status)) return { offer: false, refusal: null };
+  const refusal = memberInvoiceReceiptRefusal(inv);
+  return { offer: refusal === null, refusal };
 }
 
 export default async function InvoicesPage({ searchParams }: { searchParams?: { paid?: string } }) {
@@ -172,7 +201,9 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: { 
                 </tr>
               </thead>
               <tbody>
-                {invoices.map((inv) => (
+                {invoices.map((inv) => {
+                  const receipt = receiptState(inv);
+                  return (
                   <tr key={inv.id} className="border-b border-line last:border-0">
                     <td className="px-4 py-3 font-semibold text-ink">{inv.invoice_number ?? "—"}</td>
                     <td className="px-4 py-3 text-muted">{inv.description ?? "—"}</td>
@@ -180,7 +211,7 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: { 
                     <td className="px-4 py-3 font-semibold text-ink">{money(inv.amount_cents)}</td>
                     <td className="px-4 py-3"><InvoicesStatusChip status={inv.status} /></td>
                     <td className="px-4 py-3">
-                      {isPaid(inv.status) ? (
+                      {receipt.offer ? (
                         <div className="flex items-center justify-end gap-3">
                           <span className="text-xs text-muted">Paid {fmt(inv.paid_at)}</span>
                           <ReceiptDownload
@@ -194,6 +225,16 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: { 
                             }}
                           />
                         </div>
+                      ) : receipt.refusal ? (
+                        /* A missing button teaches the member nothing and reads
+                           as a bug, which is the email to staff this portal
+                           exists to avoid. Say why, in one plain sentence, on
+                           the row it belongs to. */
+                        <div className="flex justify-end">
+                          <span className="block max-w-xs text-right text-xs font-semibold leading-5 text-ink">
+                            {receipt.refusal}
+                          </span>
+                        </div>
                       ) : isInvoicePayable(inv.status) ? (
                         <div className="flex justify-end">
                           <PayInvoiceButton invoiceId={inv.id} />
@@ -205,7 +246,8 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: { 
                       )}
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
