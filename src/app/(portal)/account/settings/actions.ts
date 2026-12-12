@@ -11,6 +11,12 @@
 
 import { revalidatePath } from "next/cache";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { logAndMask } from "@/lib/member-safe-error";
+import {
+  writeChangedNothing,
+  DIRECTORY_PREFERENCE_SAVE_ERROR,
+  DIRECTORY_PREFERENCE_ROW_MISSING_ERROR,
+} from "@/lib/write-outcome";
 
 export async function updateDirectoryListing(
   optOut: boolean,
@@ -21,12 +27,36 @@ export async function updateDirectoryListing(
   } = await sb.auth.getUser();
   if (!user) return { ok: false, error: "unauthorized" };
 
-  const { error } = await sb
+  // Ask for the row back. A PostgREST UPDATE that matches no row is NOT an
+  // error, so `error === null` alone returned { ok: true } and the member read
+  // "You have opted out of the public directory." for a write that stored
+  // nothing — and then stayed listed in /directory and self-verifiable at
+  // /verify, which is the privacy promise this control exists to keep.
+  const { data: updated, error } = await sb
     .from("profiles")
     .update({ directory_opt_out: optOut })
-    .eq("id", user.id);
+    .eq("id", user.id)
+    .select("id")
+    .maybeSingle();
 
-  if (error) return { ok: false, error: error.message };
+  // CLAUDE.md: a member never reads Postgres text. `error.message` went back
+  // across this boundary raw; the detail now reaches the server log only.
+  if (error) {
+    return {
+      ok: false,
+      error: logAndMask("account/settings:directory-opt-out", error, DIRECTORY_PREFERENCE_SAVE_ERROR),
+    };
+  }
+  if (writeChangedNothing(updated)) {
+    return {
+      ok: false,
+      error: logAndMask(
+        "account/settings:directory-opt-out",
+        "update matched no profiles row",
+        DIRECTORY_PREFERENCE_ROW_MISSING_ERROR,
+      ),
+    };
+  }
 
   revalidatePath("/account/settings");
   return { ok: true };
