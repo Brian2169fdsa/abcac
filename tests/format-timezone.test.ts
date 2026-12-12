@@ -274,7 +274,11 @@ describe("no ambient-zone date formatting anywhere in src/", () => {
 
   it("names America/Phoenix in exactly one place", () => {
     // One source of truth: every screen reaches the zone through @/lib/format.
-    const naming = files.filter((f) => readFileSync(f, "utf8").includes("America/Phoenix"));
+    // Comments are stripped first — prose may name the zone, code may not, so
+    // the only zone *literal* in src/ stays the one in @/lib/format.
+    const stripComments = (src: string) =>
+      src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
+    const naming = files.filter((f) => stripComments(readFileSync(f, "utf8")).includes("America/Phoenix"));
     expect(naming.map((f) => path.relative(ROOT, f))).toEqual([FORMAT_MODULE]);
   });
 });
