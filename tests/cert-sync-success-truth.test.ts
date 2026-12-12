@@ -201,6 +201,11 @@ const certsEmpty = except((table) => (table === "certifications" ? { data: [] } 
 const certsOne = except((table) => (table === "certifications" ? { data: [CERT_A] } : {}));
 const taskFails = except((table, op) => (table === "member_tasks" && op === "insert" ? { error: dbError() } : {}));
 
+/** The request exists and is ALREADY submitted, so `previousStatus` is "submitted". */
+const alreadySubmitted = except((table, op) =>
+  table === "applications" && op === "select" ? { data: { id: REQUEST_ID, status: "submitted" } } : {},
+);
+
 /** Pull the written `member_notes` details back out of the recorded call. */
 function writtenDetails(op: Op = "insert") {
   const call = active.callsFor("applications", op).at(-1);
@@ -559,6 +564,22 @@ describe("the staff review task for a submitted request", () => {
     expect(active.callsFor("member_tasks", "insert")).toHaveLength(1);
     await run(submission({ status: "draft" }), healthy);
     expect(active.callsFor("member_tasks", "insert")).toHaveLength(0);
+  });
+
+  it("OVER-FIRING: re-saving an ALREADY-submitted request inserts no second task", async () => {
+    // The guard is `input.status === "submitted" && previousStatus !== "submitted"`.
+    // Removing the second half passed this whole suite before this test existed:
+    // the control above pins submit-vs-draft, which says nothing about
+    // submit-vs-RE-submit. `:155` lets a row whose status is already
+    // "submitted" through, so a re-save would add a SECOND high-priority
+    // "Review certification sync request" to the staff rail — and a second
+    // ClickUp push, which is not idempotent either — for one member request.
+    const result = await run(submission({ id: REQUEST_ID }), alreadySubmitted);
+    expect(result.ok).toBe(true);
+    expect(
+      active.callsFor("member_tasks", "insert"),
+      "a duplicate work item for one request is the thing the guard exists to stop",
+    ).toHaveLength(0);
   });
 
   it("a task insert that FAILED is logged in full, with the application id", async () => {
