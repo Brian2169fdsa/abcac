@@ -11,7 +11,10 @@ import {
   requirementLabel,
   requirementsFromSchedule,
   standingNote,
+  requirementClaim,
   REQUIREMENT_PROVISIONAL_NOTE,
+  REQUIREMENT_UNAVAILABLE_LABEL,
+  REQUIREMENT_UNAVAILABLE_NOTE,
   REINSTATEMENT_REQUIREMENT_UNCONFIRMED_NOTE,
 } from "@/lib/ceu-compliance";
 import { logAndMask, MEMBER_LOAD_ERROR } from "@/lib/member-safe-error";
@@ -74,7 +77,19 @@ export default async function CeusPage() {
   const { credential: primaryCert, standing } = governingCredential(certs);
   const requirements = requirementsFromSchedule(findScheduleFor(schedules, primaryCert?.cert_type));
   const compliance = computeCompliance(records, requirements);
-  const unknown = compliance.status === "unknown";
+  // WHICH of the four things this page may say about the requirement. `standing`
+  // and `compliance.status` are both derived from reads that may have failed —
+  // a failed cert_schedules read leaves `schedules` as [] and so reports
+  // "unknown", a failed certifications read leaves `certs` as [] and so reports
+  // standing "none" — so the claim is decided from `loadError`, which is the
+  // only signal that can tell an unreadable table from an empty one.
+  const claim = requirementClaim({
+    readFailed: loadError !== null,
+    standing,
+    status: compliance.status,
+  });
+  const unreadable = claim === "unavailable";
+  const unknown = claim === "unpublished";
   /** True only in the one state where "ABCAC has not published it" is the truth. */
   const unsetForHolder = unknown && standing === "active";
   const pct = compliance.percent ?? 0;
@@ -98,7 +113,12 @@ export default async function CeusPage() {
         eyebrow="Member Portal"
         title="Continuing Education Unit Tracker"
         intro={
-          standing === "none"
+          unreadable
+            ? // Says nothing about ABCAC, and nothing about what the member
+              // holds: neither is knowable from a read that failed. The amber
+              // banner below carries MEMBER_LOAD_ERROR.
+              "Log your CEU hours. We could not load your CEU requirement just now, so your hours are recorded but not scored on this page."
+            : standing === "none"
             ? "Log your CEU hours. You do not hold an ABCAC credential yet, so there is nothing to renew — your hours are kept on your record and count once your credential is issued."
             : unknown
               ? "Log your CEU hours. ABCAC has not published the renewal requirement for your credential yet, so your hours are recorded but not scored."
@@ -120,7 +140,9 @@ export default async function CeusPage() {
         <div className="mb-6 flex items-start gap-4 rounded-xl border border-info/20 bg-info/5 px-5 py-4">
           <span className="shrink-0 rounded bg-info px-3 py-1 text-xs font-semibold text-white">Note</span>
           <div className="text-sm text-ink">
-            {unknown ? (
+            {unreadable ? (
+              <p>{REQUIREMENT_UNAVAILABLE_NOTE}</p>
+            ) : unknown ? (
               <p>
                 {standingNote(standing)}
                 {unsetForHolder ? (
@@ -162,6 +184,17 @@ export default async function CeusPage() {
             )}
           </div>
         </div>
+        {/* NO SCORE WHERE THERE IS NOTHING TO SCORE AGAINST. Every tile below
+            prints `hours / requirement`, which with an unreadable requirement
+            reads "0 / not set" — a figure about nothing, printed under a banner
+            saying the page could not be read. The hours themselves are listed
+            further down, unscored. */}
+        {unreadable ? (
+          <div className="rounded-xl border border-line bg-surface p-6 text-sm text-muted">
+            {REQUIREMENT_UNAVAILABLE_LABEL}. Your renewal progress is not shown on this page right now.
+          </div>
+        ) : (
+        <>
         <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
           <div className="rounded-xl border border-line bg-surface p-6">
             <div className="text-xs font-semibold uppercase tracking-wide text-muted">Total Completed</div>
@@ -258,12 +291,24 @@ export default async function CeusPage() {
             </p>
           )}
         </div>
+        </>
+        )}
         <div className="mt-6"><CeuSubmitForm /></div>
       </Section>
 
       <Section compact title="Your CEU records">
         {records.length === 0 ? (
+          // An unreadable ceu_records table is not an empty one, and "No CEU
+          // records yet" is the sentence a member acts on by logging an hour
+          // they have already logged.
+          loadError ? (
+            <p className="text-muted">
+              We could not load your CEU records just now, so none are listed here. That is not a
+              statement that you have logged none — refresh in a moment.
+            </p>
+          ) : (
           <p className="text-muted">No CEU records yet. Use “Log CEU Hours” above to add your first entry.</p>
+          )
         ) : (
           <>
           <div className="hidden overflow-x-auto rounded-xl border border-line bg-surface md:block">
