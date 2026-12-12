@@ -23,6 +23,7 @@ this was written:
   (`src/app/(portal)/account/applications/[id]/page.tsx`), and staff answer it
   on the page they review it on. #250 also shifted the two citations into
   `admin/applications/[id]/page.tsx`, both re-checked below.
+
 **Method:** code reading only. Nothing was run against production, no migration was
 applied, no member record was read or written. Where a statement depends on
 production state (an applied migration, a Vercel environment variable) it is
@@ -900,7 +901,7 @@ And should the limit be visible?
 
 - `npx tsc --noEmit` — clean.
 - `npx vitest run --dir tests` and `npx vitest run` (the whole suite, as CI runs
-  it) — 189 files, 4018 tests, all passing at `main` `81f42a3`.
+  it) — 194 files, 4200 tests, all passing at `main` `d1bb07b`.
 - `npx next lint` — no warnings or errors.
 - Native field counts per form (`listNativeFields`): initial-general 93,
   initial-cac-supplement 195, initial-cadac-aadc-supplement 195, initial-cprs 114,
