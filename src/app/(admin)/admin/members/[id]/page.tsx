@@ -51,8 +51,20 @@ import { computeRevenue, type PaymentFigureRow } from "@/lib/figures";
 import { adminExclusionNote, adminPaymentFlag } from "@/lib/admin-payment-provenance";
 import { PaymentProvenanceBadge } from "@/components/admin/payment-provenance-badge";
 import { formatDate as fmt, formatDateTimeWithYear as fmtDT } from "@/lib/format";
+import {
+  ADMIN_CEU_HOURS_UNREADABLE_NOTE,
+  emptyStateText,
+  mergeUnreadable,
+  safeListWithStatus,
+  safeRowWithStatus,
+  unreadableBanner,
+  unreadableNotice,
+} from "@/lib/admin-read-truth";
 
 export const dynamic = "force-dynamic";
+
+/** Prefix for every read's server-log line on this page. */
+const READ_CONTEXT = "admin/members/[id]";
 
 function money(c: number | null | undefined) {
   return "$" + ((c ?? 0) / 100).toFixed(2);
@@ -62,66 +74,20 @@ function cap(s: string | null | undefined) {
 }
 
 /**
- * Runs an optional Supabase query and degrades gracefully: if the table or a
- * column does not exist (e.g. a not-yet-applied migration), or the client has
- * no credentials, return an empty list instead of throwing. This keeps the page
- * (and `npm run build`) from crashing.
- */
-async function safeList<T = any>(p: PromiseLike<{ data: T[] | null; error: unknown }>): Promise<T[]> {
-  try {
-    const { data, error } = await p;
-    if (error) {
-      // Surface the real failure server-side so an RLS/query error is visible in
-      // logs instead of silently rendering as "No records" (E2E #5).
-      console.error("[admin/members/[id]] safeList query failed:", error);
-      return [];
-    }
-    return data ?? [];
-  } catch (err) {
-    console.error("[admin/members/[id]] safeList threw:", err);
-    return [];
-  }
-}
-
-/**
- * `safeList`, plus the one bit it throws away: WHETHER the read failed.
+ * A read that did not answer, said out loud where the claim would have gone.
  *
- * `safeList` returns [] for both "the table is empty" and "the query errored",
- * which is fine for a list this page merely renders — an empty table reads as
- * "No records" either way. It is not fine for `cert_schedules`, because an
- * empty schedule list is what makes `computeCompliance` report "unknown", and
- * "unknown" is printed as a sentence about what ABCAC has not published. Use
- * this wherever the DIFFERENCE between empty and unreadable is stated in
- * words rather than just left blank.
+ * Amber, because in this repo a load fault is amber and an absence is slate or
+ * red (src/app/(portal)/account/certification-sync/page.tsx, and the
+ * directory's own failed-read empty state in components/admin/member-list-
+ * table.tsx). It renders only when something actually failed, so an
+ * all-answered page carries none of this palette at all.
  */
-async function safeListWithStatus<T = any>(
-  p: PromiseLike<{ data: T[] | null; error: unknown }>,
-): Promise<{ rows: T[]; readFailed: boolean }> {
-  try {
-    const { data, error } = await p;
-    if (error) {
-      console.error("[admin/members/[id]] safeListWithStatus query failed:", error);
-      return { rows: [], readFailed: true };
-    }
-    return { rows: data ?? [], readFailed: false };
-  } catch (err) {
-    console.error("[admin/members/[id]] safeListWithStatus threw:", err);
-    return { rows: [], readFailed: true };
-  }
-}
-
-async function safeOne<T = any>(p: PromiseLike<{ data: T | null; error: unknown }>): Promise<T | null> {
-  try {
-    const { data, error } = await p;
-    if (error) {
-      console.error("[admin/members/[id]] safeOne query failed:", error);
-      return null;
-    }
-    return data ?? null;
-  } catch (err) {
-    console.error("[admin/members/[id]] safeOne threw:", err);
-    return null;
-  }
+function LoadNotice({ text }: { text: string }) {
+  return (
+    <p className="rounded-xl border border-amber-300 bg-amber-50 px-5 py-4 text-sm text-amber-900">
+      {text}
+    </p>
+  );
 }
 
 function StatusBadge({ status }: { status: string | null | undefined }) {
@@ -143,89 +109,218 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
   const sb = createSupabaseServerClient();
   const memberId = params.id;
 
-  const profile = await safeOne<any>(
+  // THE 404 WAS A READ FAILURE. `maybeSingle()` answers `data: null, error:
+  // null` for "no such member" and `data: null, error` for "nobody could read
+  // the row", and the old `safeOne` collapsed both to null — so a refused or
+  // failed `profiles` read rendered Next's not-found page for one of 288 real
+  // members. Bound here, the two are separate: a genuinely missing row is
+  // still a 404, and a read that did not answer says so instead.
+  const profileRead = await safeRowWithStatus<any>(
     sb.from("profiles").select("*").eq("id", memberId).maybeSingle(),
+    "profiles",
+    READ_CONTEXT,
   );
+  if (profileRead.readFailed) {
+    return (
+      <>
+        <div className="mb-4">
+          <Link href="/admin/members" className="text-sm font-semibold text-brand hover:text-brand-600">← Back to members</Link>
+        </div>
+        <h1 className="mb-4 text-2xl font-bold">Member record</h1>
+        <LoadNotice
+          text={
+            "This member's record could not be read just now, so none of it is shown. " +
+            "That is not a statement that there is no such member, and nothing has been lost. " +
+            "Reload in a moment. The detail is in the server log."
+          }
+        />
+      </>
+    );
+  }
+  const profile = profileRead.row;
   if (!profile) notFound();
 
   // Determine the signed-in admin's own role to gate role management. Only the
   // superadmin "god account" may change portal roles; the server action
   // re-checks this regardless, so this boolean is purely a UI gate.
+  //
+  // The gate stays CLOSED when this read fails — fail-closed is right for an
+  // authorization boundary — but a closed gate over an unreadable role is not
+  // "you are not a superadmin", so the section says which it is rather than
+  // vanishing silently.
   const viewerId = optionalUserId();
-  const viewerProfile = viewerId
-    ? await safeOne<any>(sb.from("profiles").select("portal_role").eq("id", viewerId).maybeSingle())
-    : null;
-  const canManageRoles = isSuperadminRole(viewerProfile?.portal_role);
+  const viewerRead = viewerId
+    ? await safeRowWithStatus<any>(
+        sb.from("profiles").select("portal_role").eq("id", viewerId).maybeSingle(),
+        "profiles:viewer",
+        READ_CONTEXT,
+      )
+    : { row: null, unreadable: [] as string[], readFailed: false };
+  const canManageRoles = isSuperadminRole(viewerRead.row?.portal_role);
   const memberRole: PortalRole = isPortalRole(profile.portal_role)
     ? profile.portal_role
     : "member";
 
-  // Fetch every member surface defensively. Tables/columns from not-yet-applied
-  // migrations degrade to empty rather than crashing the render.
+  // EVERY member surface, each read WITH whether it answered.
+  //
+  // These were twenty `safeList()` calls that returned [] for an empty table
+  // and [] for a failed query alike — supabase-js resolves a failed read with
+  // `{ data: null, error }` and throws nothing, so every one of them rendered
+  // "No certifications issued." / "No payments recorded." / "Nothing due" over
+  // a table the page had not been able to read. Each read now carries its own
+  // `unreadable` key, they are merged below, and every section that would have
+  // printed an empty state or a zero consults that list first.
   const [
-    employment,
-    certs,
-    otherCerts,
-    ceuRecords,
-    documents,
-    docRequests,
-    applications,
-    payments,
-    supervisionAsSupervisor,
-    supervisionAsMember,
-    supervisionAuthorizations,
-    nameChanges,
-    verifications,
-    reciprocity,
-    messages,
-    invoices,
+    employmentRead,
+    certsRead,
+    otherCertsRead,
+    ceuRecordsRead,
+    documentsRead,
+    docRequestsRead,
+    applicationsRead,
+    paymentsRead,
+    supervisionAsSupervisorRead,
+    supervisionAsMemberRead,
+    supervisionAuthorizationsRead,
+    nameChangesRead,
+    verificationsRead,
+    reciprocityRead,
+    messagesRead,
+    invoicesRead,
     schedulesRead,
-    tasks,
+    tasksRead,
   ] = await Promise.all([
-    safeList(sb.from("employment_records").select("*").eq("member_id", memberId).order("start_date", { ascending: false })),
-    safeList(sb.from("certifications").select("*").eq("member_id", memberId).order("issued_date", { ascending: false })),
-    safeList(sb.from("other_certifications").select("*").eq("member_id", memberId).order("issued_date", { ascending: false })),
-    safeList(sb.from("ceu_records").select("*").eq("member_id", memberId).order("completion_date", { ascending: false })),
-    safeList(sb.from("documents").select("*").eq("member_id", memberId).order("uploaded_at", { ascending: false })),
-    safeList(sb.from("document_requests").select("*").eq("member_id", memberId).order("created_at", { ascending: false })),
-    safeList(sb.from("applications").select("*").eq("member_id", memberId).order("submitted_at", { ascending: false })),
-    safeList(sb.from("payments").select("*").eq("member_id", memberId).order("created_at", { ascending: false })),
-    // Supervision records are keyed on supervisor_id (this member supervising others)…
-    safeList(sb.from("supervision_records").select("*, supervisor:supervisor_id(first_name,last_name,email)").eq("supervisor_id", memberId).order("start_date", { ascending: false })),
+    safeListWithStatus<any>(sb.from("employment_records").select("*").eq("member_id", memberId).order("start_date", { ascending: false }), "employment_records", READ_CONTEXT),
+    safeListWithStatus<any>(sb.from("certifications").select("*").eq("member_id", memberId).order("issued_date", { ascending: false }), "certifications", READ_CONTEXT),
+    safeListWithStatus<any>(sb.from("other_certifications").select("*").eq("member_id", memberId).order("issued_date", { ascending: false }), "other_certifications", READ_CONTEXT),
+    safeListWithStatus<any>(sb.from("ceu_records").select("*").eq("member_id", memberId).order("completion_date", { ascending: false }), "ceu_records", READ_CONTEXT),
+    safeListWithStatus<any>(sb.from("documents").select("*").eq("member_id", memberId).order("uploaded_at", { ascending: false }), "documents", READ_CONTEXT),
+    safeListWithStatus<any>(sb.from("document_requests").select("*").eq("member_id", memberId).order("created_at", { ascending: false }), "document_requests", READ_CONTEXT),
+    safeListWithStatus<any>(sb.from("applications").select("*").eq("member_id", memberId).order("submitted_at", { ascending: false }), "applications", READ_CONTEXT),
+    safeListWithStatus<any>(sb.from("payments").select("*").eq("member_id", memberId).order("created_at", { ascending: false }), "payments", READ_CONTEXT),
+    // Supervision records are keyed on supervisor_id (this member supervising
+    // others)… and read again below where the member is the linked supervisee.
+    // TWO keys for ONE table, because the two sections are separate claims:
+    // "No supervision provided." and "Not recorded as a supervisee." are
+    // different sentences and either read can fail on its own.
+    safeListWithStatus<any>(sb.from("supervision_records").select("*, supervisor:supervisor_id(first_name,last_name,email)").eq("supervisor_id", memberId).order("start_date", { ascending: false }), "supervision_records", READ_CONTEXT),
     // …and, since migration 023, where the member is the linked supervisee.
-    safeList(sb.from("supervision_records").select("*, supervisor:supervisor_id(first_name,last_name,email)").eq("supervisee_member_id", memberId).order("start_date", { ascending: false })),
+    safeListWithStatus<any>(sb.from("supervision_records").select("*, supervisor:supervisor_id(first_name,last_name,email)").eq("supervisee_member_id", memberId).order("start_date", { ascending: false }), "supervision_records:supervisee", READ_CONTEXT),
     // Optional table from a possible future migration.
-    safeList(sb.from("supervision_authorizations").select("*").eq("member_id", memberId)),
-    safeList(sb.from("name_change_requests").select("*").eq("member_id", memberId).order("submitted_at", { ascending: false })),
-    safeList(sb.from("verification_requests").select("*").eq("member_id", memberId).order("submitted_at", { ascending: false })),
-    safeList(sb.from("reciprocity_requests").select("*").eq("member_id", memberId).order("submitted_at", { ascending: false })),
-    safeList(sb.from("messages").select("*").eq("member_id", memberId).order("created_at", { ascending: false })),
-    safeList(sb.from("invoices").select("*").eq("member_id", memberId).order("created_at", { ascending: false })),
+    safeListWithStatus<any>(sb.from("supervision_authorizations").select("*").eq("member_id", memberId), "supervision_authorizations", READ_CONTEXT),
+    safeListWithStatus<any>(sb.from("name_change_requests").select("*").eq("member_id", memberId).order("submitted_at", { ascending: false }), "name_change_requests", READ_CONTEXT),
+    safeListWithStatus<any>(sb.from("verification_requests").select("*").eq("member_id", memberId).order("submitted_at", { ascending: false }), "verification_requests", READ_CONTEXT),
+    safeListWithStatus<any>(sb.from("reciprocity_requests").select("*").eq("member_id", memberId).order("submitted_at", { ascending: false }), "reciprocity_requests", READ_CONTEXT),
+    safeListWithStatus<any>(sb.from("messages").select("*").eq("member_id", memberId).order("created_at", { ascending: false }), "messages", READ_CONTEXT),
+    safeListWithStatus<any>(sb.from("invoices").select("*").eq("member_id", memberId).order("created_at", { ascending: false }), "invoices", READ_CONTEXT),
     // Per-credential renewal rules (cert_schedules, migration 016). Read-only;
-    // degrades to [] when the table/rows are absent → requirement "not set".
-    // Read WITH its failure status: the member's plan below states the
-    // difference between a requirement ABCAC has not published and one this
-    // page could not read, and [] alone cannot tell them apart.
+    // an empty table legitimately means the requirement is not published, so
+    // this read's failure status is what keeps that sentence off the screen
+    // when nobody could read the table at all.
     safeListWithStatus(
       sb
         .from("cert_schedules")
         .select(CERT_SCHEDULE_SELECT),
+      "cert_schedules",
+      READ_CONTEXT,
     ),
     // Per-member tasks (member_tasks) — the ClickUp replacement. Ordered so the
     // panel can re-sort; active-first by due date is finalized client-side.
-    safeList(
+    safeListWithStatus<any>(
       sb
         .from("member_tasks")
         .select("*")
         .eq("member_id", memberId)
         .order("due_date", { ascending: true, nullsFirst: false })
         .order("created_at", { ascending: false }),
+      "member_tasks",
+      READ_CONTEXT,
     ),
   ]);
+
+  // Member's notification preferences (admin can view + override). A null row
+  // is "no row saved", which the panel renders as the schema defaults — a
+  // reasonable thing to show, and a false one over a read that failed, because
+  // staff can SAVE those defaults straight over the member's real opt-outs.
+  const notifyPrefsRead = await safeRowWithStatus<any>(
+    sb.from("notification_preferences").select("*").eq("member_id", memberId).maybeSingle(),
+    "notification_preferences",
+    READ_CONTEXT,
+  );
+
+  const employment = employmentRead.rows;
+  const certs = certsRead.rows;
+  const otherCerts = otherCertsRead.rows;
+  const ceuRecords = ceuRecordsRead.rows;
+  const documents = documentsRead.rows;
+  const docRequests = docRequestsRead.rows;
+  const applications = applicationsRead.rows;
+  const payments = paymentsRead.rows;
+  const supervisionAsSupervisor = supervisionAsSupervisorRead.rows;
+  const supervisionAsMember = supervisionAsMemberRead.rows;
+  const supervisionAuthorizations = supervisionAuthorizationsRead.rows;
+  const nameChanges = nameChangesRead.rows;
+  const verifications = verificationsRead.rows;
+  const reciprocity = reciprocityRead.rows;
+  const messages = messagesRead.rows;
+  const invoices = invoicesRead.rows;
+  const tasks = tasksRead.rows;
+  const notifyPrefs = notifyPrefsRead.row;
 
   const schedules = schedulesRead.rows;
   /** The requirement table could not be READ — not "ABCAC has not set one". */
   const schedulesUnavailable = schedulesRead.readFailed;
+
+  /**
+   * EVERY surface whose read did not answer, in one machine-readable list.
+   *
+   * Always present, `[]` when all twenty-three reads answered. Built from the
+   * read results rather than from twenty booleans, because a boolean that is
+   * consulted in one place and forgotten in another is precisely how this page
+   * came to hold a `readFailed` flag that only one of its many claims read.
+   */
+  const unreadable: string[] = mergeUnreadable(
+    profileRead,
+    viewerRead,
+    employmentRead,
+    certsRead,
+    otherCertsRead,
+    ceuRecordsRead,
+    documentsRead,
+    docRequestsRead,
+    applicationsRead,
+    paymentsRead,
+    supervisionAsSupervisorRead,
+    supervisionAsMemberRead,
+    supervisionAuthorizationsRead,
+    nameChangesRead,
+    verificationsRead,
+    reciprocityRead,
+    messagesRead,
+    invoicesRead,
+    schedulesRead,
+    tasksRead,
+    notifyPrefsRead,
+  );
+  /** True when ANY of the named surfaces did not answer. */
+  const cannotRead = (...keys: string[]) => keys.some((key) => unreadable.includes(key));
+  /** The page-level banner, or null when everything answered. */
+  const pageLoadNotice = unreadableBanner(unreadable);
+
+  /** The member's own logged hours are not facts when `ceu_records` failed. */
+  const ceuHoursUnreadable = cannotRead("ceu_records");
+  /**
+   * The DENOMINATOR is unknowable from either side: an unreadable
+   * `cert_schedules` has no figures in it, and an unreadable `certifications`
+   * means the page does not know WHICH credential's figures to look up —
+   * `findScheduleFor(schedules, null)` returns undefined, which downstream is
+   * byte-for-byte "ABCAC has published nothing". Same precedence
+   * `requirementClaim()` gives "unavailable" over "unpublished" in
+   * lib/ceu-compliance.
+   */
+  const requirementUnreadable = schedulesUnavailable || cannotRead("certifications");
+  /** Nothing in the CEU card is a score when either half could not be read. */
+  const ceuCardUnreadable = requirementUnreadable || ceuHoursUnreadable;
 
   /**
    * The denominator for every CEU figure in the staff-facing card below.
@@ -234,14 +329,22 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
    * ABCAC's own configuration. When the read FAILED that assertion is
    * unfounded — the schedule row may be there and correct — and it is the one
    * staff can act on wrongly, by retyping a figure that already exists. So
-   * print an em dash instead: the numerator is the member's own approved
-   * hours, which read fine, and the dash says only that there is no figure
-   * here to divide them by. The badge and the sentence below carry the reason.
+   * print an em dash instead: the dash says only that there is no figure here
+   * to divide the hours by. The badge and the sentence below carry the reason.
    * Same choice the member's own dashboard already makes for its CEU tile
    * (src/app/(portal)/account/page.tsx), rather than a second spelling of it.
    */
   const requirementDenominator = (value: number | null) =>
-    schedulesUnavailable ? "—" : requirementLabel(value);
+    requirementUnreadable ? "—" : requirementLabel(value);
+
+  /**
+   * The NUMERATOR. `compliance.totalApproved` is 0 for a member with no
+   * records and 0 for an unreadable `ceu_records`, and 0 printed next to a
+   * published 40 is a finding staff act on: they score the renewal, and they
+   * email the member asking for certificates that are already on file.
+   */
+  const earnedFigure = (value: number | null) =>
+    ceuHoursUnreadable ? "—" : (value ?? "—");
 
   // CEU denominators come from the member's actual credential. Mirror the member
   // dashboard / CEU page: use the soonest-expiring active credential's schedule
@@ -260,12 +363,21 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
   // Approved initial/renewal applications with no certificate issued for them
   // yet (tracked via certifications.source_application_id, migration 049) —
   // surfaced as one-click "Issue" shortcuts on the form below.
+  //
+  // THE SHORTCUT IS WITHHELD WHEN EITHER SIDE IS UNREADABLE. It is a set
+  // DIFFERENCE: an unreadable `certifications` makes `issuedApplicationIds`
+  // empty, which does not read as "no certificates" here — it reads as "no
+  // application has been issued yet", and the page then offers a one-click
+  // Issue for a credential this member may already hold. That is a duplicate
+  // certification, written from a read that never answered.
   const issuedApplicationIds = new Set(
     (certs as any[]).map((c) => c.source_application_id).filter((id): id is string => Boolean(id)),
   );
-  const pendingIssuance = (applications as any[])
-    .filter((a) => ["initial", "initial_certification", "renewal"].includes(a.app_type) && a.status === "approved" && a.cert_type && !issuedApplicationIds.has(a.id))
-    .map((a) => ({ id: a.id as string, certType: a.cert_type as string, appType: a.app_type as string, reviewedAt: a.reviewed_at as string | null }));
+  const pendingIssuance = cannotRead("certifications", "applications")
+    ? []
+    : (applications as any[])
+        .filter((a) => ["initial", "initial_certification", "renewal"].includes(a.app_type) && a.status === "approved" && a.cert_type && !issuedApplicationIds.has(a.id))
+        .map((a) => ({ id: a.id as string, certType: a.cert_type as string, appType: a.app_type as string, reviewedAt: a.reviewed_at as string | null }));
   const scheduleMonths = Object.fromEntries(
     (schedules as CertSchedule[]).map((s) => [s.credential_type, s.renewal_cycle_months ?? 24]),
   ) as Record<string, number>;
@@ -279,11 +391,6 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
   // Assemble the SAME input the member dashboard feeds buildMemberPlan() so the
   // admin sees exactly the plan the client is shown (read-only). Mirrors
   // src/app/(portal)/account/page.tsx.
-  // Member's notification preferences (admin can view + override). null = no row.
-  const notifyPrefs = await safeOne<any>(
-    sb.from("notification_preferences").select("*").eq("member_id", memberId).maybeSingle(),
-  );
-
   const profileFields = [
     profile.first_name,
     profile.last_name,
@@ -327,6 +434,21 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
       latestApp?.cert_type ?? null,
     ),
   });
+  /**
+   * EVERY read the plan is derived from. A plan is a list of instructions
+   * ("Submit your application", "Required documents submitted") and each one
+   * is a claim about a table: an unreadable `applications` makes the plan start
+   * the member over from step one, and an unreadable `documents` marks their
+   * checklist complete. There is no honest partial plan, so the panel is
+   * replaced rather than filled in.
+   */
+  const planUnreadable = unreadableNotice(unreadable, [
+    "certifications",
+    "applications",
+    "ceu_records",
+    "documents",
+    "document_requests",
+  ]);
 
   // What this member's money totals left out, in one sentence. Built from the
   // same `computeRevenue` the "Total paid" tile below goes through
@@ -336,9 +458,15 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
   // only "stripe" — so an admin screen and a member screen can legitimately
   // show different numbers for one member, and neither may do so silently.
   // See src/lib/admin-payment-provenance.ts.
-  const memberPaymentExclusionNote = adminExclusionNote(
-    computeRevenue(payments as PaymentFigureRow[]),
-  );
+  //
+  // An unreadable `payments` has nothing to say about what the totals left
+  // out, so the note is withheld rather than computed from no rows: "Any row
+  // Stripe cannot account for is labelled" over an unread table is the same
+  // false reassurance as an empty list.
+  const paymentsUnreadable = unreadableNotice(unreadable, "payments");
+  const memberPaymentExclusionNote = paymentsUnreadable
+    ? null
+    : adminExclusionNote(computeRevenue(payments as PaymentFigureRow[]));
 
   const fullName = [profile.first_name, profile.middle_name, profile.last_name].filter(Boolean).join(" ") || "—";
 
@@ -364,12 +492,63 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
     },
     { limit: 40 },
   );
+  /**
+   * The feed's ten sources. Unlike the plan, a partial feed is still useful —
+   * it is explicitly "recent activity", not a complete history — so the events
+   * that DID read are kept and the notice names what is missing from them.
+   * What must not survive is "No recorded activity for this member." over a
+   * feed assembled from reads that failed, which is handled by the empty text.
+   */
+  const ACTIVITY_SOURCES = [
+    "applications",
+    "certifications",
+    "payments",
+    "invoices",
+    "ceu_records",
+    "documents",
+    "document_requests",
+    "messages",
+    "name_change_requests",
+    "reciprocity_requests",
+  ];
+  const activityUnreadable = unreadableNotice(unreadable, ACTIVITY_SOURCES);
+
+  /** Section-level refusals, one per claim the cockpit panels make. */
+  const progressUnreadable = unreadableNotice(unreadable, [
+    "certifications",
+    "ceu_records",
+    "applications",
+  ]);
+  const dueUnreadable = unreadableNotice(unreadable, [
+    "certifications",
+    "document_requests",
+    "ceu_records",
+    "applications",
+  ]);
+  const docsPanelUnreadable = unreadableNotice(unreadable, "documents");
+  const certsUnreadable = unreadableNotice(unreadable, "certifications");
+  const otherCertsUnreadable = unreadableNotice(unreadable, "other_certifications");
+  const tasksUnreadable = unreadableNotice(unreadable, "member_tasks");
+  const notifyUnreadable = unreadableNotice(unreadable, "notification_preferences");
+  const messagesPanelUnreadable = unreadableNotice(unreadable, "messages");
+  const invoicesPanelUnreadable = unreadableNotice(unreadable, ["invoices", "payments"]);
+  const authorizationsUnreadable = unreadableNotice(unreadable, "supervision_authorizations");
 
   return (
     <>
       <div className="mb-4">
         <Link href="/admin/members" className="text-sm font-semibold text-brand hover:text-brand-600">← Back to members</Link>
       </div>
+
+      {/* WHAT THIS PAGE COULD NOT SEE, said once at the top. The per-section
+          refusals below tell a reader who is looking at that section; this
+          tells the one who opened the page to answer a single question and may
+          never scroll as far as the section that failed. */}
+      {pageLoadNotice && (
+        <div className="mb-6">
+          <LoadNotice text={pageLoadNotice} />
+        </div>
+      )}
 
       {/* 1. Header + account/role controls */}
       <div className="mb-8 rounded-xl border border-line bg-surface p-6">
@@ -425,22 +604,43 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
           {/* Same read-failure signal the CEU card below consumes. Without it
               this panel's CEU tile read "0 / not set hrs" under "Requirement
               not set by ABCAC", contradicting the card's own amber "Could not
-              be loaded" badge a few hundred pixels further down. */}
-          <MemberProgressPanel
-            certs={certs as any[]}
-            compliance={compliance}
-            applications={applications as any[]}
-            requirementReadable={!schedulesUnavailable}
-          />
-          <MemberDuePanel
-            certs={certs as any[]}
-            docRequests={docRequests as any[]}
-            ceuRecords={ceuRecords as any[]}
-            applications={applications as any[]}
-          />
+              be loaded" badge a few hundred pixels further down.
+
+              Its OTHER tiles are claims about three more tables — credential
+              "None", application standing "None", hours earned — and "None"
+              over an unreadable `certifications` is the identical defect one
+              tile along. There is no honest partial panel, so it is replaced. */}
+          {progressUnreadable ? (
+            <LoadNotice text={progressUnreadable} />
+          ) : (
+            <MemberProgressPanel
+              certs={certs as any[]}
+              compliance={compliance}
+              applications={applications as any[]}
+              requirementReadable={!schedulesUnavailable}
+            />
+          )}
+          {/* "Nothing due — this member is all caught up." is the most
+              actionable sentence on this page, and four separate reads decide
+              it. Printed over any one of them having failed, it is how a
+              lapsing credential and an unanswered document request go unseen. */}
+          {dueUnreadable ? (
+            <LoadNotice text={dueUnreadable} />
+          ) : (
+            <MemberDuePanel
+              certs={certs as any[]}
+              docRequests={docRequests as any[]}
+              ceuRecords={ceuRecords as any[]}
+              applications={applications as any[]}
+            />
+          )}
         </div>
         <div className="mt-6">
-          <MemberDocsPanel documents={documents as any[]} />
+          {docsPanelUnreadable ? (
+            <LoadNotice text={docsPanelUnreadable} />
+          ) : (
+            <MemberDocsPanel documents={documents as any[]} />
+          )}
         </div>
 
         {/* Actionable cockpit row — message + document request without leaving the page. */}
@@ -455,18 +655,41 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
         {/* Tasks — the ClickUp replacement: per-member task manager. */}
         <div className="mt-6">
           <div className="mb-2 text-sm font-semibold text-ink">Tasks</div>
-          <MemberTasksPanel memberId={memberId} tasks={tasks as MemberTask[]} />
+          {/* The panel's "No tasks yet." is also its own add-task form. The
+              form is withheld with it: a task added over an unreadable list is
+              added blind, on top of whatever is already there. */}
+          {tasksUnreadable ? (
+            <LoadNotice text={tasksUnreadable} />
+          ) : (
+            <MemberTasksPanel memberId={memberId} tasks={tasks as MemberTask[]} />
+          )}
         </div>
 
-        {/* Superadmin-only role management. */}
-        {canManageRoles && (
+        {/* Superadmin-only role management. The gate is fail-closed, which is
+            right for an authorization boundary — but a hidden section reads as
+            "your account may not change roles", and over an unreadable
+            `profiles` row for the VIEWER that is not what happened. The server
+            action re-checks the role either way, so nothing here is a
+            permission; only the sentence differs. */}
+        {viewerRead.readFailed ? (
+          <div className="mt-6">
+            <div className="mb-2 text-sm font-semibold text-ink">Role management</div>
+            <LoadNotice
+              text={
+                "Your own access level could not be read just now, so role management is not " +
+                "offered here. That is not a statement that your account may not change roles. " +
+                "Reload in a moment. The detail is in the server log."
+              }
+            />
+          </div>
+        ) : canManageRoles ? (
           <div className="mt-6">
             <div className="mb-2 text-sm font-semibold text-ink">Role management</div>
             <div className="max-w-md">
               <RoleManager memberId={memberId} memberName={fullName} currentRole={memberRole} />
             </div>
           </div>
-        )}
+        ) : null}
       </MemberDetailSection>
 
       {/* 1.6 Client-view mirrors — what the member sees: their guided plan,
@@ -475,7 +698,11 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
         title="Member's Next Steps"
         description="The guided plan this member is shown on their dashboard — exactly as the client sees it (read-only)."
       >
-        <MemberPlanPanel steps={planSteps} />
+        {planUnreadable ? (
+          <LoadNotice text={planUnreadable} />
+        ) : (
+          <MemberPlanPanel steps={planSteps} />
+        )}
       </MemberDetailSection>
 
       {/* 1.7 Unified activity timeline — recent history across all of this
@@ -484,7 +711,19 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
         title="Activity timeline"
         description="A unified, newest-first feed of this member's recent activity across applications, certifications, CEUs, documents, payments, invoices, messages, and requests."
       >
-        <ActivityTimeline events={activityFeed} emptyText="No recorded activity for this member." />
+        {activityUnreadable && (
+          <div className="mb-3">
+            <LoadNotice text={activityUnreadable} />
+          </div>
+        )}
+        <ActivityTimeline
+          events={activityFeed}
+          emptyText={emptyStateText(
+            unreadable,
+            ACTIVITY_SOURCES,
+            "No recorded activity for this member.",
+          )}
+        />
       </MemberDetailSection>
 
       {/* 2. Personal Information + Employment */}
@@ -511,7 +750,15 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
       </MemberDetailSection>
 
       <MemberDetailSection title="Notification Preferences" description="What this member is opted in to. These gate the automated reminder emails.">
-        <MemberNotifyPrefs memberId={memberId} prefs={notifyPrefs} />
+        {/* A null row renders as the schema defaults, which is right for a
+            member who has never saved preferences and wrong — twice over — for
+            a read that failed: it misreports what they opted out of, and the
+            Save button writes those defaults straight over it. */}
+        {notifyUnreadable ? (
+          <LoadNotice text={notifyUnreadable} />
+        ) : (
+          <MemberNotifyPrefs memberId={memberId} prefs={notifyPrefs} />
+        )}
       </MemberDetailSection>
 
       <MemberDetailSection title="Employment">
@@ -524,7 +771,7 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
             e.is_current ? "Present" : fmt(e.end_date),
             e.is_current ? "Yes" : "No",
           ])}
-          empty="No employment records."
+          empty={emptyStateText(unreadable, "employment_records", "No employment records.")}
         />
         <div className="mt-4">
           <MemberEmploymentManage memberId={memberId} rows={employment as any[]} />
@@ -544,7 +791,7 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
             c.sync_enabled ? "On" : "Off",
             <StatusBadge key="s" status={c.status} />,
           ])}
-          empty="No certifications issued."
+          empty={emptyStateText(unreadable, "certifications", "No certifications issued.")}
         />
         <div className="mt-4">
           <div className="mb-2 text-sm font-semibold">Issue a certification to this member</div>
@@ -552,7 +799,17 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
         </div>
         <div className="mt-4">
           <div className="mb-2 text-sm font-semibold">Manage existing certifications</div>
-          <MemberCertManage memberId={memberId} certs={certs as any[]} />
+          {/* Handed [] rows, this panel prints "This member has no
+              certifications yet. Issue one from the Issue Certification form."
+              and NOTHING else — it is the sentence, not a form — so over an
+              unreadable table it is a pure false claim, and one that invites
+              staff to issue a duplicate credential. The Issue form above is
+              the add path and is unaffected. */}
+          {certsUnreadable ? (
+            <LoadNotice text={certsUnreadable} />
+          ) : (
+            <MemberCertManage memberId={memberId} certs={certs as any[]} />
+          )}
         </div>
       </MemberDetailSection>
 
@@ -567,10 +824,18 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
             fmt(c.expiration_date),
             c.doc_path ? <ViewFileButton key="v" bucket="member-documents" path={c.doc_path} /> : "—",
           ])}
-          empty="No other certifications recorded."
+          empty={emptyStateText(unreadable, "other_certifications", "No other certifications recorded.")}
         />
         <div className="mt-4">
-          <MemberOtherCertManage memberId={memberId} rows={otherCerts as any[]} />
+          {/* "No certifications recorded yet. Add one below." — the same claim,
+              and this panel's own copy, which the page cannot reword. Its add
+              form goes with it for the moment the read is failing; a reload
+              brings both back, and nothing is lost from the record. */}
+          {otherCertsUnreadable ? (
+            <LoadNotice text={otherCertsUnreadable} />
+          ) : (
+            <MemberOtherCertManage memberId={memberId} rows={otherCerts as any[]} />
+          )}
         </div>
       </MemberDetailSection>
 
@@ -589,6 +854,14 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
                 (src/app/(portal)/account/certification-sync/page.tsx). */}
             {schedulesUnavailable ? (
               <span className="inline-flex items-center rounded-full border border-amber-300 bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-900">{REQUIREMENT_UNAVAILABLE_LABEL}</span>
+            ) : ceuCardUnreadable ? (
+              /* THE OTHER TWO READS THIS CARD IS MADE OF. The branch above is
+                 the denominator's; this one is the numerator's and the
+                 credential's. Written as a second branch rather than folded
+                 into the first because the first is the shape #234 left here
+                 and two other suites pin it as the mechanism marker — and
+                 because the condition is worth reading on its own line. */
+              <span className="inline-flex items-center rounded-full border border-amber-300 bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-900">{REQUIREMENT_UNAVAILABLE_LABEL}</span>
             ) : compliance.status === "unknown" ? (
               <span className="inline-flex items-center rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-700" title={`Not set by ABCAC: ${compliance.unknownRequirements.join(", ")}`}>Requirement not set</span>
             ) : compliance.compliant ? (
@@ -600,26 +873,26 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
           <div className="mt-4 grid gap-4 sm:grid-cols-4">
             <div>
               <div className="text-sm text-muted">Approved hours</div>
-              <div className="mt-1 text-2xl font-bold text-ink">{compliance.totalApproved} / {requirementDenominator(compliance.requiredTotal)}</div>
+              <div className="mt-1 text-2xl font-bold text-ink">{earnedFigure(compliance.totalApproved)} / {requirementDenominator(compliance.requiredTotal)}</div>
             </div>
             <div>
               <div className="text-sm text-muted">Hours remaining</div>
-              <div className="mt-1 text-2xl font-bold text-ink">{compliance.remaining ?? "—"}</div>
+              <div className="mt-1 text-2xl font-bold text-ink">{ceuHoursUnreadable ? "—" : compliance.remaining ?? "—"}</div>
             </div>
             <div>
               <div className="text-sm text-muted">Ethics</div>
-              <div className="mt-1 text-2xl font-bold text-ink">{compliance.ethics} / {requirementDenominator(compliance.requiredEthics)}</div>
+              <div className="mt-1 text-2xl font-bold text-ink">{earnedFigure(compliance.ethics)} / {requirementDenominator(compliance.requiredEthics)}</div>
             </div>
             <div>
               <div className="text-sm text-muted">Cultural Diversity</div>
-              <div className="mt-1 text-2xl font-bold text-ink">{compliance.cultural} / {requirementDenominator(compliance.requiredCultural)}</div>
+              <div className="mt-1 text-2xl font-bold text-ink">{earnedFigure(compliance.cultural)} / {requirementDenominator(compliance.requiredCultural)}</div>
             </div>
           </div>
           {compliance.requiredClinicalSupervision !== 0 && (
             <div className="mt-4 border-t border-line pt-4">
               <div className="text-sm text-muted">Clinical Supervision</div>
               <div className="mt-1 text-2xl font-bold text-ink">
-                {compliance.clinicalSupervision} / {requirementDenominator(compliance.requiredClinicalSupervision)}
+                {earnedFigure(compliance.clinicalSupervision)} / {requirementDenominator(compliance.requiredClinicalSupervision)}
               </div>
             </div>
           )}
@@ -628,6 +901,13 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
               there, and sending staff to retype them over a transient read
               failure is how a correct schedule row gets overwritten. */}
           {schedulesUnavailable ? (
+            <p className="mt-3 text-xs text-muted">{REQUIREMENT_UNAVAILABLE_STAFF_NOTE}</p>
+          ) : requirementUnreadable ? (
+            /* An unreadable `certifications` is the same refusal arrived at
+               from the other side: the page does not know WHICH credential's
+               figures to look up, and `findScheduleFor(schedules, null)`
+               returns undefined, which downstream is indistinguishable from
+               ABCAC having published nothing. */
             <p className="mt-3 text-xs text-muted">{REQUIREMENT_UNAVAILABLE_STAFF_NOTE}</p>
           ) : compliance.status === "unknown" ? (
             <p className="mt-3 text-xs text-muted">
@@ -640,6 +920,13 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
               These hours are provisional pending ABCAC confirmation for this credential.
             </p>
           ) : null}
+          {/* The NUMERATOR's own refusal, separate from the denominator's: a
+              readable 0 hours against a published 40 is a finding staff act
+              on, and an unreadable `ceu_records` presented as 0 is a
+              fabricated one. Both notes can be true at once. */}
+          {ceuHoursUnreadable && (
+            <p className="mt-3 text-xs text-muted">{ADMIN_CEU_HOURS_UNREADABLE_NOTE}</p>
+          )}
         </div>
         <DataTable
           head={["Course", "Provider", "Hrs", "Category", "Completed", "Certificate", "Status", "Actions"]}
@@ -653,7 +940,7 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
             <StatusBadge key="s" status={r.status} />,
             <ReviewActions key="a" table="ceu_records" id={r.id} status={r.status} memberId={memberId} courseName={r.course_name} hours={r.hours} />,
           ])}
-          empty="No CEU records."
+          empty={emptyStateText(unreadable, "ceu_records", "No CEU records.")}
         />
       </MemberDetailSection>
 
@@ -670,7 +957,7 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
             d.file_path ? <ViewFileButton key="v" bucket="member-documents" path={d.file_path} label={d.file_name || "View"} /> : "—",
             <ReviewActions key="a" table="documents" id={d.id} status={d.status} memberId={d.member_id ?? memberId} documentType={d.document_type} fileName={d.file_name} />,
           ])}
-          empty="No documents uploaded."
+          empty={emptyStateText(unreadable, "documents", "No documents uploaded.")}
         />
         <div className="mt-4">
           <div className="mb-2 text-sm font-semibold">Open document requests</div>
@@ -682,7 +969,7 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
               fmt(r.created_at),
               <StatusBadge key="s" status={r.status} />,
             ])}
-            empty="No document requests."
+            empty={emptyStateText(unreadable, "document_requests", "No document requests.")}
           />
         </div>
         <div className="mt-4">
@@ -704,7 +991,7 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
             <StatusBadge key="s" status={a.status} />,
             <AppStatusControl key="a" id={a.id} status={a.status} memberId={memberId} appType={a.app_type} />,
           ])}
-          empty="No applications submitted."
+          empty={emptyStateText(unreadable, "applications", "No applications submitted.")}
         />
         <div className="mt-4">
           <div className="mb-2 text-sm font-semibold">Set reviewer notes &amp; estimated completion</div>
@@ -726,7 +1013,7 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
                 days === null ? "—" : days < 0 ? "Expired" : `${days}d${days <= 90 ? " (renew soon)" : ""}`;
               return [c.cert_type ?? "—", c.cert_number ?? "—", fmt(c.expiration_date), label];
             })}
-          empty="No active certifications to renew."
+          empty={emptyStateText(unreadable, "certifications", "No active certifications to renew.")}
         />
       </MemberDetailSection>
 
@@ -743,7 +1030,7 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
             s.end_date ? fmt(s.end_date) : "Present",
             <StatusBadge key="s" status={s.status} />,
           ])}
-          empty="No supervision provided."
+          empty={emptyStateText(unreadable, "supervision_records", "No supervision provided.")}
         />
         <div className="mb-2 mt-6 text-sm font-semibold">As supervisee</div>
         <DataTable
@@ -761,7 +1048,7 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
               <StatusBadge key="s" status={s.status} />,
             ];
           })}
-          empty="Not recorded as a supervisee."
+          empty={emptyStateText(unreadable, "supervision_records:supervisee", "Not recorded as a supervisee.")}
         />
         <div className="mt-6">
           <div className="mb-2 text-sm font-semibold">Manage supervision (as supervisor) &amp; link supervisees</div>
@@ -769,7 +1056,13 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
         </div>
         <div className="mt-6">
           <div className="mb-2 text-sm font-semibold">Authorizations</div>
-          <MemberAuthorizationManage memberId={memberId} authorizations={supervisionAuthorizations as any[]} />
+          {/* This surface has no table of its own above it, so the manage
+              panel's own "none on file" is the only claim made about it. */}
+          {authorizationsUnreadable ? (
+            <LoadNotice text={authorizationsUnreadable} />
+          ) : (
+            <MemberAuthorizationManage memberId={memberId} authorizations={supervisionAuthorizations as any[]} />
+          )}
         </div>
       </MemberDetailSection>
 
@@ -786,7 +1079,7 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
             <StatusBadge key="s" status={r.status} />,
             <RequestReviewActions key="a" table="name_change_requests" id={r.id} status={r.status} />,
           ])}
-          empty="No name change requests."
+          empty={emptyStateText(unreadable, "name_change_requests", "No name change requests.")}
         />
       </MemberDetailSection>
 
@@ -801,7 +1094,7 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
             <StatusBadge key="s" status={r.status} />,
             <RequestReviewActions key="a" table="verification_requests" id={r.id} status={r.status} />,
           ])}
-          empty="No verification requests."
+          empty={emptyStateText(unreadable, "verification_requests", "No verification requests.")}
         />
       </MemberDetailSection>
 
@@ -817,7 +1110,7 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
             <StatusBadge key="s" status={r.status} />,
             <RequestReviewActions key="a" table="reciprocity_requests" id={r.id} status={r.status} />,
           ])}
-          empty="No reciprocity requests."
+          empty={emptyStateText(unreadable, "reciprocity_requests", "No reciprocity requests.")}
         />
       </MemberDetailSection>
 
@@ -827,7 +1120,11 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
         title="Messages (member's view)"
         description="The conversation as the member sees it on their Messages page — chronological, read-only."
       >
-        <MemberMessagesThread messages={messages as any[]} />
+        {messagesPanelUnreadable ? (
+          <LoadNotice text={messagesPanelUnreadable} />
+        ) : (
+          <MemberMessagesThread messages={messages as any[]} />
+        )}
       </MemberDetailSection>
 
       {/* 9.6 Client-view mirror — the member's invoices & payments exactly as
@@ -836,7 +1133,14 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
         title="Invoices (member's view)"
         description="Invoices and payments as the member sees them on their Invoices page — read-only."
       >
-        <MemberInvoicesPanel invoices={invoices as any[]} payments={payments as any[]} />
+        {/* Both reads feed one figure here (the member's paid total), so
+            either one failing makes the panel's numbers unsafe to quote back
+            to the member. */}
+        {invoicesPanelUnreadable ? (
+          <LoadNotice text={invoicesPanelUnreadable} />
+        ) : (
+          <MemberInvoicesPanel invoices={invoices as any[]} payments={payments as any[]} />
+        )}
       </MemberDetailSection>
 
       {/* 10. Messages thread + send box scoped to this member */}
@@ -850,7 +1154,7 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
             m.body ?? "—",
             m.is_read ? "Read" : "Unread",
           ])}
-          empty="No messages."
+          empty={emptyStateText(unreadable, "messages", "No messages.")}
         />
         <div className="mt-4">
           <div className="mb-2 text-sm font-semibold">Send a message to this member</div>
@@ -870,7 +1174,7 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
             inv.paid_at ? fmt(inv.paid_at) : "—",
             <StatusBadge key="s" status={inv.status} />,
           ])}
-          empty="No invoices."
+          empty={emptyStateText(unreadable, "invoices", "No invoices.")}
         />
         <div className="mt-4">
           <div className="mb-2 text-sm font-semibold">Create an invoice for this member</div>
@@ -891,9 +1195,11 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
       <MemberDetailSection
         title="Payments"
         description={
-          memberPaymentExclusionNote
-            ? `${memberPaymentExclusionNote} Rows are listed below with a label; the member's own Invoices page omits the seeded ones entirely, so their total and this one can differ for exactly this reason.`
-            : "Every payment row on this member's record. Any row Stripe cannot account for is labelled and left out of the totals above."
+          paymentsUnreadable
+            ? paymentsUnreadable
+            : memberPaymentExclusionNote
+              ? `${memberPaymentExclusionNote} Rows are listed below with a label; the member's own Invoices page omits the seeded ones entirely, so their total and this one can differ for exactly this reason.`
+              : "Every payment row on this member's record. Any row Stripe cannot account for is labelled and left out of the totals above."
         }
       >
         <DataTable
@@ -906,7 +1212,7 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
             <StatusBadge key="s" status={p.status} />,
             fmt(p.created_at),
           ])}
-          empty="No payments recorded."
+          empty={emptyStateText(unreadable, "payments", "No payments recorded.")}
         />
       </MemberDetailSection>
     </>
