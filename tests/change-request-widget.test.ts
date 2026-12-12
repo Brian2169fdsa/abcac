@@ -1,0 +1,576 @@
+import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+
+import {
+  AI_OFF_NOTE,
+  CHANGE_REQUEST_POLL_MS,
+  CHAT_GREETING,
+  LAUNCHER_POSITION_CLASS,
+  PANEL_POSITION_CLASS,
+  buildPageContext,
+  charCount,
+  chatFailureMessage,
+  checkDraft,
+  formHasContent,
+  normalizeDraft,
+  readRequestList,
+  requestDateLabel,
+  requestErrorMessage,
+  sortByNewest,
+  transcriptOf,
+  viewportLabel,
+  withNewRequest,
+  type ChangeRequestChatTurn,
+} from "@/components/change-request/change-request-widget";
+import {
+  authorLabel,
+  isOwnerVoice,
+  isSystemNote,
+  readThread,
+  threadDateLabel,
+  threadErrorMessage,
+} from "@/components/change-request/change-request-thread";
+import { CHANGE_REQUEST_LIMITS, type ChangeRequestRow } from "@/lib/change-requests";
+
+// ---------------------------------------------------------------------------
+// The "Request a change" pop-out.
+//
+// There is no jsdom and no react-testing-library in this repository, and this
+// suite does not add one. It tests the feature two honest ways:
+//
+//   1. the pure exported helpers the component delegates every decision to —
+//      which sentence a failed status produces, what a model-authored draft is
+//      allowed to put in the form, how the list is ordered;
+//   2. the component SOURCE, for the handful of facts that are only true of
+//      the markup: that the launcher is bottom-left and so cannot collide with
+//      the AI assistant's bottom-right launcher, that both signed-in layouts
+//      actually mount the widget, that no date is formatted outside
+//      @/lib/format, and that no raw error is ever rendered.
+//
+// (2) is not a substitute for a render test; it is a guard on the specific
+// regressions that would otherwise ship silently.
+// ---------------------------------------------------------------------------
+
+const ROOT = path.join(__dirname, "..");
+
+function source(relative: string): string {
+  return readFileSync(path.join(ROOT, relative), "utf8");
+}
+
+const ICON = "src/components/change-request/change-request-icon.tsx";
+const WIDGET = "src/components/change-request/change-request-widget.tsx";
+const THREAD = "src/components/change-request/change-request-thread.tsx";
+const ADMIN_LAYOUT = "src/app/(admin)/admin/layout.tsx";
+const PORTAL_LAYOUT = "src/app/(portal)/layout.tsx";
+
+/** A fabricated row. No real member data — see CLAUDE.md. */
+function row(over: Partial<ChangeRequestRow> = {}): ChangeRequestRow {
+  return {
+    id: "req-1",
+    requester_id: "00000000-0000-0000-0000-000000000001",
+    requester_name: "Test Staff",
+    requester_email: "staff@example.test",
+    title: "Show the expiry date in this table",
+    body: "The renewals table has no expiry column.",
+    page_path: "/admin/renewals",
+    page_label: "Renewals",
+    page_title: "ABCAC Admin Console",
+    surface: "admin",
+    viewport: "1440x900",
+    status: "new",
+    priority: "normal",
+    category: null,
+    ai_triage: null,
+    decided_by: null,
+    decided_at: null,
+    decision_note: null,
+    created_at: "2026-03-04T19:30:00Z",
+    updated_at: "2026-03-04T19:30:00Z",
+    ...over,
+  };
+}
+
+// ── The icon ───────────────────────────────────────────────────────────────
+
+describe("the change-request icon", () => {
+  const src = source(ICON);
+
+  it("is a purpose-made inline SVG, not a lucide icon", () => {
+    expect(src).toContain("export function ChangeRequestIcon");
+    expect(src).toContain("<svg");
+    expect(src).not.toMatch(/from\s+"lucide-react"/);
+  });
+
+  it("inherits colour and takes a className, so it works at 20px and 24px", () => {
+    expect(src).toContain('stroke="currentColor"');
+    expect(src).toContain('fill="currentColor"');
+    expect(src).toContain("className?: string");
+    expect(src).toContain("className={className}");
+    // One coordinate space, so h-5/h-6 are the only size knobs.
+    expect(src).toContain('viewBox="0 0 24 24"');
+    // No baked-in colour could survive both the brand header and the launcher.
+    expect(src).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+  });
+
+  it("is hidden from assistive tech, which labels the button instead", () => {
+    expect(src).toContain("aria-hidden");
+    expect(src).toContain('focusable="false"');
+  });
+
+  it("draws a document, a pencil and a spark", () => {
+    // The three marks that make it read as "request a change" rather than
+    // "chat": the sheet, the pencil body, and the filled spark.
+    expect(src).toContain("M14.25 3.25H5.75");
+    expect(src).toContain("M19.2 12.1a1.65 1.65 0 0 1 2.33 2.33");
+    expect(src).toContain("M20.6 2.4 21.35 4.25");
+  });
+});
+
+// ── Position: bottom-left, and never the assistant's corner ────────────────
+
+describe("where the launcher sits", () => {
+  const src = source(WIDGET);
+
+  it("is fixed bottom-left", () => {
+    expect(LAUNCHER_POSITION_CLASS).toBe("fixed bottom-5 left-5 z-50");
+    // ...and the button actually uses the constant, so the test cannot pass
+    // while the markup says something else.
+    expect(src).toContain("${LAUNCHER_POSITION_CLASS}");
+  });
+
+  it("never reaches into the AI assistant's bottom-right corner", () => {
+    expect(src).not.toContain("right-5");
+    expect(PANEL_POSITION_CLASS).not.toContain("right-5");
+    // The neighbour still owns that corner; if it ever moves, this fails and
+    // somebody re-checks the pair rather than discovering a stack of two.
+    expect(source("src/components/assistant/chat-widget.tsx")).toContain("bottom-5 right-5");
+  });
+
+  it("anchors the open panel bottom-left and goes near-fullscreen on a phone", () => {
+    expect(PANEL_POSITION_CLASS).toContain("inset-0");
+    expect(PANEL_POSITION_CLASS).toContain("sm:bottom-5");
+    expect(PANEL_POSITION_CLASS).toContain("sm:left-5");
+    expect(PANEL_POSITION_CLASS).toContain("sm:inset-auto");
+    // 390px-wide phone: the card must not be wider than the viewport.
+    expect(PANEL_POSITION_CLASS).toContain("sm:max-w-[calc(100vw-1.5rem)]");
+  });
+
+  it("uses only the colours this theme defines", () => {
+    const stockPalette =
+      /\b(?:bg|text|border|ring|from|to)-(?:gray|slate|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-\d/;
+    for (const file of [ICON, WIDGET, THREAD]) {
+      expect(source(file)).not.toMatch(stockPalette);
+      expect(source(file)).not.toMatch(/\b(?:bg|text|border)-(?:ok|warn)\b/);
+    }
+  });
+});
+
+// ── Mounting ───────────────────────────────────────────────────────────────
+
+describe("mounting", () => {
+  it("is mounted on the admin console beside the assistant", () => {
+    const src = source(ADMIN_LAYOUT);
+    expect(src).toContain('from "@/components/change-request/change-request-widget"');
+    expect(src).toContain("<ChangeRequestWidget />");
+    expect(src).toContain('<ChatWidget surface="admin" />');
+  });
+
+  it("is mounted in the member portal inside the shell, beside the children", () => {
+    const src = source(PORTAL_LAYOUT);
+    expect(src).toContain('from "@/components/change-request/change-request-widget"');
+    expect(src).toContain("{children}");
+    // Inside <PortalShell>, after {children} — not floating outside the shell.
+    expect(src).toMatch(
+      /\{children\}\s*\n\s*\{canRequestChanges \? <ChangeRequestWidget \/> : null\}\s*\n\s*<\/PortalShell>/,
+    );
+    // Members never see it: they would compose a request and then be refused.
+    expect(src).toContain("canRequestChanges = isStaffRole(portalRole)");
+  });
+});
+
+// ── Accessibility and polling, as the markup states them ───────────────────
+
+describe("the panel's behaviour", () => {
+  const src = source(WIDGET);
+
+  it("is a real button with aria-expanded, and a labelled dialog", () => {
+    expect(src).toContain("<button");
+    expect(src).toContain("aria-expanded");
+    expect(src).toContain('aria-label="Request a change to this page"');
+    expect(src).toContain('role="dialog"');
+    expect(src).toContain('aria-label="Request a change"');
+  });
+
+  it("closes on Escape and moves focus in on open, back to the launcher on close", () => {
+    expect(src).toContain('e.key === "Escape"');
+    expect(src).toContain("panelRef.current?.focus()");
+    expect(src).toContain("launcherRef.current?.focus()");
+    expect(src).toContain("tabIndex={-1}");
+  });
+
+  it("polls every 30s and only while open", () => {
+    expect(CHANGE_REQUEST_POLL_MS).toBe(30_000);
+    // The effect bails out when closed and clears its own interval, so a tab
+    // left open overnight on some other page makes no requests at all.
+    expect(src).toContain("if (!open) return;");
+    expect(src).toContain("clearInterval(timer)");
+    expect(src).toContain("setInterval(() => void load(false), CHANGE_REQUEST_POLL_MS)");
+  });
+
+  it("shows the page label and the raw path, so the person sees what it attaches to", () => {
+    expect(src).toContain("usePathname");
+    expect(src).toContain("{label}");
+    expect(src).toContain("{pathname}");
+  });
+});
+
+// ── Dates go through @/lib/format ──────────────────────────────────────────
+
+describe("dates", () => {
+  it("are never formatted outside @/lib/format", () => {
+    for (const file of [WIDGET, THREAD]) {
+      const src = source(file);
+      expect(src).toContain('from "@/lib/format"');
+      expect(src).not.toContain("toLocaleDateString");
+      expect(src).not.toContain("toLocaleTimeString");
+      expect(src).not.toContain("toLocaleString");
+      expect(src).not.toContain("America/Phoenix");
+    }
+  });
+
+  it("render on the Phoenix clock in both the list and the thread", () => {
+    // 19:30Z is 12:30 PM in Arizona, which does not observe daylight saving.
+    expect(requestDateLabel("2026-03-04T19:30:00Z")).toBe("Mar 4, 2026, 12:30 PM");
+    expect(threadDateLabel("2026-03-04T19:30:00Z")).toBe("Mar 4, 2026, 12:30 PM");
+  });
+
+  it("fall back to an em dash rather than Invalid Date", () => {
+    expect(requestDateLabel(null)).toBe("—");
+    expect(threadDateLabel("not a date")).toBe("—");
+  });
+});
+
+// ── Chat failures ──────────────────────────────────────────────────────────
+
+describe("chatFailureMessage", () => {
+  it("names the real problem for an expired session", () => {
+    expect(chatFailureMessage(401)).toBe("Your session ended. Sign in again.");
+  });
+
+  it("shows the route's own sentence on 429", () => {
+    expect(chatFailureMessage(429, "You've sent a few in a row — one minute.")).toBe(
+      "You've sent a few in a row — one minute.",
+    );
+  });
+
+  it("still says something useful when 429 arrives with no sentence", () => {
+    for (const reply of [undefined, null, "", "   ", 42, {}]) {
+      const message = chatFailureMessage(429, reply);
+      expect(message.length).toBeGreaterThan(10);
+      expect(message).toContain("try again");
+    }
+  });
+
+  it("points at the plain form for anything else, and leaks no status code", () => {
+    for (const status of [0, 500, 502, 503, 418]) {
+      const message = chatFailureMessage(status);
+      expect(message).toContain("form below");
+      expect(message).not.toMatch(/\d{3}/);
+    }
+  });
+
+  it("has a calm one-line note for the launch case: no AI key on the server", () => {
+    expect(AI_OFF_NOTE).toContain("isn't switched on yet");
+    expect(AI_OFF_NOTE).toContain("goes straight to ABCAC");
+    expect(AI_OFF_NOTE.split("\n")).toHaveLength(1);
+    // The form is offered in the greeting too, so the assistant is never a gate.
+    expect(CHAT_GREETING).toContain("form below");
+    // configured:false hides the composer and shows the note; it does not
+    // disable the form or the submit button.
+    const src = source(WIDGET);
+    expect(src).toContain("configured === false ? null :");
+    expect(src).toContain("setChatNotice(AI_OFF_NOTE)");
+    expect(src).toContain("disabled={submitting}");
+  });
+});
+
+// ── Write failures ─────────────────────────────────────────────────────────
+
+describe("requestErrorMessage", () => {
+  it("shows the API's sentence verbatim — it is already written for a person", () => {
+    expect(requestErrorMessage(400, { error: "Give the request a short title." })).toBe(
+      "Give the request a short title.",
+    );
+    expect(requestErrorMessage(422, { error: "  Describe the change you want.  " })).toBe(
+      "Describe the change you want.",
+    );
+  });
+
+  it("writes its own sentence when the API sent none", () => {
+    expect(requestErrorMessage(401, {})).toBe("Your session ended. Sign in again.");
+    expect(requestErrorMessage(403, null)).toContain("administrator");
+    expect(requestErrorMessage(500, { error: 500 })).toBe("That request couldn't be saved. Try again in a moment.");
+  });
+
+  it("never renders a raw error object or a status code", () => {
+    const message = requestErrorMessage(500, { detail: 'column "titel" does not exist' });
+    expect(message).not.toContain("column");
+    expect(message).not.toMatch(/\d{3}/);
+  });
+
+  it("is matched in the thread, which has its own wording for a dead request", () => {
+    expect(threadErrorMessage(404, {})).toBe("That request no longer exists.");
+    expect(threadErrorMessage(403, {})).toContain("isn't yours");
+    expect(threadErrorMessage(400, { error: "Write a reply first." })).toBe("Write a reply first.");
+  });
+
+  it("is the only way either component surfaces a failure", () => {
+    for (const file of [WIDGET, THREAD]) {
+      const src = source(file);
+      expect(src).not.toContain("err.message");
+      expect(src).not.toContain("error.message");
+      expect(src).not.toContain("String(err");
+      expect(src).not.toContain("JSON.stringify(err");
+    }
+  });
+});
+
+// ── The assistant's draft ──────────────────────────────────────────────────
+
+describe("normalizeDraft", () => {
+  it("accepts a well-formed draft", () => {
+    expect(normalizeDraft({ title: " Add an expiry column ", body: " Please. ", priority: "high" })).toEqual({
+      title: "Add an expiry column",
+      body: "Please.",
+      priority: "high",
+    });
+  });
+
+  it("falls back to normal for a priority the database would reject", () => {
+    expect(normalizeDraft({ title: "t", body: "b", priority: "CRITICAL" })?.priority).toBe("normal");
+    expect(normalizeDraft({ title: "t", body: "b" })?.priority).toBe("normal");
+  });
+
+  it("clamps a model that wrote too much", () => {
+    const draft = normalizeDraft({ title: "x".repeat(400), body: "y".repeat(9000), priority: "low" });
+    expect(draft?.title).toHaveLength(CHANGE_REQUEST_LIMITS.title);
+    expect(draft?.body).toHaveLength(CHANGE_REQUEST_LIMITS.body);
+  });
+
+  it("offers no 'Use this' button for a draft with nothing in it", () => {
+    for (const raw of [null, undefined, {}, [], "draft", 7, { title: "   ", body: "" }]) {
+      expect(normalizeDraft(raw)).toBeNull();
+    }
+  });
+
+  it("is only ever applied by an explicit press, never silently", () => {
+    const src = source(WIDGET);
+    expect(src).toContain("onClick={useDraft}");
+    expect(src).toContain("Use this");
+    // The warning only appears when there is something to lose.
+    expect(src).toContain("formHasContent(title, body)");
+    expect(formHasContent("", "")).toBe(false);
+    expect(formHasContent("  ", "\n")).toBe(false);
+    expect(formHasContent("", "a word")).toBe(true);
+  });
+});
+
+// ── The transcript sent with a request ─────────────────────────────────────
+
+describe("transcriptOf", () => {
+  it("sends role and content only", () => {
+    const turns = [
+      { role: "user", content: "the table has no expiry column" },
+      { role: "assistant", content: "Which table?", extra: "dropped" },
+    ] as unknown as ChangeRequestChatTurn[];
+    expect(transcriptOf(turns)).toEqual([
+      { role: "user", content: "the table has no expiry column" },
+      { role: "assistant", content: "Which table?" },
+    ]);
+  });
+
+  it("may be empty — a request filed without saying a word to the assistant", () => {
+    expect(transcriptOf([])).toEqual([]);
+    expect(
+      transcriptOf([{ role: "user", content: "   " }] as ChangeRequestChatTurn[]),
+    ).toEqual([]);
+  });
+});
+
+// ── The list ───────────────────────────────────────────────────────────────
+
+describe("the list of my requests", () => {
+  it("is newest first", () => {
+    const older = row({ id: "a", created_at: "2026-01-01T00:00:00Z" });
+    const newer = row({ id: "b", created_at: "2026-06-01T00:00:00Z" });
+    expect(sortByNewest([older, newer]).map((r) => r.id)).toEqual(["b", "a"]);
+    expect(sortByNewest([newer, older]).map((r) => r.id)).toEqual(["b", "a"]);
+  });
+
+  it("does not flicker when two requests share a timestamp", () => {
+    const a = row({ id: "aaa", created_at: "2026-01-01T00:00:00Z" });
+    const b = row({ id: "bbb", created_at: "2026-01-01T00:00:00Z" });
+    expect(sortByNewest([a, b]).map((r) => r.id)).toEqual(sortByNewest([b, a]).map((r) => r.id));
+  });
+
+  it("puts a just-filed request at the top without ever duplicating it", () => {
+    const existing = row({ id: "old" });
+    const fresh = row({ id: "new" });
+    expect(withNewRequest([existing], fresh).map((r) => r.id)).toEqual(["new", "old"]);
+    // The 30s poll may already have fetched it.
+    expect(withNewRequest([fresh, existing], fresh).map((r) => r.id)).toEqual(["new", "old"]);
+  });
+
+  it("reads a malformed response as an empty list rather than throwing in render", () => {
+    expect(readRequestList(null)).toEqual([]);
+    expect(readRequestList({})).toEqual([]);
+    expect(readRequestList({ requests: "nope" })).toEqual([]);
+    expect(readRequestList({ requests: [null, 3, { noId: true }] })).toEqual([]);
+    expect(readRequestList({ requests: [row({ id: "k" })] }).map((r) => r.id)).toEqual(["k"]);
+  });
+});
+
+// ── Page context ───────────────────────────────────────────────────────────
+
+describe("buildPageContext", () => {
+  it("names the page from the page map, not the document title", () => {
+    const ctx = buildPageContext("/admin/renewals", "ABCAC Admin Console", "1440x900");
+    expect(ctx.path).toBe("/admin/renewals");
+    expect(ctx.surface).toBe("admin");
+    expect(ctx.title).toBe("ABCAC Admin Console");
+    expect(ctx.label).toBeTruthy();
+    expect(ctx.label).not.toBe("ABCAC Admin Console");
+  });
+
+  it("works on a route the page map has never heard of", () => {
+    const ctx = buildPageContext("/admin/some-page-added-tomorrow");
+    expect(ctx.path).toBe("/admin/some-page-added-tomorrow");
+    expect(ctx.surface).toBe("admin");
+    expect(ctx.title).toBeNull();
+    expect(ctx.viewport).toBeNull();
+  });
+
+  it("puts a portal route on the portal surface", () => {
+    expect(buildPageContext("/account/ceus").surface).toBe("portal");
+  });
+
+  it("records the viewport, clamped to what the column allows", () => {
+    expect(viewportLabel(390, 844)).toBe("390x844");
+    expect(viewportLabel(1439.6, 900.2)).toBe("1440x900");
+    for (const bad of [0, -1, NaN, Infinity, "390", null, undefined]) {
+      expect(viewportLabel(bad, 844)).toBeNull();
+    }
+    expect((viewportLabel(1e30, 1e30) ?? "").length).toBeLessThanOrEqual(
+      CHANGE_REQUEST_LIMITS.viewport,
+    );
+  });
+});
+
+// ── Client-side validation ─────────────────────────────────────────────────
+
+describe("checkDraft", () => {
+  const page = buildPageContext("/admin/renewals");
+
+  it("passes a good request through with the trimmed values", () => {
+    const result = checkDraft({ title: "  Add a column ", body: " Please ", priority: "high", page });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.value.title).toBe("Add a column");
+      expect(result.value.body).toBe("Please");
+      expect(result.value.priority).toBe("high");
+      expect(result.value.page.path).toBe("/admin/renewals");
+    }
+  });
+
+  it("tells the person which field is missing, in the API's own words", () => {
+    const noTitle = checkDraft({ title: "  ", body: "something", priority: "normal", page });
+    expect(noTitle.ok).toBe(false);
+    if (!noTitle.ok) expect(noTitle.error).toBe("Give the request a short title.");
+
+    const noBody = checkDraft({ title: "something", body: "", priority: "normal", page });
+    expect(noBody.ok).toBe(false);
+    if (!noBody.ok) expect(noBody.error).toBe("Describe the change you want.");
+  });
+
+  it("counts characters for the fields it will reject", () => {
+    expect(charCount("abc", CHANGE_REQUEST_LIMITS.title)).toBe("3/160");
+    expect(charCount("", CHANGE_REQUEST_LIMITS.body)).toBe("0/8000");
+  });
+});
+
+// ── The thread ─────────────────────────────────────────────────────────────
+
+describe("the thread", () => {
+  it("labels every author in the reader's own words", () => {
+    expect(authorLabel("requester")).toBe("You");
+    expect(authorLabel("owner")).toBe("ABCAC");
+    expect(authorLabel("assistant")).toBe("Assistant");
+    expect(authorLabel("system")).toBe("Note");
+  });
+
+  it("never attributes an unrecognised role to ABCAC", () => {
+    for (const role of ["staff", "", null, undefined]) {
+      expect(authorLabel(role)).toBe("Unknown");
+    }
+  });
+
+  it("renders a system line as a plain italic note, not a speaker", () => {
+    expect(isSystemNote("system")).toBe(true);
+    expect(isSystemNote("owner")).toBe(false);
+    expect(isOwnerVoice("owner")).toBe(true);
+    expect(isOwnerVoice("requester")).toBe(false);
+    expect(source(THREAD)).toContain("italic");
+  });
+
+  it("explains the status under the chip, so 'declined' never arrives bare", () => {
+    const src = source(THREAD);
+    expect(src).toContain("statusHelp(request.status)");
+    expect(src).toContain("statusTone(request.status)");
+    expect(src).toContain("statusLabel(request.status)");
+  });
+
+  it("has a reply box that posts to the thread's own endpoint", () => {
+    const src = source(THREAD);
+    expect(src).toContain("/messages");
+    expect(src).toContain('method: "POST"');
+    expect(src).toContain("validateReply({ body: reply })");
+  });
+
+  it("reads a malformed thread response without throwing in render", () => {
+    expect(readThread(null)).toEqual({ request: null, messages: [] });
+    expect(readThread({ request: "nope", messages: "nope" })).toEqual({ request: null, messages: [] });
+    const good = readThread({ request: row(), messages: [{ id: "m1", body: "ok" }, 3, null] });
+    expect(good.request?.id).toBe("req-1");
+    expect(good.messages).toHaveLength(1);
+  });
+
+  it("does not import the widget, so neither module half-initialises the other", () => {
+    expect(source(THREAD)).not.toContain("change-request-widget");
+    expect(source(WIDGET)).toContain("change-request-thread");
+  });
+});
+
+// ── The API contract the widget speaks ─────────────────────────────────────
+
+describe("the endpoints the widget calls", () => {
+  const src = source(WIDGET);
+
+  it("posts a turn to the chat route with the messages and the page", () => {
+    expect(src).toContain('"/api/change-requests/chat"');
+    expect(src).toContain("messages: transcriptOf(next), page: pageContext()");
+  });
+
+  it("files the request with the triage and the transcript attached", () => {
+    expect(src).toContain('"/api/change-requests"');
+    expect(src).toContain("triage,");
+    expect(src).toContain("transcript: transcriptOf(turns)");
+  });
+
+  it("clears the form, switches tab and shows the new request on success", () => {
+    expect(src).toContain('setTab("mine")');
+    expect(src).toContain("withNewRequest(prev, payload.request as ChangeRequestRow)");
+    expect(src).toContain('setTitle("")');
+    expect(src).toContain('setBody("")');
+  });
+});

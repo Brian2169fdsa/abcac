@@ -2,6 +2,7 @@ import Link from "next/link";
 import { AdminSidebar } from "@/components/admin/admin-sidebar";
 import type { AdminCounts } from "@/components/admin/admin-nav";
 import { ChatWidget } from "@/components/assistant/chat-widget";
+import { ChangeRequestWidget } from "@/components/change-request/change-request-widget";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { isStaffRole, isAdminRole } from "@/lib/auth/roles";
 import { AdminCapabilitiesProvider } from "@/components/admin/admin-capabilities";
@@ -74,6 +75,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
         {children}
       </AdminCapabilitiesProvider>
       <ChatWidget surface="admin" />
+      <ChangeRequestWidget />
     </AdminSidebar>
   );
 }
