@@ -552,7 +552,11 @@ export default async function AccountPage() {
       {agentWorkspaceEnabled && (
         <Section title="Your Certification Insights" compact>
           <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_320px]">
-            <MemberAgentPanel ceu={ceuCompliance} tasks={openMemberTasks} />
+            <MemberAgentPanel
+              ceu={ceuCompliance}
+              tasks={openMemberTasks}
+              requirementReadable={!schedulesUnavailable}
+            />
             <TaskRail
               tasks={openMemberTasks.map((t) => ({
                 id: t.id,
