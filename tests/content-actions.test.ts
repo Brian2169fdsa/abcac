@@ -57,7 +57,6 @@ const payloadFor = (table: string, op: "update" | "insert") =>
   serverRef.current!.callsFor(table, op)[0]?.payload as Record<string, unknown> | undefined;
 
 const SETTINGS: ContentSettingsInput = {
-  timezone: "America/Phoenix",
   paused: false,
   autoPublish: false,
   minTopicGapDays: 30,
@@ -229,22 +228,20 @@ describe("updateContentSettings validation", () => {
     expect(await updateContentSettings(SETTINGS)).toEqual({ ok: true });
   });
 
-  it("refuses a time zone the runtime does not know", async () => {
+  it("never writes the time zone — it is fixed, not a setting", async () => {
     setup({});
-    expect(await updateContentSettings({ ...SETTINGS, timezone: "Mars/Olympus" })).toEqual({
-      ok: false,
-      error: "invalid_timezone",
-    });
-    // A bad zone would silently move every future slot, so nothing is written.
-    expect(serverRef.current!.callsFor("content_settings", "update")).toHaveLength(0);
+    await updateContentSettings(SETTINGS);
+    expect(payloadFor("content_settings", "update")).not.toHaveProperty("timezone");
   });
 
-  it("refuses an empty time zone", async () => {
+  it("ignores a crafted timezone in the payload", async () => {
     setup({});
-    expect(await updateContentSettings({ ...SETTINGS, timezone: "  " })).toEqual({
-      ok: false,
-      error: "invalid_timezone",
-    });
+    // The type has no `timezone`, but a hand-rolled request could still carry
+    // one. Changing it would shift future scheduling AND re-label every item
+    // already on the calendar, so the action must drop it on the floor.
+    const crafted = { ...SETTINGS, timezone: "Pacific/Kiritimati" } as ContentSettingsInput;
+    expect(await updateContentSettings(crafted)).toEqual({ ok: true });
+    expect(payloadFor("content_settings", "update")).not.toHaveProperty("timezone");
   });
 
   it("bounds the no-repeat window and the horizon", async () => {

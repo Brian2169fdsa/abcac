@@ -193,8 +193,22 @@ export async function runPlannerNow(): Promise<PlanActionResult> {
 
 // ───────────────────────── settings ─────────────────────────
 
+/**
+ * Note what is NOT here: `timezone`.
+ *
+ * content_settings.timezone drives both the planner's slot maths and how the
+ * calendar renders, while the rest of the portal renders through
+ * @/lib/format's fixed DISPLAY_TIME_ZONE. Letting staff edit it therefore did
+ * two unwanted things at once: it shifted future scheduling, and it silently
+ * re-labelled every item already on the calendar — the same stored instant
+ * reading as a different time, with nothing having moved — leaving the content
+ * calendar disagreeing with every other date in the admin console.
+ *
+ * So the zone is fixed and this action cannot change it. The column stays, so
+ * making it configurable later is a deliberate decision that thinks the display
+ * side through, rather than a text box that can desynchronise the engine.
+ */
 export interface ContentSettingsInput {
-  timezone: string;
   paused: boolean;
   autoPublish: boolean;
   minTopicGapDays: number;
@@ -203,24 +217,9 @@ export interface ContentSettingsInput {
   imageStyleGuide: string;
 }
 
-/** True when the runtime recognises this IANA zone name. */
-function isValidTimeZone(value: string): boolean {
-  try {
-    new Intl.DateTimeFormat("en-US", { timeZone: value });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 export async function updateContentSettings(input: ContentSettingsInput): Promise<ActionResult> {
   const caller = await requireAdmin();
   if (!caller.ok) return caller;
-
-  const timezone = (input.timezone ?? "").trim();
-  // A bad zone would silently move every future slot, so refuse it here rather
-  // than let the planner resolve it to UTC.
-  if (!timezone || !isValidTimeZone(timezone)) return { ok: false, error: "invalid_timezone" };
 
   const gap = Number(input.minTopicGapDays);
   if (!Number.isInteger(gap) || gap < 0 || gap > 365) return { ok: false, error: "invalid_gap" };
@@ -236,10 +235,11 @@ export async function updateContentSettings(input: ContentSettingsInput): Promis
   }
 
   const sb = createSupabaseServerClient();
+  // `timezone` is deliberately absent from this payload — see the note on
+  // ContentSettingsInput. A crafted request carrying one cannot change it.
   const { error } = await sb
     .from("content_settings")
     .update({
-      timezone,
       paused: Boolean(input.paused),
       auto_publish: Boolean(input.autoPublish),
       min_topic_gap_days: gap,

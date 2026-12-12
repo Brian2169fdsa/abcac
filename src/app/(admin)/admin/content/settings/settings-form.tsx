@@ -12,15 +12,19 @@ import { updateContentSettings, type ContentSettingsInput } from "../actions";
 const MESSAGES: Record<string, string> = {
   unauthorized: "Your session has expired — sign in again.",
   forbidden: "Only ABCAC staff can change these settings.",
-  // The example comes from @/lib/format, which is the only place the zone is
-  // named (see the "names America/Phoenix in exactly one place" guard).
-  invalid_timezone: `That is not a time zone this server recognises (for example ${DISPLAY_TIME_ZONE}).`,
   invalid_gap: "The no-repeat window must be between 0 and 365 days.",
   invalid_horizon: "The planning horizon must be between 1 and 730 days.",
   invalid_email: "That does not look like an email address.",
 };
 
-export function ContentSettingsForm({ initial }: { initial: ContentSettingsInput }) {
+export function ContentSettingsForm({
+  initial,
+  timezone,
+}: {
+  initial: ContentSettingsInput;
+  /** The engine's stored zone, shown but not editable. */
+  timezone: string;
+}) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [form, setForm] = useState(initial);
@@ -60,20 +64,23 @@ export function ContentSettingsForm({ initial }: { initial: ContentSettingsInput
       ) : null}
 
       <div className="space-y-5">
-        <label className="block">
+        <div className="block">
           <span className="text-sm font-semibold">Time zone</span>
           <span className="mt-0.5 block text-xs text-muted">
-            Every cadence time is a wall-clock time in this zone. Arizona does not observe daylight
-            saving, but the planner reads the zone database rather than assuming a fixed offset, so
-            another zone works too.
+            Every cadence time is a wall-clock time in this zone, and the calendar reads in it.
+            Fixed to ABCAC&apos;s operating zone, which the whole portal renders in — changing it
+            here would shift future scheduling and silently re-label every item already on the
+            calendar, leaving this screen disagreeing with the rest of the console.
           </span>
-          <input
-            type="text"
-            value={form.timezone}
-            onChange={(e) => set("timezone", e.target.value)}
-            className="mt-1.5 block w-full max-w-sm rounded-lg border border-line bg-surface px-3 py-2 text-sm text-ink"
-          />
-        </label>
+          <p className="mt-1.5 w-full max-w-sm rounded-lg border border-line bg-bg px-3 py-2 font-mono text-sm text-ink/80">
+            {timezone}
+            {timezone !== DISPLAY_TIME_ZONE ? (
+              <span className="ml-2 font-sans text-xs font-semibold text-accent">
+                differs from the portal&apos;s display zone
+              </span>
+            ) : null}
+          </p>
+        </div>
 
         <label className="flex items-start gap-3">
           <input

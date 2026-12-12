@@ -56,8 +56,8 @@ export default async function AdminContentSettings() {
       <section className="mb-9">
         <h2 className="mb-3 text-lg font-bold">Engine</h2>
         <ContentSettingsForm
+          timezone={settings.timezone}
           initial={{
-            timezone: settings.timezone,
             paused: settings.paused,
             autoPublish: settings.autoPublish,
             minTopicGapDays: settings.minTopicGapDays,
