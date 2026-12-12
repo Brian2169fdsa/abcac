@@ -28,7 +28,16 @@ interface AppRow {
   status: string | null;
 }
 
-/** True when the member already has the required doc or an open request for it. */
+/**
+ * True when the member already has the required doc, or a request for it that is
+ * open OR already fulfilled.
+ *
+ * The fulfilled case matters since uploads made through "Upload this" store a
+ * standard document_type plus documents.request_id rather than the request's own
+ * wording (see lib/document-fulfillment), so the document_type equality below
+ * can miss a document the member has in fact supplied. The fulfilled request is
+ * the record that they did.
+ */
 export async function docAlreadyCovered(
   admin: SupabaseClient,
   memberId: string,
@@ -47,7 +56,7 @@ export async function docAlreadyCovered(
     .select("id")
     .eq("member_id", memberId)
     .eq("document_type", documentType)
-    .eq("status", "open")
+    .in("status", ["open", "fulfilled"])
     .limit(1)
     .maybeSingle();
   return Boolean(req);

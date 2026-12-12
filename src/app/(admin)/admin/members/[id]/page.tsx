@@ -10,6 +10,7 @@ import { AccountApprovalActions } from "@/components/admin/account-approval-acti
 import { MemberManage } from "@/components/admin/member-manage";
 import { IssueCertForm } from "@/components/admin/issue-cert-form";
 import { ReviewActions } from "@/components/admin/review-actions";
+import { countOutstandingRequiredDocuments, type ChecklistDocument } from "@/lib/document-checklist";
 import { RequestReviewActions } from "@/components/admin/request-review-actions";
 import { AppStatusControl } from "@/components/admin/app-status-control";
 import { RequestDocumentForm } from "@/components/admin/request-document";
@@ -259,6 +260,11 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
     certifications: planCerts,
     ceuCompliance: compliance,
     missingDocuments: openDocRequests,
+    // Same checklist the member's own dashboard and Documents page show.
+    outstandingChecklistDocuments: countOutstandingRequiredDocuments(
+      documents as ChecklistDocument[],
+      latestApp?.cert_type ?? null,
+    ),
   });
 
   const fullName = [profile.first_name, profile.middle_name, profile.last_name].filter(Boolean).join(" ") || "—";
@@ -541,7 +547,7 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
             <StatusBadge key="s" status={d.status} />,
             d.admin_notes ?? "—",
             d.file_path ? <ViewFileButton key="v" bucket="member-documents" path={d.file_path} label={d.file_name || "View"} /> : "—",
-            <ReviewActions key="a" table="documents" id={d.id} status={d.status} />,
+            <ReviewActions key="a" table="documents" id={d.id} status={d.status} memberId={d.member_id ?? memberId} documentType={d.document_type} fileName={d.file_name} />,
           ])}
           empty="No documents uploaded."
         />

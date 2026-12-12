@@ -16,10 +16,11 @@ export interface OpenRequest {
 /**
  * Renders the "ABCAC requested these documents" banner together with the upload
  * form so a member can click "Upload this" on a specific request to pre-select
- * the matching document type, then upload — which auto-fulfills the request.
+ * THAT REQUEST (not its free-text wording), then upload — which stores a valid
+ * document type plus documents.request_id and auto-fulfills the request.
  */
 export function OpenRequestsUpload({ openRequests }: { openRequests: OpenRequest[] }) {
-  const [preselect, setPreselect] = useState<string>("");
+  const [preselectRequestId, setPreselectRequestId] = useState<string>("");
   const requestTypes: OpenRequestOption[] = openRequests.map((r) => ({ id: r.id, document_type: r.document_type }));
 
   return (
@@ -43,7 +44,7 @@ export function OpenRequestsUpload({ openRequests }: { openRequests: OpenRequest
                     size="sm"
                     variant="outline"
                     onClick={() => {
-                      setPreselect(r.document_type);
+                      setPreselectRequestId(r.id);
                       document.getElementById("upload-document")?.scrollIntoView({ behavior: "smooth", block: "center" });
                     }}
                   >
@@ -59,7 +60,7 @@ export function OpenRequestsUpload({ openRequests }: { openRequests: OpenRequest
 
       <Section compact>
         <div id="upload-document">
-          <DocumentUpload openRequestTypes={requestTypes} preselectType={preselect} />
+          <DocumentUpload openRequestTypes={requestTypes} preselectRequestId={preselectRequestId} />
         </div>
       </Section>
     </>

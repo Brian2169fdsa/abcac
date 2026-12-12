@@ -51,6 +51,14 @@ export interface MemberPlanInput {
   ceuCompliance: PlanCeuCompliance;
   /** Count of documents ABCAC has requested but not yet received. */
   missingDocuments: number;
+  /**
+   * Count of the member's own required-documents checklist that is still
+   * outstanding (lib/document-checklist). Separate from `missingDocuments`:
+   * staff may have raised no request at all while the checklist still needs
+   * four items, which is how this step used to read "Required documents
+   * submitted" on a dashboard whose Documents page said otherwise.
+   */
+  outstandingChecklistDocuments?: number;
   /** Lapsed credential holder (e.g. legacy import) — steer to renewal, not a new application. */
   formerHolder?: boolean;
   /** "Today" — injectable for deterministic tests. */
@@ -160,16 +168,25 @@ export function buildMemberPlan(input: MemberPlanInput): PlanStep[] {
   });
   }
 
-  // 3 ─ Upload requested documents ────────────────────────────────────────────
-  const docsDone = input.missingDocuments <= 0;
+  // 3 ─ Upload required / requested documents ─────────────────────────────────
+  // Two sources of "still needed": documents staff explicitly requested, and
+  // the member's own checklist. The step is only done when both are clear.
+  const requested = Math.max(0, input.missingDocuments);
+  const outstanding = Math.max(0, input.outstandingChecklistDocuments ?? 0);
+  const docsDone = requested + outstanding <= 0;
+  const plural = (n: number) => (n !== 1 ? "s" : "");
   steps.push({
     id: "upload-documents",
     title: docsDone
       ? "Required documents submitted"
-      : `Upload ${input.missingDocuments} requested document${input.missingDocuments !== 1 ? "s" : ""}`,
+      : requested > 0
+        ? `Upload ${requested} requested document${plural(requested)}`
+        : `Upload ${outstanding} required document${plural(outstanding)}`,
     detail: docsDone
-      ? "All requested documents are on file."
-      : `ABCAC has requested ${input.missingDocuments} document${input.missingDocuments !== 1 ? "s" : ""}. Upload ${input.missingDocuments !== 1 ? "them" : "it"} to keep your certification moving.`,
+      ? "All required documents are on file."
+      : requested > 0
+        ? `ABCAC has requested ${requested} document${plural(requested)}${outstanding > 0 ? `, and your checklist still needs ${outstanding}` : ""}. Upload ${requested !== 1 || outstanding > 0 ? "them" : "it"} to keep your certification moving.`
+        : `Your document checklist still needs ${outstanding} item${plural(outstanding)}. Open Documents to see which.`,
     status: docsDone ? "done" : "todo",
     href: "/account/documents",
     priority: docsDone ? "low" : "high",
