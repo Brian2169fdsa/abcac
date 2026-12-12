@@ -13,7 +13,7 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { siteConfig } from "@/lib/site-config";
-import { isRealPayment } from "@/lib/figures";
+import { isRealPayment, isRealStripeReference } from "@/lib/figures";
 import { DAY_MS } from "./time";
 import { isPrintProduct, printTaskMarker, PRINT_PRODUCT_SLUG } from "./workflows/print-request";
 import { applyCertSyncPlan } from "./workflows/cert-sync-apply";
@@ -222,11 +222,20 @@ export const REGISTRY: Record<string, Executor> = {
   mark_invoice_paid: async (admin, args) => {
     const id = str(args.invoiceId ?? args.id);
     if (!id) return { ok: false, error: "missing_invoice_id" };
-    const { data: before } = await admin
+    const { data: before, error: beforeError } = await admin
       .from("invoices")
       .select("id,status,paid_at,stripe_payment_intent")
       .eq("id", id)
       .maybeSingle();
+    // supabase-js RESOLVES a failed query (`{ data: null, error }`, nothing
+    // thrown), so this read's error used to arrive as `data: null` and be
+    // reported as `not_found` — the run was resolved against an invoice that
+    // exists, and staff reading the audit entry would conclude the invoice had
+    // been deleted. No write either way; only the reason changes.
+    if (beforeError) {
+      console.error("[automation/registry] mark_invoice_paid invoices read failed:", beforeError);
+      return { ok: false, error: "read_failed" };
+    }
     if (!before) return { ok: false, error: "not_found" };
     const b = before as { status?: string | null; stripe_payment_intent?: string | null };
     const current = b.status ?? null;
@@ -235,7 +244,28 @@ export const REGISTRY: Record<string, Executor> = {
     // Refunded (or any non-unpaid state) means a human moved it — never overwrite.
     if (current !== "unpaid") return { ok: false, error: "state_moved", before };
     const patch: Record<string, unknown> = { status: "paid", paid_at: new Date().toISOString() };
+    // RE-VALIDATE THE REFERENCE AT EXECUTE TIME, like the status check above.
+    //
+    // Whatever `args.stripeSessionId` held was stamped straight into
+    // `stripe_payment_intent`, which is the column every money surface reads to
+    // tell a Stripe-collected payment from one the office marked by hand
+    // (`invoiceSettledThroughStripe`, `adminInvoiceReceiptRefusal`,
+    // `memberInvoiceReceiptRefused`, and the reference printed by
+    // /admin/invoices). An id Stripe could not have issued — a seeded
+    // `cs_demo_…`, or free text from a staged action nobody re-checked — made
+    // the invoice read as settled through Stripe, and a receipt asserting
+    // ABCAC collected money nobody collected is the one document that cannot
+    // be taken back.
+    //
+    // The rule that stages this handler already requires `isRealPayment` on the
+    // payments row, so this refuses nothing the reconciliation workflow sends
+    // today. It is the same positive Stripe-id grammar read through the one
+    // helper in lib/figures, not a `cs_demo_` blocklist, and the refusal is
+    // `bad_args` rather than a silent drop: a staged reference that fails it
+    // means the payment behind the run is not one Stripe can account for, so
+    // the invoice must not be marked paid on its strength at all.
     const session = str(args.stripeSessionId);
+    if (session && !isRealStripeReference(session)) return { ok: false, error: "bad_args" };
     if (session && !str(b.stripe_payment_intent)) patch.stripe_payment_intent = session;
     const { data: paid, error } = await admin
       .from("invoices")
