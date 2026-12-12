@@ -2,9 +2,15 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { AssistantTool, ToolExecutor } from "./run";
 import {
   computeCompliance,
+  requirementClaim,
   requirementsFromSchedule,
   CEU_CATEGORIES as SHARED_CEU_CATEGORIES,
+  CEU_HOURS_UNAVAILABLE_NOTE,
+  CREDENTIALS_UNAVAILABLE_NOTE,
+  REQUIREMENT_UNAVAILABLE_PLAN_NOTE,
+  UNSET_REQUIREMENTS,
   type CeuLike,
+  type RequirementClaim,
 } from "@/lib/ceu-compliance";
 import {
   CERT_SCHEDULE_SELECT,
@@ -299,8 +305,38 @@ export function getMemberExecutors(ctx: MemberToolContext): Record<string, ToolE
       return JSON.stringify({ profile: profile ?? null, certifications: certs ?? [] });
     },
 
+    /**
+     * CEU STATUS — WITH WHICH OF ITS THREE READS ACTUALLY ANSWERED.
+     *
+     * All three used to drop their error, and each one then produced a
+     * confident falsehood for the model to speak (supabase-js resolves a
+     * failed query with `data: null`, so nothing threw and `?? []` made every
+     * failure look like an empty table):
+     *   • `certifications` → `activeCerts.length === 0` → "No active
+     *     credential on file", said to a member who may hold two, together
+     *     with ABCAC's 40/3/3 counselor schedule as their denominator;
+     *   • `ceu_records`    → 0 approved hours, said to a member holding dozens;
+     *   • `cert_schedules` → the `readFailed` flag #234 added to
+     *     fetchSchedules() was destructured away at this one call site.
+     *
+     * THE SHAPE. The signal is two machine-readable fields rather than a
+     * sentence in `note`, because a tool result is parsed by a model that will
+     * narrate whatever the numbers imply and a note is just more prose
+     * alongside them:
+     *   • `unreadable` — the tables whose read did not answer, ALWAYS present
+     *     and `[]` when every read did. A missing key can be overlooked; an
+     *     empty array that is sometimes non-empty cannot be mistaken for data.
+     *   • `requirement_claim` — the shared four-value verdict from
+     *     lib/ceu-compliance. "unavailable" whenever `unreadable` is non-empty,
+     *     which is that helper's own rule ("True when ANY read the claim
+     *     depends on reported an error"): hours are half of "how many more do
+     *     I need", so an unreadable `ceu_records` leaves the requirement just
+     *     as unscoreable as an unreadable `cert_schedules`.
+     * `compliance` is then null exactly when the hours behind it are unknown —
+     * never a zero that reads as "you have logged nothing".
+     */
     async get_my_ceu_status() {
-      const [{ data: ceus }, { data: certs }, { schedules }] = await Promise.all([
+      const [ceuRead, certRead, scheduleRead] = await Promise.all([
         sb.from("ceu_records").select("hours,category,status").eq("member_id", uid),
         sb
           .from("certifications")
@@ -308,13 +344,58 @@ export function getMemberExecutors(ctx: MemberToolContext): Record<string, ToolE
           .eq("member_id", uid),
         fetchSchedules(),
       ]);
+      const { data: ceus, error: ceuError } = ceuRead;
+      const { data: certs, error: certError } = certRead;
+      // console.error, not logAndMask: there is no member-facing page here to
+      // hand a masked sentence back to, and the sentence this tool returns is
+      // one of the named refusals in lib/ceu-compliance. The Postgres detail
+      // goes to the server log only — never into the tool result, which the
+      // model would read out. Same as fetchSchedules() above.
+      if (ceuError) {
+        console.error("[assistant/member-tools] ceu_records read failed:", ceuError);
+      }
+      if (certError) {
+        console.error("[assistant/member-tools] certifications read failed:", certError);
+      }
+
+      const unreadable: string[] = [];
+      if (ceuError) unreadable.push("ceu_records");
+      if (certError) unreadable.push("certifications");
+      if (scheduleRead.readFailed) unreadable.push("cert_schedules");
+
       const records = (ceus as CeuLike[]) ?? [];
+
+      if (unreadable.length > 0) {
+        const claim: RequirementClaim = "unavailable";
+        return JSON.stringify({
+          requirement_claim: claim,
+          unreadable,
+          // The member's own hours are still facts when `ceu_records` answered;
+          // measured against UNSET_REQUIREMENTS, because the requirement is
+          // not one of them. Null when they are not facts at all.
+          compliance: ceuError ? null : computeCompliance(records, UNSET_REQUIREMENTS),
+          note: [
+            certError ? CREDENTIALS_UNAVAILABLE_NOTE : null,
+            ceuError ? CEU_HOURS_UNAVAILABLE_NOTE : null,
+            certError || scheduleRead.readFailed ? REQUIREMENT_UNAVAILABLE_PLAN_NOTE : null,
+          ]
+            .filter(Boolean)
+            .join(" "),
+        });
+      }
+
+      const { schedules } = scheduleRead;
       const activeCerts = (certs ?? []).filter(
         (c: { status: string | null }) => c.status === "active",
       );
       if (activeCerts.length === 0) {
+        // READ, AND GENUINELY EMPTY. The sentence below is true of this member
+        // and stays exactly as it was.
+        const claim: RequirementClaim = "no-credential";
         const compliance = computeCompliance(records);
         return JSON.stringify({
+          requirement_claim: claim,
+          unreadable,
           note:
             "No active credential on file, so there is no cert_schedules row to read. " +
             "Figures below are ABCAC's general counselor schedule (40/3/3), not this member's requirement.",
@@ -324,13 +405,22 @@ export function getMemberExecutors(ctx: MemberToolContext): Record<string, ToolE
       const perCredential = activeCerts.map(
         (c: { cert_type: string | null }) => {
           const schedule = findScheduleFor(schedules, c.cert_type);
+          const compliance = computeCompliance(records, requirementsFromSchedule(schedule));
           return {
             credential: c.cert_type,
-            compliance: computeCompliance(records, requirementsFromSchedule(schedule)),
+            // "unpublished" vs "published" per credential, so a figure ABCAC
+            // has not set is not inferred from a null; the credential is
+            // active by construction and every read answered to get here.
+            requirement_claim: requirementClaim({
+              readFailed: false,
+              standing: "active",
+              status: compliance.status,
+            }),
+            compliance,
           };
         },
       );
-      return JSON.stringify({ perCredential });
+      return JSON.stringify({ unreadable, perCredential });
     },
 
     async get_my_renewals() {
