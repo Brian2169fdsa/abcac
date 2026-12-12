@@ -75,28 +75,68 @@ const NOT_A_DATE = new Set(["22007", "22008"]);
 
 
 /**
- * Read an invoice's current status, scoped by id AND member_id. Returns
- * `undefined` when the row does not exist for that member.
+ * Read an invoice's current status, scoped by id AND member_id.
+ *
+ * Three outcomes, and the third is the one this used to lose. supabase-js
+ * RESOLVES a failed query — `{ data: null, error }`, nothing thrown — so
+ * `const { data } = await ...` bound no error, no enclosing try/catch would
+ * have seen one, and a read that did not answer arrived looking exactly like a
+ * row that is not there. Both callers turn "not there" into
+ * `invoice_not_found`, so a staff member whose read failed was told "That
+ * invoice is no longer there. Reload the page." about an invoice that exists —
+ * and the reload then showed it, which reads as the console lying to them.
+ *
+ * A read that did not answer is not evidence about the row. `read_failed` is
+ * the token for exactly that: see TOKEN_MESSAGES in
+ * src/lib/admin-action-error.ts, whose sentence deliberately claims only that
+ * nothing was written.
  */
+type InvoiceStatusRead =
+  | { ok: true; status: string | null }
+  | { ok: false; error: string };
+
 async function readInvoiceStatus(
   admin: ReturnType<typeof createSupabaseAdminClient>,
   memberId: string,
   id: string,
-): Promise<string | null | undefined> {
-  const { data } = await admin
+): Promise<InvoiceStatusRead> {
+  const { data, error } = await admin
     .from("invoices")
     .select("status")
     .eq("id", id)
     .eq("member_id", memberId)
     .maybeSingle();
+  if (error) {
+    console.error(
+      `[admin/member:invoice-read] invoice=${id} member=${memberId} status read did not answer: ${describeError(error)}`,
+    );
+    return { ok: false, error: "read_failed" };
+  }
   const row = data as { status?: string | null } | null;
-  if (!row) return undefined;
-  return row.status ?? null;
+  if (!row) return { ok: false, error: "invoice_not_found" };
+  return { ok: true, status: row.status ?? null };
 }
 
 const DOCUMENTS_BUCKET = "member-documents";
 
-/** Re-read the caller from the cookie session. Returns the user id + role. */
+/**
+ * Re-read the caller from the cookie session. Returns the user id + role.
+ *
+ * The role read has the same swallow readInvoiceStatus had, with the
+ * consequence pointed at the person rather than the record: `const { data:
+ * profile } = await ...` bound no error, so a `profiles` read that did not
+ * answer left `role` null, `isAdminRole(null)` is false, and every caller
+ * answered `forbidden` — "Your access level cannot make this change. Ask an
+ * administrator." An administrator reading that about themselves has been told
+ * something false about their own account, and the next step it gives them is
+ * the wrong one.
+ *
+ * Failing CLOSED is still right and does not change: the action returns here,
+ * before the role gate and before the admin client exists, so nothing is
+ * written on a read we could not complete. What changes is only the sentence,
+ * because "we could not check who you are" and "you are not allowed" are
+ * different facts and staff act differently on them.
+ */
 async function requireCaller(): Promise<
   | { ok: true; userId: string; role: string | null }
   | { ok: false; error: string }
@@ -106,11 +146,17 @@ async function requireCaller(): Promise<
     data: { user },
   } = await sb.auth.getUser();
   if (!user) return { ok: false, error: "unauthorized" };
-  const { data: profile } = await sb
+  const { data: profile, error } = await sb
     .from("profiles")
     .select("portal_role")
     .eq("id", user.id)
     .maybeSingle();
+  if (error) {
+    console.error(
+      `[admin/member:caller-role] caller=${user.id} role read did not answer: ${describeError(error)}`,
+    );
+    return { ok: false, error: "role_check_failed" };
+  }
   return { ok: true, userId: user.id, role: profile?.portal_role ?? null };
 }
 
@@ -141,9 +187,11 @@ export async function setInvoiceStatus(
 
   const admin = createSupabaseAdminClient();
 
+  // `read_failed` or `invoice_not_found`, never conflated: the first says the
+  // database did not answer, the second says the row is not this member's.
   const current = await readInvoiceStatus(admin, memberId, id);
-  if (current === undefined) return { ok: false, error: "invoice_not_found" };
-  if (status === "paid" && isNonPayableInvoiceStatus(current)) {
+  if (!current.ok) return current;
+  if (status === "paid" && isNonPayableInvoiceStatus(current.status)) {
     return { ok: false, error: "invoice_not_payable" };
   }
 
@@ -225,9 +273,10 @@ export async function updateInvoice(
 
   const admin = createSupabaseAdminClient();
 
+  // As in setInvoiceStatus: a read that did not answer is not a missing row.
   const current = await readInvoiceStatus(admin, memberId, id);
-  if (current === undefined) return { ok: false, error: "invoice_not_found" };
-  if (isNonPayableInvoiceStatus(current)) {
+  if (!current.ok) return current;
+  if (isNonPayableInvoiceStatus(current.status)) {
     return { ok: false, error: "invoice_not_payable" };
   }
 

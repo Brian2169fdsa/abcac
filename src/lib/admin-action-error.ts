@@ -84,6 +84,14 @@ const TOKEN_MESSAGES: Readonly<Record<string, string>> = {
   // must never say the record is missing: nobody knows whether it is.
   read_failed:
     "ABCAC's database did not answer when this run looked the record up, so nothing was written. Nothing has changed. Try again in a minute, and tell the ABCAC office if it keeps happening.",
+  // The same distinction turned on the CALLER rather than the record. A
+  // `profiles` read that did not answer left the role null, and every admin
+  // action then answered `forbidden` — telling an administrator their own
+  // access level was too low, and sending them to ask somebody else. The
+  // action still fails closed; only the sentence changes, because the staff
+  // member's next step is to retry, not to go and find a colleague.
+  role_check_failed:
+    "ABCAC's database did not answer when this action checked your access level, so nothing was written. This is not a statement that your access is too low. Try again in a minute, and tell the ABCAC office if it keeps happening.",
 
   // ── Nothing there to act on ────────────────────────────────────────────────
   not_found: "That record is no longer there. Reload the page.",
