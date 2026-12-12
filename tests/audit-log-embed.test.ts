@@ -11,6 +11,7 @@ import {
   auditProfileLabel,
   pickAuditProfile,
 } from "@/lib/audit-log";
+import { extractQueries } from "./helpers/supabase-queries";
 
 // ---------------------------------------------------------------------------
 // Workstream G — the audit log query names its foreign key.
@@ -119,19 +120,51 @@ describe("every admin_audit_log read in src/ goes through AUDIT_LOG_SELECT", () 
     "src/app/(admin)/admin/audit/page.tsx",
     "src/app/(admin)/admin/automation/audit/page.tsx",
     "src/app/api/admin/automation/audit/export/route.ts",
+    // Fourth reader: the staff applications list reads the status-change
+    // history for the applications it is showing.
+    "src/app/(admin)/admin/applications/page.tsx",
   ];
+
+  /**
+   * The text of every `.from("admin_audit_log")` chain in a file.
+   *
+   * SCOPED TO THE CHAIN, not to the file, and that is the whole point of this
+   * helper. The file-level form these assertions used to take —
+   * `expect(src).not.toMatch(/profiles\(first_name/)` over the whole source —
+   * cannot survive a reader that also queries another table: /admin
+   * /applications embeds `profiles(first_name,last_name,email)` off
+   * `applications`, where `member_id` is the ONLY foreign key into profiles and
+   * a bare embed is therefore correct and must stay. A file-level scan reads
+   * that correct embed as the ambiguous one and fails, which is a false alarm
+   * about the one shape this test exists to permit. `extractQueries` already
+   * walks each chain from its `.from(` to the end of the statement, with
+   * comments blanked, so the question is asked of the right chain.
+   */
+  function auditChains(file: string): string[] {
+    return extractQueries(path.join(ROOT, file), source(file))
+      .filter((query) => query.table === "admin_audit_log")
+      .map((query) => query.text);
+  }
 
   for (const file of readers) {
     it(`${file} selects with AUDIT_LOG_SELECT and never a bare profiles embed`, () => {
       const src = source(file);
       expect(src).toContain('from "@/lib/audit-log"');
-      expect(src).toContain(".select(AUDIT_LOG_SELECT)");
-      expect(src).not.toMatch(/profiles\(first_name/);
+      const chains = auditChains(file);
+      // A reader with no admin_audit_log chain left would pass every assertion
+      // below vacuously, so the count is pinned first.
+      expect(chains.length).toBeGreaterThan(0);
+      for (const chain of chains) {
+        // `.select(AUDIT_LOG_SELECT)` and `.select(AUDIT_LOG_SELECT, { count:
+        // "exact" })` are both the constant; a string literal is not.
+        expect(chain).toMatch(/\.select\(\s*AUDIT_LOG_SELECT\s*[,)]/);
+        expect(chain).not.toMatch(/(^|[\s,("])profiles\(/);
+      }
     });
   }
 
   it("no other file in src/ embeds profiles off admin_audit_log without the hint", () => {
-    // Guard against a fourth reader appearing with the old, ambiguous select.
+    // Guard against a FIFTH reader appearing with the old, ambiguous select.
     const offenders: string[] = [];
     const walk = (dir: string) => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -143,7 +176,12 @@ describe("every admin_audit_log read in src/ goes through AUDIT_LOG_SELECT", () 
         if (!/\.tsx?$/.test(entry.name)) continue;
         const src = readFileSync(full, "utf8");
         if (!src.includes('from("admin_audit_log")')) continue;
-        if (/\.select\(\s*"[^"]*[\s,]profiles\(/.test(src)) {
+        const chains = extractQueries(full, src)
+          .filter((query) => query.table === "admin_audit_log")
+          .map((query) => query.text);
+        // Again per chain, so an unrelated single-FK embed elsewhere in the
+        // same file is not mistaken for an ambiguous audit one.
+        if (chains.some((chain) => /\.select\(\s*"[^"]*(^|[\s,])?profiles\(/.test(chain))) {
           offenders.push(path.relative(ROOT, full));
         }
       }
