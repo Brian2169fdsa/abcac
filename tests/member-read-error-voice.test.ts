@@ -353,21 +353,6 @@ interface Surface {
   emptyResolve?: (table: string) => QueryResult;
   /** Something the surface always prints — proof the walk read it at all. */
   marker: string;
-  /**
-   * Set where the page prints its empty-state sentence on a FAILED read as
-   * well as on an answered one.
-   *
-   * Only /account/activity does, and it is a pre-existing defect of the same
-   * class, not something this change introduced or is scoped to fix: the ten
-   * reads behind that feed all resolve to `null`, the feed is therefore empty,
-   * and the timeline prints "No activity yet." underneath a banner that has
-   * just said part of the history is missing. Every other page in the portal
-   * branches its empty text on `loadError` (see /account/certifications,
-   * /account/invoices, /account/requests). Recorded here rather than quietly
-   * dropped, so the gap is visible and the assertion below still holds
-   * everywhere else.
-   */
-  emptyAlsoShownOnFailure?: true;
 }
 
 const ABSENT_ROW = (table: string) => (t: string) => (t === table ? { data: null } : {});
@@ -382,7 +367,6 @@ const SURFACES: Surface[] = [
     mask: MEMBER_READ_ERROR,
     empty: "No activity yet.",
     marker: "Your full ABCAC history",
-    emptyAlsoShownOnFailure: true,
   },
   {
     label: "/account/documents",
@@ -475,7 +459,11 @@ describe("direction one — the read FAILED, so the page says so", () => {
     },
   );
 
-  it.each(SURFACES.filter((s) => !s.emptyAlsoShownOnFailure).map((s) => [s.label, s] as const))(
+  // EVERY surface, with no exemption. /account/activity carried one until its
+  // empty text started consulting the read; the flag and its positive control
+  // are gone with it, so a page acquiring this defect now fails here instead of
+  // being waved through by a filter.
+  it.each(SURFACES.map((s) => [s.label, s] as const))(
     "%s does not print its 'you have none' sentence",
     async (_label, surface) => {
       const printed = await printedBy(surface.page, failing(surface.table), surface.props ?? {});
@@ -483,18 +471,9 @@ describe("direction one — the read FAILED, so the page says so", () => {
     },
   );
 
-  it("the one exemption from that is the one named, and it is still exempt", () => {
-    // A positive control for the filter above: if /account/activity were fixed
-    // the flag would be stale, and if another page acquired the defect it would
-    // fail the assertion rather than be quietly waved through here.
-    expect(SURFACES.filter((s) => s.emptyAlsoShownOnFailure).map((s) => s.label)).toEqual([
-      "/account/activity",
-    ]);
-  });
-
-  it("/account/activity still says the read failed, under its own empty list", async () => {
-    // What IS true of it today, pinned so the gap is not mistaken for silence:
-    // the banner is there and names the consequence, and no packet wording is.
+  it("/account/activity says the read failed in the banner AND in the empty list", async () => {
+    // Both sentences, agreeing. The banner names the consequence; the list says
+    // why it is empty instead of calling it "No activity yet.".
     const printed = await printedBy(
       AccountActivityPage as MemberPage,
       failing("payments"),
@@ -502,7 +481,22 @@ describe("direction one — the read FAILED, so the page says so", () => {
     );
     expect(printed).toContain(MEMBER_READ_ERROR);
     expect(printed).toContain("Part of your history is missing from the list below");
+    expect(printed).toContain("Your activity history could not be loaded just now, so none of it is listed here.");
+    expect(printed).not.toContain("No activity yet.");
     expect(printed).not.toContain(MEMBER_LOAD_ERROR);
+  });
+
+  it("/account/activity says it of the FILTERED list too", async () => {
+    // The type filter has its own empty sentence, so it needs its own branch —
+    // a fix that covered only the unfiltered case would leave "No activity of
+    // this type yet." contradicting the banner on every filtered view.
+    const printed = await printedBy(
+      AccountActivityPage as MemberPage,
+      failing("payments"),
+      { searchParams: { type: "payment" } },
+    );
+    expect(printed).toContain("Your activity history could not be loaded just now, so none of this type is listed here.");
+    expect(printed).not.toContain("No activity of this type yet.");
   });
 
   it.each(SURFACES.map((s) => [s.label, s] as const))(
