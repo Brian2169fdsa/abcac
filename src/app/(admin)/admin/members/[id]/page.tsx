@@ -36,7 +36,7 @@ import { MemberApplicationReview } from "@/components/admin/member-application-r
 import { MemberInvoiceManage } from "@/components/admin/member-invoice-manage";
 import { MemberSupervisionManage } from "@/components/admin/member-supervision-manage";
 import { MemberAuthorizationManage } from "@/components/admin/member-authorization-manage";
-import { isSuperadminRole, type PortalRole } from "@/lib/auth/roles";
+import { isSuperadminRole, isPortalRole, type PortalRole } from "@/lib/auth/roles";
 import { directoryListingLabel } from "@/lib/directory";
 import { buildActivityFeed } from "@/lib/activity";
 import { ActivityTimeline } from "@/components/activity-timeline";
@@ -119,10 +119,9 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
     ? await safeOne<any>(sb.from("profiles").select("portal_role").eq("id", viewerId).maybeSingle())
     : null;
   const canManageRoles = isSuperadminRole(viewerProfile?.portal_role);
-  const memberRole: PortalRole =
-    profile.portal_role === "admin" || profile.portal_role === "superadmin"
-      ? profile.portal_role
-      : "member";
+  const memberRole: PortalRole = isPortalRole(profile.portal_role)
+    ? profile.portal_role
+    : "member";
 
   // Fetch every member surface defensively. Tables/columns from not-yet-applied
   // migrations degrade to empty rather than crashing the render.
@@ -330,7 +329,7 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
             )}
             <div>
               <div className="mb-1 text-right text-xs font-semibold uppercase tracking-wide text-muted">Status / role</div>
-              <MemberManage id={memberId} accountStatus={profile.account_status} role={profile.portal_role} />
+              <MemberManage id={memberId} accountStatus={profile.account_status} />
             </div>
           </div>
         </div>
@@ -379,7 +378,7 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
           <div className="mt-6">
             <div className="mb-2 text-sm font-semibold text-ink">Role management</div>
             <div className="max-w-md">
-              <RoleManager memberId={memberId} currentRole={memberRole} />
+              <RoleManager memberId={memberId} memberName={fullName} currentRole={memberRole} />
             </div>
           </div>
         )}

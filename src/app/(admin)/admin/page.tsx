@@ -38,7 +38,10 @@ export default async function AdminDashboard() {
 
   // KPI counts — mirror the layout's queueCounts plus member / expiring stats.
   const [members, approvals, docsPending, ceusPending, ncReq, verReq, recReq, expiringCount] = await Promise.all([
-    countOf(sb, "profiles"),
+    // THE member count: profiles with an approved account. One definition,
+    // shared with Reports, Finance and the AI Agent — see src/lib/figures.ts.
+    // This card used to count EVERY profile row, pending and rejected included.
+    countOf(sb, "profiles", (q) => q.eq("account_status", "approved")),
     countOf(sb, "profiles", (q) => q.eq("account_status", "pending").not("account_submitted_at", "is", null)),
     countOf(sb, "documents", (q) => q.eq("status", "pending")),
     countOf(sb, "ceu_records", (q) => q.eq("status", "pending")),
@@ -53,7 +56,10 @@ export default async function AdminDashboard() {
   const openRequests = ncReq + verReq + recReq;
 
   const stats: OverviewStat[] = [
-    { label: "Total members", value: members, href: "/admin/members" },
+    // Link to the SAME set the figure counts: /admin/members lists every
+    // profile unless a status is given, so the bare link disagreed with the
+    // label.
+    { label: "Active members", value: members, href: "/admin/members?status=approved" },
     { label: "Pending approvals", value: approvals, href: "/admin/approvals", attention: approvals > 0 },
     { label: "Documents pending", value: docsPending, href: "/admin/documents", attention: docsPending > 0 },
     { label: "CEU reviews", value: ceusPending, href: "/admin/ceus", attention: ceusPending > 0 },

@@ -2,7 +2,7 @@ import Link from "next/link";
 import { cn } from "@/lib/utils";
 import { RoleBadge } from "@/components/admin/role-badge";
 import { MemberManage } from "@/components/admin/member-manage";
-import type { PortalRole } from "@/lib/auth/roles";
+import { isPortalRole, type PortalRole } from "@/lib/auth/roles";
 
 export interface MemberRow {
   id: string;
@@ -38,9 +38,7 @@ function StatusChip({ status }: { status: string | null }) {
 }
 
 function asRole(role: string | null): PortalRole {
-  return role === "admin" || role === "superadmin" || role === "member"
-    ? role
-    : "member";
+  return isPortalRole(role) ? role : "member";
 }
 
 function displayName(m: MemberRow): string {
@@ -99,11 +97,9 @@ export function MemberListTable({ members }: { members: MemberRow[] }) {
                 <RoleBadge role={asRole(m.portal_role)} />
               </td>
               <td className="px-5 py-3">
-                <MemberManage
-                  id={m.id}
-                  accountStatus={m.account_status}
-                  role={m.portal_role}
-                />
+                {/* Account status only. Role changes go through the confirmed,
+                    superadmin-only RoleManager on the member detail page. */}
+                <MemberManage id={m.id} accountStatus={m.account_status} />
               </td>
             </tr>
           ))}

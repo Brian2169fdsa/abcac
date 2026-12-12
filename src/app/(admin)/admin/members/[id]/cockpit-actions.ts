@@ -2,7 +2,13 @@
 
 import { revalidatePath } from "next/cache";
 import { createSupabaseServerClient, createSupabaseAdminClient } from "@/lib/supabase/server";
-import { isAdminRole, isSuperadminRole, type PortalRole } from "@/lib/auth/roles";
+import {
+  isAdminRole,
+  isSuperadminRole,
+  isPortalRole,
+  isPrivilegeEscalation,
+  type PortalRole,
+} from "@/lib/auth/roles";
 
 // Member-detail "cockpit" actions that replace the ClickUp workflow with direct,
 // audited operations on the member. Every action RE-CHECKS the caller's
@@ -118,8 +124,6 @@ export async function requestMemberDocument(
   return { ok: true };
 }
 
-const VALID_ROLES: PortalRole[] = ["member", "admin", "superadmin"];
-
 /**
  * Change a member's portal_role. SUPERADMIN-GATED — only the "god account" can
  * mint/demote admins. The UPDATE runs through the caller's OWN cookie-bound
@@ -127,14 +131,24 @@ const VALID_ROLES: PortalRole[] = ["member", "admin", "superadmin"];
  * write precisely because the caller is a superadmin, keeping the DB as the
  * source of truth. Refuses to change the caller's own role (anti self-lockout)
  * and audits the old→new transition.
+ *
+ * GRANTING WRITE ACCESS NEEDS AN EXPLICIT CONFIRMATION. When the change is a
+ * privilege escalation — handing out admin or superadmin — the caller must pass
+ * `confirmEscalation: true`. Without it the action refuses with
+ * "confirmation_required" and changes nothing. The check lives HERE, not in the
+ * dialog, so a mis-wired component, a double-submit or a hand-made request
+ * cannot mint an admin without someone having said yes. Demotions and the move
+ * to limited staff need no confirmation: removing power is the safe direction.
  */
 export async function changeMemberRole(
   memberId: string,
   newRole: string,
+  options: { confirmEscalation?: boolean } = {},
 ): Promise<ActionResult> {
-  if (!memberId || !VALID_ROLES.includes(newRole as PortalRole)) {
+  if (!memberId || !isPortalRole(newRole)) {
     return { ok: false, error: "bad_request" };
   }
+  const targetRole: PortalRole = newRole;
 
   const sb = createSupabaseServerClient();
   const {
@@ -161,13 +175,21 @@ export async function changeMemberRole(
     .maybeSingle();
   if (!target) return { ok: false, error: "not_found" };
   const oldRole = target.portal_role ?? null;
-  if (oldRole === newRole) return { ok: true };
+  if (oldRole === targetRole) return { ok: true };
+
+  // Handing out write access requires someone to have confirmed it. Checked
+  // after the target is known, so the decision is made against the REAL current
+  // role rather than whatever the client believed it to be.
+  const escalating = isPrivilegeEscalation(oldRole, targetRole);
+  if (escalating && options.confirmEscalation !== true) {
+    return { ok: false, error: "confirmation_required" };
+  }
 
   // Update via the caller's own session client — the DB guard trigger allows it
   // because the caller is a superadmin.
   const { error } = await sb
     .from("profiles")
-    .update({ portal_role: newRole })
+    .update({ portal_role: targetRole })
     .eq("id", memberId);
   if (error) return { ok: false, error: error.message };
 
@@ -178,7 +200,12 @@ export async function changeMemberRole(
       action: "role_changed",
       target_table: "profiles",
       target_id: memberId,
-      details: { member_id: memberId, old_role: oldRole, new_role: newRole },
+      details: {
+        member_id: memberId,
+        old_role: oldRole,
+        new_role: targetRole,
+        escalation: escalating,
+      },
     });
   } catch {
     /* best-effort */
