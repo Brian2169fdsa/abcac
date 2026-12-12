@@ -586,6 +586,23 @@ describe("every console list says what it is showing", () => {
     expect(source).toContain('.not("status", "ilike", CEU_PENDING)');
   });
 
+  it("reads each undecided window OLDEST-first, which is the whole reason for the split", () => {
+    // Splitting the queue in two buys nothing unless the undecided window is
+    // ordered the other way from the decided one. A window that is bounded,
+    // ordered and NEWEST-first drops the oldest undecided row off the end --
+    // the submission that has been waiting longest is exactly the one that
+    // disappears, and the page still looks complete. Flipping either of these
+    // to `ascending: false` left every other test in this file green, so the
+    // direction is pinned here rather than taken on trust from the bound.
+    const ceus = read("src/app/(admin)/admin/ceus/page.tsx");
+    expect(ceus).toMatch(/\.or\(PENDING_STATUS_FILTER\)\s*\.order\("submitted_at", \{ ascending: true \}\)/);
+    expect(ceus).toMatch(/\.not\("status", "ilike", CEU_PENDING\)\s*\.order\("submitted_at", \{ ascending: false \}\)/);
+
+    const docs = read("src/app/(admin)/admin/documents/page.tsx");
+    expect(docs).toMatch(/\.or\(PENDING_STATUS_FILTER\)\s*\.order\("uploaded_at", \{ ascending: true \}\)/);
+    expect(docs).toMatch(/\.not\("status", "ilike", "pending"\)\s*\.order\("uploaded_at", \{ ascending: false \}\)/);
+  });
+
   it("document review splits undecided uploads from decided ones the same way", () => {
     const source = read("src/app/(admin)/admin/documents/page.tsx");
     expect(source).toContain(".or(PENDING_STATUS_FILTER)");
