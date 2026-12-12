@@ -17,7 +17,7 @@ interface StoredAttachment {
   path: string;
 }
 
-/** Private bucket created by migration 059. */
+/** Private bucket created by migration 063. */
 const ATTACHMENT_BUCKET = "board-applications";
 
 const MIME_BY_EXTENSION: Record<string, string> = {
@@ -159,7 +159,7 @@ export async function POST(req: Request) {
       .insert({ ...row, attachments: storedAttachments });
     if (error) {
       // Retry without the attachment index: a deployment that has not yet run
-      // migration 059 has no `attachments` column, and losing the links must
+      // migration 063 has no `attachments` column, and losing the links must
       // never cost ABCAC the application.
       console.error(`[api/board-application:persist-with-attachments] ${String(error.message ?? error)}`);
       const { error: fallbackError } = await admin.from("contact_messages").insert(row);

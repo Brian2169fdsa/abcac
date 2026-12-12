@@ -1,47 +1,28 @@
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import {
+  AUDIT_LOG_SELECT,
+  auditActorLabel,
+  type AuditProfile,
+} from "@/lib/audit-log";
+import { formatDateTimeWithYear } from "@/lib/format";
+import { logAndMask } from "@/lib/member-safe-error";
 
 export const dynamic = "force-dynamic";
 
-interface AuditProfile {
-  first_name: string | null;
-  last_name: string | null;
-  email: string | null;
-}
+/** Staff-facing copy for a failed audit read. The Postgres detail goes to the server log. */
+const AUDIT_LOAD_ERROR =
+  "We could not load the audit log just now. Reload the page in a moment — no audit entry has been lost. If it keeps failing, the detail is in the server log.";
 
 interface AuditRow {
   id: string;
   admin_id: string | null;
+  actor_type: string | null;
   action: string | null;
   target_table: string | null;
   target_id: string | null;
   details: Record<string, unknown> | null;
   created_at: string | null;
   profiles: AuditProfile | AuditProfile[] | null;
-}
-
-function fmt(d: string | null) {
-  if (!d) return "—";
-  return new Date(d).toLocaleString("en-US", {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
-
-function getProfile(profiles: AuditProfile | AuditProfile[] | null): AuditProfile | null {
-  if (!profiles) return null;
-  if (Array.isArray(profiles)) return profiles[0] ?? null;
-  return profiles;
-}
-
-function adminLabel(profiles: AuditProfile | AuditProfile[] | null): string {
-  const p = getProfile(profiles);
-  if (!p) return "—";
-  const name = [p.first_name, p.last_name].filter(Boolean).join(" ");
-  if (name && p.email) return `${name} (${p.email})`;
-  return name || p.email || "—";
 }
 
 function targetLabel(row: AuditRow): string {
@@ -59,9 +40,12 @@ function detailsLabel(details: Record<string, unknown> | null): string {
 
 export default async function AdminAuditPage() {
   const sb = createSupabaseServerClient();
+  // AUDIT_LOG_SELECT names the admin_id foreign key: admin_audit_log has two
+  // FKs into profiles (admin_id and approved_by), so a bare `profiles(...)`
+  // embed is ambiguous and fails the whole query. See src/lib/audit-log.ts.
   const { data, error } = await sb
     .from("admin_audit_log")
-    .select("*, profiles(first_name,last_name,email)")
+    .select(AUDIT_LOG_SELECT)
     .order("created_at", { ascending: false })
     .limit(200);
 
@@ -75,7 +59,7 @@ export default async function AdminAuditPage() {
       </p>
       {error && (
         <p className="mb-4 rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700">
-          Error loading audit log: {error.message}
+          {logAndMask("admin/audit", error, AUDIT_LOAD_ERROR)}
         </p>
       )}
       <div className="overflow-x-auto rounded-xl border border-line bg-surface">
@@ -99,8 +83,10 @@ export default async function AdminAuditPage() {
             ) : (
               rows.map((row) => (
                 <tr key={row.id} className="border-b border-line last:border-0">
-                  <td className="whitespace-nowrap px-5 py-3 text-muted">{fmt(row.created_at)}</td>
-                  <td className="px-5 py-3">{adminLabel(row.profiles)}</td>
+                  <td className="whitespace-nowrap px-5 py-3 text-muted">
+                    {formatDateTimeWithYear(row.created_at)}
+                  </td>
+                  <td className="px-5 py-3">{auditActorLabel(row, { withEmail: true })}</td>
                   <td className="px-5 py-3 font-semibold">{row.action ?? "—"}</td>
                   <td className="whitespace-nowrap px-5 py-3 text-muted">{targetLabel(row)}</td>
                   <td className="max-w-xs truncate px-5 py-3 font-mono text-xs text-muted">

@@ -1,4 +1,5 @@
 import { PDFDocument, PageSizes, StandardFonts, rgb } from "pdf-lib";
+import { formatDateLong as fmt } from "@/lib/format";
 
 // Client-side generation of the official ABCAC certificate and wallet card as
 // real downloadable PDF files, rendered from the certification row the admin
@@ -18,11 +19,6 @@ const BRAND = rgb(0x86 / 255, 0x1f / 255, 0x24 / 255); // ABCAC maroon
 const NAVY = rgb(0x1f / 255, 0x3a / 255, 0x5f / 255);
 const GOLD = rgb(0xc8 / 255, 0xa0 / 255, 0x4a / 255);
 const INK = rgb(0x1c / 255, 0x24 / 255, 0x30 / 255);
-
-function fmt(d: string | null | undefined) {
-  if (!d) return "—";
-  return new Date(d).toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" });
-}
 
 // The standard PDF fonts only encode WinAnsi — a name with a character outside
 // it (e.g. "Renée" is fine, "Ngũgĩ" is not) would make drawText throw. Fold

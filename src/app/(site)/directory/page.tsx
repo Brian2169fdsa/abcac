@@ -19,6 +19,7 @@ import {
   PAGE_SIZE,
   type DirectoryParams,
 } from "./params";
+import { formatDate } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
@@ -29,18 +30,6 @@ export const metadata: Metadata = {
 };
 
 type SearchParams = Record<string, string | string[] | undefined>;
-
-/** "Jan 5, 2026" or an em dash when missing. */
-function formatDate(d: string | null): string {
-  if (!d) return "—";
-  const t = Date.parse(d);
-  if (Number.isNaN(t)) return "—";
-  return new Date(t).toLocaleDateString("en-US", {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-  });
-}
 
 function CredentialCard({ cred }: { cred: PublicCredential }) {
   const valid = isCurrentlyValid(cred);

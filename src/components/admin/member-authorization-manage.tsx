@@ -6,6 +6,7 @@ import {
   upsertAuthorization,
   deleteAuthorization,
 } from "@/app/(admin)/admin/members/[id]/supervision-actions";
+import { formatDate } from "@/lib/format";
 
 const field =
   "h-11 w-full rounded-lg border border-line bg-bg px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";
@@ -35,17 +36,9 @@ const EMPTY_FORM: AuthForm = {
 };
 
 function fmtDate(d: string | null | undefined): string {
-  if (!d) return "";
-  const parts = d.slice(0, 10).split("-").map(Number);
-  if (parts.length === 3 && parts.every((n) => !Number.isNaN(n))) {
-    const [y, m, day] = parts;
-    return new Date(y, m - 1, day).toLocaleDateString("en-US", {
-      year: "numeric",
-      month: "short",
-      day: "numeric",
-    });
-  }
-  return d;
+  // A plain `date` column renders as written; a timestamp lands on the Phoenix
+  // clock. Either way the string is the same on the server and in the browser.
+  return formatDate(d, "");
 }
 
 function statusTone(status: string): string {

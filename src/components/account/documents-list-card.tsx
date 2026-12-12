@@ -2,6 +2,7 @@ import { FileText } from "lucide-react";
 import { ViewFileButton } from "@/components/view-file-button";
 import { StatusChip } from "@/components/account/status-chip";
 import { EditDocumentTypeForm, DeleteDocumentButton } from "@/components/account/document-actions";
+import { formatDate as fmt } from "@/lib/format";
 
 interface DocItem {
   id: string;
@@ -12,10 +13,6 @@ interface DocItem {
   uploaded_at: string | null;
   status: string | null;
   admin_notes: string | null;
-}
-
-function fmt(d: string | null) {
-  return d ? new Date(d).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" }) : "—";
 }
 
 /**

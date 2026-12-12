@@ -1,10 +1,7 @@
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { formatDate as fmt } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
-
-function fmt(d: string | null) {
-  return d ? new Date(d).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" }) : "—";
-}
 
 // Imported historical member roster: verify signups against it, track the
 // invite campaign, and see who has claimed their portal account.

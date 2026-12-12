@@ -1,11 +1,12 @@
 import { Paperclip } from "lucide-react";
 import { createSupabaseAdminClient, createSupabaseServerClient } from "@/lib/supabase/server";
+import { formatDateTimeWithYear as fmt } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
 const BOARD_PREFIX = "BOARD MEMBER APPLICATION";
 
-/** One stored file, as /api/board-application writes it (migration 059). */
+/** One stored file, as /api/board-application writes it (migration 063). */
 interface MessageAttachment {
   name: string;
   path: string;
@@ -58,25 +59,13 @@ async function signAttachments(paths: string[]): Promise<Record<string, string>>
   return signed;
 }
 
-function fmt(d: string | null) {
-  return d
-    ? new Date(d).toLocaleString("en-US", {
-        year: "numeric",
-        month: "short",
-        day: "numeric",
-        hour: "numeric",
-        minute: "2-digit",
-      })
-    : "—";
-}
-
 export default async function AdminInbox() {
   const sb = createSupabaseServerClient();
   const listed = await sb
     .from("contact_messages")
     .select(SELECT_WITH_ATTACHMENTS)
     .order("created_at", { ascending: false });
-  // A deployment that has not run migration 059 has no `attachments` column;
+  // A deployment that has not run migration 063 has no `attachments` column;
   // the message list must still load (without the document links).
   let attachmentsAvailable = true;
   let data: unknown = listed.data;

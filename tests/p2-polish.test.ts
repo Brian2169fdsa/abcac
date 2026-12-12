@@ -181,8 +181,8 @@ describe("board application Yes/No defaults", () => {
 });
 
 describe("board resume link in the admin Inbox", () => {
-  it("migration 059 adds the attachment index and a private bucket", () => {
-    const sql = read("supabase/migrations/059_board_application_attachments.sql")
+  it("migration 063 adds the attachment index and a private bucket", () => {
+    const sql = read("supabase/migrations/063_board_application_attachments.sql")
       .split("\n")
       .map((line) => line.replace(/--.*$/, ""))
       .join("\n");
