@@ -13,8 +13,9 @@ import { safeInternalPath } from "@/lib/portal-routing";
 import { logAndMask } from "@/lib/member-safe-error";
 import {
   ACCOUNT_EXISTS_DETAIL,
-  ACCOUNT_EXISTS_HEADLINE,
   SIGNUP_GENERIC_ERROR,
+  SIGNUP_PENDING_HEADLINE,
+  SIGNUP_PENDING_NEW_DETAIL,
   classifySignUp,
 } from "@/lib/auth-feedback";
 
@@ -40,10 +41,10 @@ function SignupForm() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState(false);
-  // Set when the email already has an account (the 312 pre-created roster
-  // accounts, or anyone who signed up before and forgot). Holds the address so
-  // the reset page can be pre-filled.
-  const [existingEmail, setExistingEmail] = useState<string | null>(null);
+  // The address that was submitted, so the "set a password instead" link can
+  // carry it to /forgot. It is the member's own typing being handed back to
+  // them, not a disclosure about whether that address is registered.
+  const [submittedEmail, setSubmittedEmail] = useState("");
   const [certStatus, setCertStatus] = useState("applying");
   const [certEntries, setCertEntries] = useState<CertEntry[]>([{ number: "", type: "" }]);
 
@@ -57,6 +58,9 @@ function SignupForm() {
 
   async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    // The submit button is disabled while in flight; this guard also covers a
+    // second submit raised any other way, so one signup cannot be sent twice.
+    if (loading) return;
     setError(null);
     const f = e.currentTarget;
     const g = (n: string) => (f.elements.namedItem(n) as HTMLInputElement);
@@ -107,8 +111,17 @@ function SignupForm() {
       // project's "Confirm email" setting, and one of them looks like success.
       // classifySignUp() reads both — see src/lib/auth-feedback.ts.
       const outcome = classifySignUp({ error, user: data?.user ?? null, session: data?.session ?? null });
-      if (outcome.kind === "account_exists") {
-        setExistingEmail(email);
+      if (outcome.kind === "account_exists" || outcome.kind === "confirm_email") {
+        // ONE screen for both, deliberately. "That address already has an
+        // account" on its own page would let anyone test addresses against the
+        // ABCAC member list; Supabase obfuscates the duplicate signup for that
+        // very reason and classifySignUp() has to see through it to avoid
+        // promising an email that was never sent. The screen therefore states
+        // both possibilities and offers both actions, and the outcome is NOT
+        // logged here — a console line would be just as readable an oracle.
+        // See the header of src/lib/auth-feedback.ts before changing this.
+        setSubmittedEmail(email);
+        setDone(true);
         setLoading(false);
         return;
       }
@@ -125,41 +138,34 @@ function SignupForm() {
         router.refresh();
         return;
       }
-      setDone(true);
     } catch (err) {
       setError(logAndMask("signup", err, SIGNUP_GENERIC_ERROR));
       setLoading(false);
     }
   }
 
-  if (existingEmail) {
-    const resetHref = `/forgot?email=${encodeURIComponent(existingEmail)}`;
-    return (
-      <div className="mx-auto w-full max-w-md px-5 py-20 text-center">
-        <KeyRound className="mx-auto h-12 w-12 text-brand" aria-hidden />
-        <h1 className="mt-6">{ACCOUNT_EXISTS_HEADLINE}</h1>
-        <p className="mt-3 text-left text-muted">{ACCOUNT_EXISTS_DETAIL}</p>
-        <Link href={resetHref} className={cn(buttonVariants({ size: "lg" }), "mt-6 w-full")}>
-          Set my password
-        </Link>
-        <p className="mt-4 text-sm text-muted">
-          Already know your password? <Link href={`/login?next=${encodeURIComponent(nextPath)}`} className="font-semibold text-brand">Sign in</Link>
-        </p>
-        <p className="mt-2 text-sm text-muted">
-          Wrong email, or no longer have access to it? <Link href="/contact" className="font-semibold text-brand">Contact ABCAC</Link>
-        </p>
-      </div>
-    );
-  }
-
   if (done) {
+    const resetHref = submittedEmail ? `/forgot?email=${encodeURIComponent(submittedEmail)}` : "/forgot";
     return (
-      <div className="mx-auto w-full max-w-md px-5 py-20 text-center">
+      <div className="mx-auto w-full max-w-md px-5 py-20">
         <CheckCircle2 className="mx-auto h-12 w-12 text-success" aria-hidden />
-        <h1 className="mt-6">Check your email</h1>
-        <p className="mt-3 text-muted">We sent a confirmation link to verify your address. Open it on this device to activate your account, then finish your registration.</p>
-        <p className="mt-3 text-sm text-muted">No email after a few minutes? Check your spam folder, or <Link href="/forgot" className="font-semibold text-brand">set a password from the sign-in page</Link>. <Link href="/contact" className="font-semibold text-brand">Contact ABCAC</Link> if neither works.</p>
-        <Link href={`/login?next=${encodeURIComponent(nextPath)}`} className="mt-6 inline-block font-semibold text-brand hover:text-brand-600">Go to sign in →</Link>
+        <h1 className="mt-6 text-center">{SIGNUP_PENDING_HEADLINE}</h1>
+        <p className="mt-4 text-muted">{SIGNUP_PENDING_NEW_DETAIL}</p>
+        <div className="mt-5 rounded-lg border border-line bg-surface p-4">
+          <p className="flex items-start gap-2 text-sm text-muted">
+            <KeyRound className="mt-0.5 h-5 w-5 shrink-0 text-brand" aria-hidden />
+            <span>{ACCOUNT_EXISTS_DETAIL}</span>
+          </p>
+          <Link href={resetHref} className={cn(buttonVariants({ size: "lg" }), "mt-4 w-full")}>
+            Set a password instead
+          </Link>
+        </div>
+        <p className="mt-6 text-center text-sm text-muted">
+          <Link href={`/login?next=${encodeURIComponent(nextPath)}`} className="font-semibold text-brand">Go to sign in</Link>
+        </p>
+        <p className="mt-2 text-center text-sm text-muted">
+          Stuck, or no longer have access to that inbox? <Link href="/contact" className="font-semibold text-brand">Contact ABCAC</Link>
+        </p>
       </div>
     );
   }
@@ -231,8 +237,10 @@ function SignupForm() {
             <Link href="/privacy" target="_blank" className="font-semibold text-brand hover:underline">Privacy Policy</Link>.
           </span>
         </label>
-        {error && <p className="text-sm text-red-600">{error}</p>}
-        <Button type="submit" disabled={loading} className="w-full" size="lg">
+        {error && (
+          <p role="alert" className="text-sm text-red-600">{error}</p>
+        )}
+        <Button type="submit" disabled={loading} aria-busy={loading} className="w-full" size="lg">
           {loading ? <Loader2 className="h-5 w-5 animate-spin" aria-hidden /> : "Create Account"}
         </Button>
       </form>
