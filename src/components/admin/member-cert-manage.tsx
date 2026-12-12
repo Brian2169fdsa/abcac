@@ -7,13 +7,24 @@ import {
   updateCertification,
   setCertStatus,
   toggleCertSync,
+  revokeCertification,
 } from "@/app/(admin)/admin/members/[id]/cert-actions";
 
 const field =
   "h-10 w-full rounded-lg border border-line bg-bg px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";
 
-const STATUSES = ["active", "expired", "revoked"] as const;
+// Revoking is not one of the lifecycle choices in this dropdown — it is
+// destructive from the member's point of view, so it has its own two-step
+// control below that records a reason.
+const STATUSES = ["active", "expired"] as const;
 type Status = (typeof STATUSES)[number];
+
+const REVOKE_ERRORS: Record<string, string> = {
+  reason_required: "Enter the reason for revoking this credential.",
+  reason_too_long: "That reason is too long — please shorten it.",
+  forbidden: "You do not have permission to revoke a credential.",
+  unauthorized: "Your session has expired. Sign in again.",
+};
 
 const STATUS_STYLES: Record<string, string> = {
   active: "bg-green-100 text-green-800",
@@ -36,6 +47,8 @@ type Cert = {
   ic_rc_level?: string | null;
   status?: string | null;
   sync_enabled?: boolean | null;
+  revoked_at?: string | null;
+  revoked_reason?: string | null;
 };
 
 export function MemberCertManage({
@@ -77,9 +90,12 @@ function CertRow({ memberId, cert }: { memberId: string; cert: Cert }) {
     fmtDateInput(cert.expiration_date),
   );
   const [icRcLevel, setIcRcLevel] = useState(cert.ic_rc_level ?? "");
+  const [revokeOpen, setRevokeOpen] = useState(false);
+  const [revokeReason, setRevokeReason] = useState("");
 
   const status = (cert.status ?? "active") as string;
   const syncEnabled = Boolean(cert.sync_enabled);
+  const isRevoked = status === "revoked" || Boolean(cert.revoked_at);
 
   function flash(ok: boolean, text: string) {
     setIsError(!ok);
@@ -107,10 +123,15 @@ function CertRow({ memberId, cert }: { memberId: string; cert: Cert }) {
   function onStatusChange(next: Status) {
     if (next === status) return;
     // Confirm destructive lifecycle transitions.
-    if (next === "revoked" || next === "expired") {
-      const verb = next === "revoked" ? "revoke" : "expire";
+    if (next === "expired") {
       const ok = window.confirm(
-        `Are you sure you want to ${verb} this ${cert.cert_type ?? "certification"}? The member will see the updated status.`,
+        `Are you sure you want to expire this ${cert.cert_type ?? "certification"}? The member will see the updated status.`,
+      );
+      if (!ok) return;
+    }
+    if (next === "active" && isRevoked) {
+      const ok = window.confirm(
+        `Reinstate this ${cert.cert_type ?? "certification"}? It becomes publicly verifiable again and the revocation reason is cleared from the record.`,
       );
       if (!ok) return;
     }
@@ -118,10 +139,30 @@ function CertRow({ memberId, cert }: { memberId: string; cert: Cert }) {
     startTransition(async () => {
       const res = await setCertStatus(memberId, cert.id, next);
       if (res.ok) {
-        flash(true, `Status set to ${next}.`);
+        flash(true, next === "active" && isRevoked ? "Credential reinstated." : `Status set to ${next}.`);
         router.refresh();
       } else {
         flash(false, "Failed: " + res.error);
+      }
+    });
+  }
+
+  /** Step 2 of revoke: the reason is filled in and the admin confirms. */
+  function onConfirmRevoke() {
+    if (!revokeReason.trim()) {
+      flash(false, REVOKE_ERRORS.reason_required);
+      return;
+    }
+    setMsg(null);
+    startTransition(async () => {
+      const res = await revokeCertification(memberId, cert.id, revokeReason);
+      if (res.ok) {
+        setRevokeOpen(false);
+        setRevokeReason("");
+        flash(true, "Credential revoked.");
+        router.refresh();
+      } else {
+        flash(false, REVOKE_ERRORS[res.error] ?? "Failed: " + res.error);
       }
     });
   }
@@ -233,9 +274,16 @@ function CertRow({ memberId, cert }: { memberId: string; cert: Cert }) {
             onChange={(e) => onStatusChange(e.target.value as Status)}
             disabled={pending}
           >
+            {/* A revoked credential keeps its own (unselectable) entry so the
+                dropdown shows the real state; choosing "active" reinstates it. */}
+            {isRevoked && (
+              <option value="revoked" disabled>
+                revoked
+              </option>
+            )}
             {STATUSES.map((s) => (
               <option key={s} value={s} className="capitalize">
-                {s}
+                {s === "active" && isRevoked ? "active (reinstate)" : s}
               </option>
             ))}
           </select>
@@ -253,6 +301,88 @@ function CertRow({ memberId, cert }: { memberId: string; cert: Cert }) {
             {pending ? "Saving…" : "Save changes"}
           </Button>
         </div>
+      </div>
+
+      {/* Revocation. Two steps and a recorded reason — never a one-click action. */}
+      <div className="mt-5 border-t border-line pt-4">
+        {isRevoked ? (
+          <div className="rounded-lg border border-red-200 bg-red-50 p-4">
+            <p className="text-sm font-semibold text-red-900">This credential is revoked.</p>
+            {cert.revoked_reason && (
+              <p className="mt-1 text-sm text-red-900">Reason on record: {cert.revoked_reason}</p>
+            )}
+            <p className="mt-1 text-xs text-red-900/80">
+              It does not appear in the public directory or verification lookup, and the member cannot
+              download the certificate or wallet card. The record itself is intact — set the status
+              above to active to reinstate it.
+            </p>
+          </div>
+        ) : !revokeOpen ? (
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-xs text-muted">
+              Revoking pulls the credential: it stops verifying publicly and the member&rsquo;s
+              downloads are withdrawn. The record is kept and can be reinstated.
+            </p>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setMsg(null);
+                setRevokeOpen(true);
+              }}
+              disabled={pending}
+            >
+              Revoke credential…
+            </Button>
+          </div>
+        ) : (
+          <div className="rounded-lg border border-red-200 bg-red-50 p-4">
+            <p className="text-sm font-semibold text-red-900">
+              Revoke this {cert.cert_type ?? "certification"}
+              {cert.cert_number ? ` (#${cert.cert_number})` : ""}?
+            </p>
+            <p className="mt-1 text-xs text-red-900/80">
+              The credential stops verifying on the public directory and verification lookup, and the
+              member loses the certificate and wallet-card downloads. Nothing is deleted and this can
+              be reinstated. The reason below is stored on the record and written to the audit log.
+            </p>
+            <label className="mt-3 block">
+              <span className="mb-1.5 block text-sm font-semibold text-red-900">
+                Reason for revoking <span className="font-normal">(required)</span>
+              </span>
+              <textarea
+                className="w-full rounded-lg border border-red-300 bg-white px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400"
+                rows={3}
+                value={revokeReason}
+                onChange={(e) => setRevokeReason(e.target.value)}
+              />
+            </label>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <Button
+                type="button"
+                size="sm"
+                onClick={onConfirmRevoke}
+                disabled={pending || !revokeReason.trim()}
+              >
+                {pending ? "Revoking…" : "Confirm revoke"}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setRevokeOpen(false);
+                  setRevokeReason("");
+                  setMsg(null);
+                }}
+                disabled={pending}
+              >
+                Cancel
+              </Button>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );
