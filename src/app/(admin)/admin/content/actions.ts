@@ -17,6 +17,8 @@ import { isAdminRole } from "@/lib/auth/roles";
 import { runContentPlanner, type PlanRunResult } from "@/lib/content/plan-runner";
 import { getContentSettings } from "@/lib/content/settings";
 import { zonedTimeToUtc } from "@/lib/content/zoned-time";
+import { logAndMask } from "@/lib/member-safe-error";
+import { ADMIN_ACTION_FAILED } from "@/lib/admin-action-error";
 
 export type ActionResult = { ok: true } | { ok: false; error: string };
 export type PlanActionResult =
@@ -111,7 +113,7 @@ export async function rescheduleContentItem(
     .eq("id", itemId)
     .in("status", EDITABLE)
     .select("id");
-  if (error) return { ok: false, error: error.message };
+  if (error) return { ok: false, error: logAndMask("admin/content:write", error, ADMIN_ACTION_FAILED) };
   // No row came back: either the id is unknown or the item is published.
   if (!data || data.length === 0) return { ok: false, error: "not_reschedulable" };
 
@@ -140,7 +142,7 @@ export async function skipContentItem(itemId: string, reason: string): Promise<A
     .eq("id", itemId)
     .in("status", EDITABLE)
     .select("id");
-  if (error) return { ok: false, error: error.message };
+  if (error) return { ok: false, error: logAndMask("admin/content:write", error, ADMIN_ACTION_FAILED) };
   if (!data || data.length === 0) return { ok: false, error: "not_skippable" };
 
   revalidateAll(itemId);
@@ -167,7 +169,7 @@ export async function unskipContentItem(itemId: string): Promise<ActionResult> {
     .eq("id", itemId)
     .eq("status", "skipped")
     .select("id");
-  if (error) return { ok: false, error: error.message };
+  if (error) return { ok: false, error: logAndMask("admin/content:write", error, ADMIN_ACTION_FAILED) };
   if (!data || data.length === 0) return { ok: false, error: "not_skipped" };
 
   revalidateAll(itemId);
@@ -256,7 +258,7 @@ export async function updateContentDraft(
   if (error) {
     // The unique index on a blog slug is the one collision staff can cause.
     if (/duplicate key/i.test(error.message)) return { ok: false, error: "slug_taken" };
-    return { ok: false, error: error.message };
+    return { ok: false, error: logAndMask("admin/content:write", error, ADMIN_ACTION_FAILED) };
   }
 
   revalidateAll(itemId);
@@ -339,7 +341,7 @@ export async function updateContentSettings(input: ContentSettingsInput): Promis
       updated_by: caller.userId,
     })
     .eq("id", true);
-  if (error) return { ok: false, error: error.message };
+  if (error) return { ok: false, error: logAndMask("admin/content:write", error, ADMIN_ACTION_FAILED) };
 
   revalidateAll();
   return { ok: true };
@@ -405,7 +407,7 @@ export async function updateCadence(input: CadenceInput): Promise<ActionResult> 
       updated_by: caller.userId,
     })
     .eq("platform", input.platform);
-  if (error) return { ok: false, error: error.message };
+  if (error) return { ok: false, error: logAndMask("admin/content:write", error, ADMIN_ACTION_FAILED) };
 
   revalidateAll();
   return { ok: true };
@@ -431,7 +433,7 @@ export async function createTopic(topic: string, category: string): Promise<Acti
   if (error) {
     // The unique index on lower(topic) is the planner's dedupe key.
     if (/duplicate key/i.test(error.message)) return { ok: false, error: "topic_exists" };
-    return { ok: false, error: error.message };
+    return { ok: false, error: logAndMask("admin/content:write", error, ADMIN_ACTION_FAILED) };
   }
 
   revalidateAll();
@@ -449,7 +451,7 @@ export async function setTopicActive(topicId: string, active: boolean): Promise<
     .from("content_topics")
     .update({ active: Boolean(active), updated_at: new Date().toISOString() })
     .eq("id", topicId);
-  if (error) return { ok: false, error: error.message };
+  if (error) return { ok: false, error: logAndMask("admin/content:write", error, ADMIN_ACTION_FAILED) };
 
   revalidateAll();
   return { ok: true };
@@ -477,7 +479,7 @@ export async function verifyFact(key: string): Promise<ActionResult> {
       verified_at: new Date().toISOString(),
     })
     .eq("key", key);
-  if (error) return { ok: false, error: error.message };
+  if (error) return { ok: false, error: logAndMask("admin/content:write", error, ADMIN_ACTION_FAILED) };
 
   revalidateAll();
   return { ok: true };
@@ -495,7 +497,7 @@ export async function unverifyFact(key: string): Promise<ActionResult> {
     .from("abcac_facts")
     .update({ verified: false, verified_by: null, verified_at: null })
     .eq("key", key);
-  if (error) return { ok: false, error: error.message };
+  if (error) return { ok: false, error: logAndMask("admin/content:write", error, ADMIN_ACTION_FAILED) };
 
   revalidateAll();
   return { ok: true };
@@ -517,7 +519,7 @@ export async function updateFactValue(key: string, value: string): Promise<Actio
 
   const sb = createSupabaseServerClient();
   const { error } = await sb.from("abcac_facts").update({ value: trimmed }).eq("key", key);
-  if (error) return { ok: false, error: error.message };
+  if (error) return { ok: false, error: logAndMask("admin/content:write", error, ADMIN_ACTION_FAILED) };
 
   revalidateAll();
   return { ok: true };

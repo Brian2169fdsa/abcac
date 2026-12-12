@@ -3,6 +3,8 @@
 import { revalidatePath } from "next/cache";
 import { createSupabaseServerClient, createSupabaseAdminClient } from "@/lib/supabase/server";
 import { isAdminRole } from "@/lib/auth/roles";
+import { logAndMask } from "@/lib/member-safe-error";
+import { ADMIN_ACTION_FAILED } from "@/lib/admin-action-error";
 
 // Per-member supervision actions — closes parity gap B4. Admins manage the
 // supervision RECORDS this member provides (the member is the supervisor) and
@@ -95,7 +97,7 @@ export async function upsertSupervisionRecord(
       .update(payload)
       .eq("id", recordId)
       .eq("supervisor_id", memberId);
-    if (error) return { ok: false, error: error.message };
+    if (error) return { ok: false, error: logAndMask("admin/member:supervision", error, ADMIN_ACTION_FAILED) };
     await audit(admin, caller.userId, "supervision_record_updated", recordId, {
       member_id: memberId,
       supervisee_name: superviseeName,
@@ -106,7 +108,7 @@ export async function upsertSupervisionRecord(
       .insert(payload)
       .select("id")
       .maybeSingle();
-    if (error) return { ok: false, error: error.message };
+    if (error) return { ok: false, error: logAndMask("admin/member:supervision", error, ADMIN_ACTION_FAILED) };
     await audit(admin, caller.userId, "supervision_record_created", data?.id ?? null, {
       member_id: memberId,
       supervisee_name: superviseeName,
@@ -137,7 +139,7 @@ export async function deleteSupervisionRecord(
     .delete()
     .eq("id", id)
     .eq("supervisor_id", memberId);
-  if (error) return { ok: false, error: error.message };
+  if (error) return { ok: false, error: logAndMask("admin/member:supervision", error, ADMIN_ACTION_FAILED) };
 
   await audit(admin, caller.userId, "supervision_record_deleted", id, { member_id: memberId });
 
@@ -171,7 +173,7 @@ export async function setSupervisee(
     .update({ supervisee_member_id: linked })
     .eq("id", recordId)
     .eq("supervisor_id", memberId);
-  if (error) return { ok: false, error: error.message };
+  if (error) return { ok: false, error: logAndMask("admin/member:supervision", error, ADMIN_ACTION_FAILED) };
 
   await audit(admin, caller.userId, "supervisee_linked", recordId, {
     member_id: memberId,
@@ -229,7 +231,7 @@ export async function upsertAuthorization(
       .update(payload)
       .eq("id", recordId)
       .eq("member_id", memberId);
-    if (error) return { ok: false, error: error.message };
+    if (error) return { ok: false, error: logAndMask("admin/member:supervision", error, ADMIN_ACTION_FAILED) };
     await audit(admin, caller.userId, "supervision_authorization_updated", recordId, {
       member_id: memberId,
       authorization_type: authorizationType,
@@ -240,7 +242,7 @@ export async function upsertAuthorization(
       .insert(payload)
       .select("id")
       .maybeSingle();
-    if (error) return { ok: false, error: error.message };
+    if (error) return { ok: false, error: logAndMask("admin/member:supervision", error, ADMIN_ACTION_FAILED) };
     await audit(admin, caller.userId, "supervision_authorization_created", data?.id ?? null, {
       member_id: memberId,
       authorization_type: authorizationType,
@@ -270,7 +272,7 @@ export async function deleteAuthorization(
     .delete()
     .eq("id", id)
     .eq("member_id", memberId);
-  if (error) return { ok: false, error: error.message };
+  if (error) return { ok: false, error: logAndMask("admin/member:supervision", error, ADMIN_ACTION_FAILED) };
 
   await audit(admin, caller.userId, "supervision_authorization_deleted", id, { member_id: memberId });
 

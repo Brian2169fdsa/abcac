@@ -35,6 +35,44 @@ export const TESTING_PRODUCT_BY_MODE: Record<TestingMode, string> = {
   remote: "testing-for-licensure-with-azbbhe-remote-proctored-exam",
 };
 
+/**
+ * The second line item a testing checkout adds when the candidate also wants
+ * the ABCAC credential — the same slug /api/stripe/checkout pushes onto
+ * `line_items` for `seeks_abcac_credential`.
+ */
+export const TESTING_CREDENTIAL_PRODUCT =
+  "certification-certification-only-fee-already-passed-icrc-exam";
+
+/**
+ * What the member is about to be charged for one exam registration, in cents.
+ *
+ * Read from the catalog (src/data/products.json) — the SAME source of truth
+ * /api/stripe/checkout resolves its Stripe price ids from — because
+ * /account/testing/checkout used to hard-type the figures ("$225 / $275, plus
+ * $150"). A price change in the catalog would have left the member reading one
+ * total on the page and being charged another at Stripe, and the page has no
+ * way to know it had gone stale.
+ *
+ * Returns null when a slug is not in the catalog, so the page can decline to
+ * quote a total rather than quote a wrong one. (Checkout refuses such a
+ * product with `price_not_found` anyway.)
+ */
+export function testingCheckoutTotalCents(
+  mode: TestingMode,
+  seeksAbcacCredential: boolean,
+  priceOf: (slug: string) => number | undefined,
+): number | null {
+  const exam = priceOf(TESTING_PRODUCT_BY_MODE[mode]);
+  if (typeof exam !== "number" || !Number.isFinite(exam)) return null;
+  let dollars = exam;
+  if (seeksAbcacCredential) {
+    const credential = priceOf(TESTING_CREDENTIAL_PRODUCT);
+    if (typeof credential !== "number" || !Number.isFinite(credential)) return null;
+    dollars += credential;
+  }
+  return Math.round(dollars * 100);
+}
+
 export const TESTING_STATUS_LABELS: Record<string, string> = {
   awaiting_payment: "Awaiting payment",
   paid: "Ready for ABCAC review",

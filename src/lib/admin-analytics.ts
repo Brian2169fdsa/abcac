@@ -174,7 +174,9 @@ export function computeTrends(
   }
   for (const c of args.certs) bump(str(c.issued_date), (p) => (p.certsIssued += 1));
   for (const m of args.profiles) bump(str(m.created_at), (p) => (p.newMembers += 1));
-  for (const e of args.ceus) bump(str(e.completion_date) ?? str(e.created_at), (p) => (p.ceusLogged += 1));
+  // completion_date is NOT NULL on ceu_records, so it carries essentially every
+  // row; submitted_at is the fallback for a row that somehow has none.
+  for (const e of args.ceus) bump(str(e.completion_date) ?? str(e.submitted_at), (p) => (p.ceusLogged += 1));
   return series;
 }
 
@@ -232,7 +234,13 @@ export async function getAdminAnalytics(admin: SupabaseClient, opts: { months?: 
     admin.from("invoices").select("amount_cents,status,created_at,paid_at").limit(20000),
     admin.from("payments").select("amount_cents,amount_refunded_cents,status,stripe_session_id,created_at").limit(20000),
     admin.from("profiles").select("id,created_at,cert_status,account_status").limit(20000),
-    admin.from("ceu_records").select("status,created_at,completion_date").limit(20000),
+    // ceu_records has NO created_at: migration 001 names the insert timestamp
+    // `submitted_at` (DEFAULT NOW()) and has never added one. PostgREST answers
+    // 400 for a column that does not exist and fails the WHOLE select, so this
+    // query returned null and every CEU trend read zero. `submitted_at` is the
+    // column `created_at` meant — NOT `reviewed_at`, which is the admin's
+    // decision date and would count a CEU in the month it was approved.
+    admin.from("ceu_records").select("status,submitted_at,completion_date").limit(20000),
     getNeedsAttention(admin),
   ]);
   const certs = (certsRes.data as Row[] | null) ?? [];

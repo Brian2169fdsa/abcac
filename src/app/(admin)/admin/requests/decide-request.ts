@@ -3,6 +3,8 @@
 import { createSupabaseServerClient, createSupabaseAdminClient } from "@/lib/supabase/server";
 import { siteConfig } from "@/lib/site-config";
 import { isAdminRole } from "@/lib/auth/roles";
+import { logAndMask } from "@/lib/member-safe-error";
+import { ADMIN_ACTION_FAILED } from "@/lib/admin-action-error";
 
 // Admin approve/deny decisions for the request tables that are NOT verification
 // (verification keeps its dedicated one-click decideVerification flow). This
@@ -79,7 +81,7 @@ export async function decideRequest(
     .eq("id", id)
     .select("*")
     .maybeSingle();
-  if (error) return { ok: false, error: error.message };
+  if (error) return { ok: false, error: logAndMask("admin/requests:decide", error, ADMIN_ACTION_FAILED) };
 
   // 2b. Approving a name change must also write the requested new name back to
   //     the member's canonical profile — otherwise approval is cosmetic and the

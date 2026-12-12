@@ -2,6 +2,8 @@
 
 import { revalidatePath } from "next/cache";
 import { createSupabaseServerClient, createSupabaseAdminClient } from "@/lib/supabase/server";
+import { logAndMask } from "@/lib/member-safe-error";
+import { ADMIN_ACTION_FAILED } from "@/lib/admin-action-error";
 import {
   isAdminRole,
   isSuperadminRole,
@@ -64,7 +66,7 @@ export async function sendMemberMessage(
     body: trimmedBody || null,
     is_read: false,
   });
-  if (error) return { ok: false, error: error.message };
+  if (error) return { ok: false, error: logAndMask("admin/member:cockpit", error, ADMIN_ACTION_FAILED) };
 
   try {
     await admin.from("admin_audit_log").insert({
@@ -106,7 +108,7 @@ export async function requestMemberDocument(
     note: trimmedNote || null,
     status: "open",
   });
-  if (error) return { ok: false, error: error.message };
+  if (error) return { ok: false, error: logAndMask("admin/member:cockpit", error, ADMIN_ACTION_FAILED) };
 
   try {
     await admin.from("admin_audit_log").insert({
@@ -191,7 +193,7 @@ export async function changeMemberRole(
     .from("profiles")
     .update({ portal_role: targetRole })
     .eq("id", memberId);
-  if (error) return { ok: false, error: error.message };
+  if (error) return { ok: false, error: logAndMask("admin/member:cockpit", error, ADMIN_ACTION_FAILED) };
 
   try {
     const admin = createSupabaseAdminClient();

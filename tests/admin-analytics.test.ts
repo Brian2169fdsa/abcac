@@ -25,8 +25,8 @@ describe("computeKpis", () => {
     { amount_cents: 9999, status: "unpaid", created_at: "2026-06-02" }, // ignored
   ];
   const payments = [
-    { amount_cents: 2500, status: "paid", created_at: "2026-06-10" }, // MTD + YTD
-    { amount_cents: 4000, status: "paid", created_at: "2026-03-10" }, // YTD only
+    { amount_cents: 2500, status: "paid", created_at: "2026-06-10", stripe_session_id: "cs_live_syn01" }, // MTD + YTD
+    { amount_cents: 4000, status: "paid", created_at: "2026-03-10", stripe_session_id: "cs_live_syn02" }, // YTD only
     { amount_cents: 7777, status: "paid", created_at: "2026-06-11", stripe_session_id: "cs_demo_fake" },
   ];
   const profiles = [
@@ -87,8 +87,8 @@ describe("computeKpis", () => {
       certs: [],
       invoices: [],
       payments: [
-        { amount_cents: 10000, amount_refunded_cents: 2500, status: "paid", created_at: "2026-06-04" },
-        { amount_cents: 5000, amount_refunded_cents: 5000, status: "refunded", created_at: "2026-06-05" },
+        { amount_cents: 10000, amount_refunded_cents: 2500, status: "paid", created_at: "2026-06-04", stripe_session_id: "cs_live_syn03" },
+        { amount_cents: 5000, amount_refunded_cents: 5000, status: "refunded", created_at: "2026-06-05", stripe_session_id: "cs_live_syn04" },
       ],
       profiles: [],
       needsAttention: NA,
@@ -113,9 +113,12 @@ describe("computeTrends", () => {
       {
         certs: [{ issued_date: "2026-06-02" }, { issued_date: "2026-05-20" }],
         invoices: [{ amount_cents: 10000, status: "paid", paid_at: "2026-06-03" }],
-        payments: [{ amount_cents: 2000, status: "paid", created_at: "2026-06-09" }],
+        payments: [{ amount_cents: 2000, status: "paid", created_at: "2026-06-09", stripe_session_id: "cs_live_syn05" }],
         profiles: [{ created_at: "2026-06-01" }],
-        ceus: [{ completion_date: "2026-05-01" }, { created_at: "2026-06-12" }],
+        // ceu_records has no created_at — migration 001 calls the insert
+        // timestamp `submitted_at`. The fixture used the column that does not
+        // exist, which is how the live query selecting it went unnoticed.
+        ceus: [{ completion_date: "2026-05-01" }, { submitted_at: "2026-06-12" }],
       },
       12,
       NOW,

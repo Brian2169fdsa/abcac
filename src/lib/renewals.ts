@@ -114,9 +114,23 @@ export interface RenewalPipeline {
   rows: RenewalRow[];
   byStage: Record<RenewalStage, RenewalRow[]>;
   counts: Record<RenewalStage, number>;
-  /** Projected revenue from outstanding (unpaid) renewal invoices, in cents. */
+  /**
+   * Renewal money billed and still unpaid, in cents. Every renewal invoice
+   * counted ONCE, all cycles, whatever stage the credential is in.
+   */
   outstandingCents: number;
-  /** Collected renewal revenue (paid renewal invoices in the window), in cents. */
+  /**
+   * Renewal money collected, in cents — every renewal invoice marked paid,
+   * counted ONCE, all cycles.
+   *
+   * WHY THIS IS NOT COMPUTED PER CERTIFICATION. Both figures used to be
+   * accumulated inside the per-certification loop below, from each member's
+   * LATEST renewal invoice. That made the number on the admin Renewals page
+   * wrong in two directions at once: a member holding two credentials had their
+   * one renewal invoice counted twice, while a member's earlier renewal cycles
+   * were not counted at all. Money is owed and paid per invoice, not per
+   * credential, so it is summed over the invoices.
+   */
   collectedCents: number;
 }
 
@@ -145,8 +159,14 @@ export function buildRenewalPipeline(
     upcoming: [], invoiced: [], paid_processing: [], renewed: [], lapsed: [], current: [],
   } as Record<RenewalStage, RenewalRow[]>;
 
+  // Money, counted once per renewal invoice — never inside the per-cert loop.
   let outstandingCents = 0;
   let collectedCents = 0;
+  for (const inv of invoices) {
+    if (!isRenewalInvoice(inv)) continue;
+    if (inv.status === "unpaid") outstandingCents += inv.amount_cents ?? 0;
+    else if (inv.status === "paid") collectedCents += inv.amount_cents ?? 0;
+  }
 
   for (const cert of certs) {
     if (!cert.member_id) continue;
@@ -166,8 +186,6 @@ export function buildRenewalPipeline(
       invoiceStatus: renewalInvoice?.status ?? null,
     };
     byStage[stage].push(row);
-    if (renewalInvoice?.status === "unpaid") outstandingCents += renewalInvoice.amount_cents ?? 0;
-    if (renewalInvoice?.status === "paid") collectedCents += renewalInvoice.amount_cents ?? 0;
   }
 
   const urgency = (r: RenewalRow) => (r.daysToExpiry == null ? Number.POSITIVE_INFINITY : r.daysToExpiry);

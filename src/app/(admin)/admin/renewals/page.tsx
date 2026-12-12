@@ -18,9 +18,11 @@ import {
 import {
   parseStageFilter,
   rowsForStage,
+  selfServeRenewalInvoices,
   stageTabs,
   urgencyColorClass,
   relativeDays,
+  type RenewalPaymentRow,
 } from "./helpers";
 
 export const dynamic = "force-dynamic";
@@ -67,9 +69,15 @@ export default async function AdminRenewalsPage({
     // Self-serve renewal fees paid via portal checkout (webhook-written) — fold
     // them into the pipeline as paid renewal "invoices" so members who paid
     // online advance to paid-processing without a manually issued invoice.
+    //
+    // `stripe_session_id` is selected so the seeded `cs_demo_` rows can be
+    // dropped below: this query was the one revenue figure on the site that
+    // still read `payments` naively, so fabricated demo money was being added
+    // to "Collected renewal revenue" and fabricated members were being shown as
+    // paid-processing. See src/lib/figures.ts.
     sb
       .from("payments")
-      .select("member_id,product_name,amount_cents,status,created_at")
+      .select("member_id,product_name,amount_cents,status,created_at,stripe_session_id")
       .eq("slug", "certification-renewal-2-year-credential-renewal-fee")
       .eq("status", "paid"),
   ]);
@@ -122,14 +130,12 @@ export default async function AdminRenewalsPage({
     return feeStatusFor(renewalFeeByApplication, application.id);
   }
 
-  const selfServeRenewals: InvoiceInput[] = (renewalPaymentsData.data ?? []).map((payment: any) => ({
-    member_id: payment.member_id,
-    invoice_number: "Stripe checkout",
-    description: payment.product_name ?? "Certification renewal fee",
-    amount_cents: payment.amount_cents,
-    status: "paid",
-    created_at: payment.created_at,
-  }));
+  // Real money only — seeded `cs_demo_*` fabrications credited renewals nobody
+  // paid for. The filter is in ./helpers (selfServeRenewalInvoices) so a test
+  // can pin it; this page is a server component and cannot be rendered in one.
+  const selfServeRenewals = selfServeRenewalInvoices(
+    (renewalPaymentsData.data ?? []) as RenewalPaymentRow[],
+  );
   const invoices = [...((invoicesData.data ?? []) as InvoiceInput[]), ...selfServeRenewals];
   const profiles = (profilesData.data ?? []) as ProfileInput[];
 
@@ -160,8 +166,12 @@ export default async function AdminRenewalsPage({
           <StatCard label="Invoiced" value={counts.invoiced} />
           <StatCard label="Paid — processing" value={counts.paid_processing} />
           <StatCard label="Renewed" value={counts.renewed} />
-          <StatCard label="Outstanding renewal revenue" value={formatCents(outstandingCents)} />
-          <StatCard label="Collected renewal revenue" value={formatCents(collectedCents)} />
+          {/* Both figures are all-time totals over renewal invoices and paid
+              portal renewal fees, each counted once (src/lib/renewals.ts). The
+              period is in the label because "Collected renewal revenue" with no
+              period reads as "this year" to anyone shown this page. */}
+          <StatCard label="Outstanding renewal revenue (all time)" value={formatCents(outstandingCents)} />
+          <StatCard label="Collected renewal revenue (all time)" value={formatCents(collectedCents)} />
         </div>
       </section>
 

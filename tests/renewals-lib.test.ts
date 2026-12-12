@@ -100,6 +100,43 @@ describe("buildRenewalPipeline", () => {
     expect(p.collectedCents).toBe(15000);
   });
 
+  it("counts renewal money ONCE PER INVOICE, not once per credential", () => {
+    // A member who holds two credentials still only paid one renewal invoice.
+    // Accumulating inside the per-certification loop charged the board's
+    // "Collected renewal revenue" card twice for it.
+    const twoCerts = [
+      cert({ member_id: "m1", cert_number: "AZ-1" }),
+      cert({ member_id: "m1", cert_number: "AZ-2" }),
+    ];
+    const oneInvoice = [renewalInv("paid", { member_id: "m1", amount_cents: 15000 })];
+    const p = buildRenewalPipeline(twoCerts, oneInvoice, profiles, NOW);
+    expect(p.collectedCents).toBe(15000);
+    // Both credentials are still staged — only the money stopped being doubled.
+    expect(p.counts.paid_processing).toBe(2);
+  });
+
+  it("counts EVERY paid renewal cycle, not just the member's latest", () => {
+    // The pipeline stages a credential from the member's most recent renewal
+    // invoice. Money is not a stage: an earlier cycle they paid is still
+    // renewal revenue the board collected.
+    const invoices = [
+      renewalInv("paid", { member_id: "m1", invoice_number: "INV-1", amount_cents: 15000, created_at: "2024-06-01T00:00:00Z" }),
+      renewalInv("paid", { member_id: "m1", invoice_number: "INV-2", amount_cents: 16000, created_at: "2026-06-01T00:00:00Z" }),
+    ];
+    const p = buildRenewalPipeline([cert({ member_id: "m1" })], invoices, profiles, NOW);
+    expect(p.collectedCents).toBe(31000);
+  });
+
+  it("ignores voided and refunded renewal invoices in both money figures", () => {
+    const invoices = [
+      renewalInv("void", { member_id: "m1", amount_cents: 15000 }),
+      renewalInv("refunded", { member_id: "m2", amount_cents: 15000 }),
+    ];
+    const p = buildRenewalPipeline([cert({ member_id: "m1" })], invoices, profiles, NOW);
+    expect(p.outstandingCents).toBe(0);
+    expect(p.collectedCents).toBe(0);
+  });
+
   it("is empty-safe", () => {
     const p = buildRenewalPipeline([], [], [], NOW);
     expect(p.rows).toEqual([]);

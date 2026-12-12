@@ -5,6 +5,7 @@ import {
   countsTowardRevenue,
   invoicesMarkedPaidCents,
   invoicesOutstandingCents,
+  isRealPayment,
   type PaymentFigureRow,
 } from "@/lib/figures";
 
@@ -22,6 +23,7 @@ interface PaymentRow {
   slug: string | null;
   product_name: string | null;
   created_at: string | null;
+  member_id: string | null;
 }
 
 interface PaymentSubmissionRow {
@@ -111,7 +113,9 @@ export default async function AdminFinancePage() {
   const [paymentsData, invoicesData] = await Promise.all([
     sb
       .from("payments")
-      .select("id,payment_submission_id,stripe_session_id,amount_cents,amount_refunded_cents,status,slug,product_name,created_at")
+      // member_id is selected for the unmatched-payments count below: a payment
+      // with no member is one finance has to match to a person by hand.
+      .select("id,payment_submission_id,stripe_session_id,amount_cents,amount_refunded_cents,status,slug,product_name,created_at,member_id")
       .order("created_at", { ascending: false }),
     sb
       .from("invoices")
@@ -135,7 +139,12 @@ export default async function AdminFinancePage() {
   // that is deliberate: migration 056 documents it as the signal that a second
   // Checkout session was paid for a record that was already settled, i.e. a
   // charge that needs refunding.
-  const visiblePayments = payments.slice(0, 25);
+  // Real rows only. This table is headed "Recent Stripe payments" and shows an
+  // amount per row, so a seeded demo row in it reads as a charge that happened.
+  // The excluded rows are not buried — they are counted under "Needs review"
+  // below and exported in full by /api/admin/export/payments?include=all.
+  const realPayments = payments.filter((p) => isRealPayment(p as PaymentFigureRow));
+  const visiblePayments = realPayments.slice(0, 25);
   const submissionIds = Array.from(new Set(visiblePayments.map((p) => p.payment_submission_id).filter((id): id is string => Boolean(id))));
   const sessionIds = Array.from(new Set(visiblePayments.filter((p) => !p.payment_submission_id).map((p) => p.stripe_session_id).filter((id): id is string => Boolean(id))));
 
@@ -179,6 +188,25 @@ export default async function AdminFinancePage() {
   // above and is shown under its own label, never added to revenue.
   const invoicesPaidCents = invoicesMarkedPaidCents(invoices);
   const outstandingCents = invoicesOutstandingCents(invoices);
+
+  // ── Rows that need a human, counted so filtering them is not the same as
+  //    hiding them ─────────────────────────────────────────────────────────────
+  //
+  // Excluding the fabricated rows from every figure fixes the numbers but, on
+  // its own, means nobody ever discovers the rows. Finance needs them visible
+  // to clear them: the seeded fabrications are the owner's to delete, and an
+  // UNMATCHED payment is real money with no member attached — a guest checkout
+  // or an imported historical charge the importer could not prove an identity
+  // for (scripts/import-stripe-history.ts deliberately never guesses one).
+  const unmatched = realPayments.filter(
+    (p) => !p.member_id && countsTowardRevenue(p as PaymentFigureRow),
+  );
+  const unmatchedCents = unmatched.reduce(
+    (sum, p) => sum + computeRevenue([p as PaymentFigureRow]).netCents,
+    0,
+  );
+  const needsReview =
+    revenue.excludedFabricatedCount + revenue.excludedUnidentifiedCount + unmatched.length;
 
   // ── Revenue by product ─────────────────────────────────────────────────────
 
@@ -264,6 +292,63 @@ export default async function AdminFinancePage() {
         </p>
       </section>
 
+      {/* ── Needs review: what was held out, and what has no member ── */}
+      {needsReview > 0 && (
+        <section className="mb-8">
+          <div className="rounded-xl border border-accent/30 bg-accent/[0.04] p-5">
+            <h2 className="mb-1 text-sm font-bold uppercase tracking-wide text-accent">
+              Needs review — {needsReview} payment row{needsReview === 1 ? "" : "s"}
+            </h2>
+            <p className="mb-3 text-xs leading-5 text-muted">
+              None of these are in the revenue figures above. They are listed so
+              they get cleared rather than quietly filtered out forever.
+            </p>
+            <ul className="space-y-1.5 text-sm text-ink">
+              {revenue.excludedFabricatedCount > 0 && (
+                <li>
+                  <span className="font-semibold tabular-nums">
+                    {revenue.excludedFabricatedCount}
+                  </span>{" "}
+                  fabricated (seeded demo) row
+                  {revenue.excludedFabricatedCount === 1 ? "" : "s"} carrying{" "}
+                  {money(revenue.excludedFabricatedCents)} of money that was never
+                  collected. Safe to delete once the owner says so.
+                </li>
+              )}
+              {revenue.excludedUnidentifiedCount > 0 && (
+                <li>
+                  <span className="font-semibold tabular-nums">
+                    {revenue.excludedUnidentifiedCount}
+                  </span>{" "}
+                  row{revenue.excludedUnidentifiedCount === 1 ? "" : "s"} with no
+                  Stripe reference at all, carrying{" "}
+                  {money(revenue.excludedUnidentifiedCents)}. Nothing attributes
+                  these to a charge, so they are held out of revenue — check
+                  whether they are real before trusting any total that includes
+                  them.
+                </li>
+              )}
+              {unmatched.length > 0 && (
+                <li>
+                  <span className="font-semibold tabular-nums">{unmatched.length}</span>{" "}
+                  unmatched payment{unmatched.length === 1 ? "" : "s"} totalling{" "}
+                  {money(unmatchedCents)} — real money with no member attached
+                  (guest checkout, or an imported historical charge whose payer
+                  could not be proven). These DO count toward revenue; they need
+                  linking to a member, not excluding.
+                </li>
+              )}
+            </ul>
+            <a
+              href="/api/admin/export/payments?include=all"
+              className="mt-4 inline-flex items-center rounded-lg border border-brand px-3 py-1.5 text-xs font-semibold text-brand transition-colors hover:bg-brand hover:text-white"
+            >
+              Download every payment row (CSV)
+            </a>
+          </div>
+        </section>
+      )}
+
       <section className="mb-8">
         <SectionHeading>Recent Stripe payments and attached forms</SectionHeading>
         <div className="overflow-x-auto rounded-xl border border-line bg-surface">
@@ -279,7 +364,7 @@ export default async function AdminFinancePage() {
               </tr>
             </thead>
             <tbody>
-              {payments.length === 0 ? (
+              {visiblePayments.length === 0 ? (
                 <tr><td colSpan={6} className="px-5 py-6 text-center text-muted">No Stripe payments recorded.</td></tr>
               ) : visiblePayments.map((payment) => {
                 const submission = submissionFor(payment);

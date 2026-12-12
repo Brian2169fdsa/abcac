@@ -3,6 +3,8 @@
 import { revalidatePath } from "next/cache";
 import { createSupabaseServerClient, createSupabaseAdminClient } from "@/lib/supabase/server";
 import { isAdminRole } from "@/lib/auth/roles";
+import { logAndMask } from "@/lib/member-safe-error";
+import { ADMIN_ACTION_FAILED } from "@/lib/admin-action-error";
 
 // Admin override for a member's notification_preferences. Mirrors the cockpit
 // security pattern exactly: the caller's portal_role is RE-CHECKED server-side
@@ -72,7 +74,7 @@ export async function setMemberNotificationPrefs(
   const { error } = await admin
     .from("notification_preferences")
     .upsert(row, { onConflict: "member_id" });
-  if (error) return { ok: false, error: error.message };
+  if (error) return { ok: false, error: logAndMask("admin/member:notify", error, ADMIN_ACTION_FAILED) };
 
   try {
     await admin.from("admin_audit_log").insert({

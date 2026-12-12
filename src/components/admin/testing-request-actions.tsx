@@ -8,6 +8,9 @@ import { ViewFileButton } from "@/components/view-file-button";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { canConfirmAzbbheApproval, canMarkExamPreRegistered, canStartExamProcessing } from "@/lib/testing-requests";
 import { attachAzbbheLetterForStaff, confirmAzbbheApproval, recordExamResult, updateTestingRequest } from "@/app/(admin)/admin/testing/actions";
+import { adminActionMessage } from "@/lib/admin-action-error";
+import { logAndMask } from "@/lib/member-safe-error";
+import { useCanWrite, ReadOnlyNotice } from "@/components/admin/admin-capabilities";
 
 export type AdminTestingRequest = {
   id: string;
@@ -30,7 +33,29 @@ export type AdminTestingRequest = {
 
 const field = "mt-2 h-11 w-full rounded-xl border border-line bg-bg px-3 outline-none focus:border-brand";
 
-export function TestingRequestActions({ request }: { request: AdminTestingRequest }) {
+// Staff-facing copy. Names the operation, never a bucket, table, constraint or
+// provider code — the detail goes to the browser console via logAndMask.
+const UPLOAD_FAILED = "That file could not be attached. Please try again, and contact ABCAC if it keeps happening.";
+const RESULT_FAILED = "The exam result could not be saved. Please try again, and contact ABCAC if it keeps happening.";
+
+/**
+ * Write gate. Calls the one hook unconditionally and then mounts the control or
+ * the notice, so TestingRequestActionsControl's own hook order is untouched.
+ *
+ * This panel is the one place in the console that wrote to Storage straight
+ * from the browser. The limited-staff tier (migration 064) holds SELECT-only
+ * policies, so a staff member could fill in an exam score, press Save, and be
+ * told nothing useful — the upload is refused and the server action answers
+ * "Not authorized." after they have typed the whole thing in. The controls are
+ * not drawn for that tier at all.
+ */
+export function TestingRequestActions(props: React.ComponentProps<typeof TestingRequestActionsControl>) {
+  const canWrite = useCanWrite();
+  if (!canWrite) return <ReadOnlyNotice action="Processing exam registrations" />;
+  return <TestingRequestActionsControl {...props} />;
+}
+
+function TestingRequestActionsControl({ request }: { request: AdminTestingRequest }) {
   const router = useRouter();
   const [reference, setReference] = useState(request.smt_candidate_id ?? "");
   const [note, setNote] = useState(request.admin_notes ?? "");
@@ -44,14 +69,14 @@ export function TestingRequestActions({ request }: { request: AdminTestingReques
   async function run(next: "processing" | "pre_registered" | "on_hold" | "cancelled") {
     setLoading(next); setError("");
     const result = await updateTestingRequest(request.id, next, reference, note);
-    if (!result.ok) setError(result.error); else router.refresh();
+    if (!result.ok) setError(adminActionMessage(result.error)); else router.refresh();
     setLoading("");
   }
 
   async function confirmAzbbhe() {
     setLoading("azbbhe"); setError("");
     const result = await confirmAzbbheApproval(request.id);
-    if (!result.ok) setError(result.error); else router.refresh();
+    if (!result.ok) setError(adminActionMessage(result.error)); else router.refresh();
     setLoading("");
   }
 
@@ -142,12 +167,13 @@ function StaffAzbbheUpload({ request }: { request: AdminTestingRequest }) {
       const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "-");
       const path = `${request.member_id}/testing/${request.id}/azbbhe-staff-${crypto.randomUUID()}-${safeName}`;
       const { error: uploadError } = await supabase.storage.from("member-documents").upload(path, file);
-      if (uploadError) throw uploadError;
+      // A StorageError's own text is provider detail — log it, show our words.
+      if (uploadError) throw new Error(logAndMask("admin-testing:letter-upload", uploadError, UPLOAD_FAILED));
       const result = await attachAzbbheLetterForStaff(request.id, path, file.name);
-      if (!result.ok) throw new Error(result.error);
+      if (!result.ok) throw new Error(adminActionMessage(result.error));
       router.refresh();
     } catch (uploadError) {
-      setError(uploadError instanceof Error ? uploadError.message : "Could not attach the letter.");
+      setError(uploadError instanceof Error ? uploadError.message : UPLOAD_FAILED);
     } finally {
       setBusy(false);
     }
@@ -187,15 +213,15 @@ function ExamResultPanel({ request }: { request: AdminTestingRequest }) {
         // member can open their score report by signed URL.
         const path = `${request.member_id}/testing/${request.id}/score-report-${crypto.randomUUID()}-${safeName}`;
         const { error: uploadError } = await supabase.storage.from("member-documents").upload(path, file);
-        if (uploadError) throw uploadError;
+        if (uploadError) throw new Error(logAndMask("admin-testing:score-upload", uploadError, UPLOAD_FAILED));
         scoreReportPath = path;
         scoreReportName = file.name;
       }
       const result = await recordExamResult(request.id, { examDate, examScore, examResult, scoreReportPath, scoreReportName });
-      if (!result.ok) throw new Error(result.error);
+      if (!result.ok) throw new Error(adminActionMessage(result.error));
       router.refresh();
     } catch (saveError) {
-      setError(saveError instanceof Error ? saveError.message : "Could not save the exam result.");
+      setError(saveError instanceof Error ? saveError.message : RESULT_FAILED);
     } finally {
       setSaving(false);
     }

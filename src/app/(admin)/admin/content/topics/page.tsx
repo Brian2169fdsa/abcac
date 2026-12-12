@@ -5,6 +5,13 @@ import { getCategories } from "@/lib/blog";
 import { AiNotice } from "../ai-notice";
 import { ContentTabs } from "../content-tabs";
 import { TopicsPanel, type TopicRow } from "./topics-panel";
+import {
+  CONTENT_LOAD_ERROR,
+  CONTENT_NOT_SET_UP_BODY,
+  CONTENT_NOT_SET_UP_TITLE,
+  isMissingTable,
+} from "@/lib/content/setup-state";
+import { logAndMask } from "@/lib/member-safe-error";
 
 export const dynamic = "force-dynamic";
 
@@ -46,9 +53,16 @@ export default async function AdminContentTopics() {
       <AiNotice />
 
       {error ? (
-        <p className="mb-6 rounded-xl border border-accent/30 bg-accent/[0.06] px-4 py-3 text-sm font-semibold text-accent">
-          Could not load topics: {error.message}
-        </p>
+        isMissingTable(error.message) ? (
+          <div className="mb-6 rounded-xl border border-line bg-surface px-4 py-3 text-sm">
+            <p className="font-semibold text-ink">{CONTENT_NOT_SET_UP_TITLE}</p>
+            <p className="mt-1 text-muted">{CONTENT_NOT_SET_UP_BODY}</p>
+          </div>
+        ) : (
+          <p className="mb-6 rounded-xl border border-accent/30 bg-accent/[0.06] px-4 py-3 text-sm font-semibold text-accent">
+            {logAndMask("admin/content:topics", error, CONTENT_LOAD_ERROR)}
+          </p>
+        )
       ) : null}
 
       <TopicsPanel rows={rows} categories={allCategories} />
