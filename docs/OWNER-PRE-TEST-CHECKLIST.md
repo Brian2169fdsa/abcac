@@ -165,9 +165,13 @@ because migration 021's `handle_new_user` sets it.
 | 4 | `supabase/migrations/077_testing_registration_drafts.sql` | Guarded DDL over a table that does not exist yet, so it cannot fail on existing data and is safe to re-run. Touches nothing that already exists — no column, constraint or policy on `testing_requests`, and no payment table. Turns exam registration drafts on. |
 | 5 | `supabase/migrations/078_handle_new_user_search_path.sql` | `CREATE OR REPLACE` on one function, no data touched, safe to re-run. Pins `search_path` on `handle_new_user()` — the `SECURITY DEFINER` trigger that runs on **every** new account and creates the member's `profiles` and `notification_preferences` rows. It is the only `SECURITY DEFINER` function in the directory that never set one, so an unqualified name in its body resolves against whatever path the signing-up session happens to carry. Lowest risk of the five and the one with a security reason to run it. |
 
-`APPLY-PENDING-MIGRATIONS.sql` in the repository root carries all eighteen
-migrations from 058 onward in order, each annotated with its measured live
-status, if you would rather paste one script than five files.
+`APPLY-PENDING-MIGRATIONS.sql` in the repository root carries **every**
+migration on main from 058 onward, in order, each annotated with its measured
+live status, if you would rather paste one script than five files. It does
+include 078. `tests/migration-076-contract.test.ts` holds it to carrying every
+one, so the script cannot fall behind the directory without a test failing —
+which is why no number is quoted here: a hand-written count can rot where that
+guarantee cannot.
 
 **If you only run one of the five, run 076.** It is what the per-application
 message thread needs to exist at all — the feature where a member asks ABCAC a
