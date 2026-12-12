@@ -44,6 +44,18 @@ export interface AdminKpis {
   excludedFabricatedCents: number;
   /** How many fabricated rows that total covers, all-time. */
   excludedFabricatedCount: number;
+  /**
+   * ALL-TIME cents of paid rows carrying NO Stripe reference in any of the four
+   * id columns, also kept out of every revenue figure — reported beside the
+   * fabricated total rather than folded into either. Same reasoning and same
+   * window as the pair above, so the AI Agent and the Finance page agree. This
+   * is the number that makes the admin/member asymmetry visible: an
+   * unidentified row IS shown on the member's own /account/invoices while
+   * contributing nothing to revenue, and this is where the admin side says so.
+   */
+  excludedUnidentifiedCents: number;
+  /** How many such rows that total covers, all-time. */
+  excludedUnidentifiedCount: number;
   /** Total open items needing staff attention. */
   openItems: number;
 }
@@ -138,6 +150,8 @@ export function computeKpis(args: {
     invoicesPaidCents: invoicesMarkedPaidCents(args.invoices),
     excludedFabricatedCents: allTime.excludedFabricatedCents,
     excludedFabricatedCount: allTime.excludedFabricatedCount,
+    excludedUnidentifiedCents: allTime.excludedUnidentifiedCents,
+    excludedUnidentifiedCount: allTime.excludedUnidentifiedCount,
     openItems: args.needsAttention.total,
   };
 }
@@ -232,7 +246,15 @@ export async function getAdminAnalytics(admin: SupabaseClient, opts: { months?: 
   const [certsRes, invoicesRes, paymentsRes, profilesRes, ceusRes, needsAttention] = await Promise.all([
     admin.from("certifications").select("member_id,cert_type,status,issued_date,expiration_date").limit(20000),
     admin.from("invoices").select("amount_cents,status,created_at,paid_at").limit(20000),
-    admin.from("payments").select("amount_cents,amount_refunded_cents,status,stripe_session_id,created_at").limit(20000),
+    // All four STRIPE_ID_FIELDS: `computeRevenue` classifies every row by
+    // `paymentProvenance`, which reads four id columns, and a column absent
+    // from a PostgREST row object is indistinguishable from one that is null.
+    // This select named `stripe_session_id` alone, so a genuine charge
+    // identified only by `stripe_charge_id` read as "unidentified" and was left
+    // out of MTD revenue, YTD revenue and every point on the trend chart — and
+    // out of the figures the AI Agent quotes from them. See
+    // src/lib/admin-payment-provenance.ts.
+    admin.from("payments").select("amount_cents,amount_refunded_cents,status,stripe_session_id,stripe_payment_intent,stripe_charge_id,stripe_event_id,created_at").limit(20000),
     admin.from("profiles").select("id,created_at,cert_status,account_status").limit(20000),
     // ceu_records has NO created_at: migration 001 names the insert timestamp
     // `submitted_at` (DEFAULT NOW()) and has never added one. PostgREST answers

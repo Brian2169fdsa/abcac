@@ -10,6 +10,7 @@ import {
   REFUND_VOID_RULE_VERSION,
   REFUND_VOID_WORKFLOW,
 } from "@/lib/automation/workflows/refund-void";
+import { adminRefundRefusal } from "@/lib/admin-payment-provenance";
 
 // Admin-facing refund action for Admin → Finance → payment detail.
 //
@@ -45,8 +46,12 @@ interface PaymentRow {
   amount_refunded_cents: number | null;
   currency: string | null;
   status: string | null;
+  // All four id columns the provenance rule reads, not just the two the Stripe
+  // call needs — see src/lib/admin-payment-provenance.ts.
+  stripe_session_id: string | null;
   stripe_payment_intent: string | null;
   stripe_charge_id: string | null;
+  stripe_event_id: string | null;
 }
 
 /** Re-read the caller from the cookie session. Returns the user id + role. */
@@ -104,13 +109,36 @@ export async function issueRefund(
   const admin = createSupabaseAdminClient();
   const { data } = await admin
     .from("payments")
+    // `stripe_session_id` and `stripe_event_id` are selected for the
+    // provenance refusal below, not for the Stripe call. `paymentProvenance`
+    // reads four id columns and a column absent from a PostgREST row object is
+    // indistinguishable from one that is null, so without them a seeded row
+    // whose marker sits in `stripe_session_id` would read as "unidentified"
+    // and sail past the refusal.
     .select(
-      "id,member_id,product_name,amount_cents,amount_refunded_cents,currency,status,stripe_payment_intent,stripe_charge_id",
+      "id,member_id,product_name,amount_cents,amount_refunded_cents,currency,status,stripe_session_id,stripe_payment_intent,stripe_charge_id,stripe_event_id",
     )
     .eq("id", paymentId)
     .maybeSingle();
   const payment = data as PaymentRow | null;
   if (!payment) return { ok: false, error: "payment_not_found" };
+
+  // PROVENANCE REFUSAL — before the amount arithmetic, before the escalated
+  // automation run is recorded and long before `stripe.refunds.create`.
+  //
+  // `public.payments` holds 63 seeded rows that are not money (see
+  // src/lib/admin-payment-provenance.ts, where this rule is stated once). There
+  // is no Stripe object behind one, so a refund attempt could only end in a
+  // Stripe API error — raw, in staff-facing UI, after an escalated run had
+  // already been written claiming a refund was being issued. The `ch_…` /
+  // `in_…` / `pi_…` grammar of a real id is what is checked, NOT a `cs_demo_`
+  // blocklist, so a fake id in any of the four columns is caught and all 183
+  // historical charges still refund exactly as they did.
+  //
+  // Real rows take no new branch: this returns null for every row Stripe can
+  // account for.
+  const provenanceRefusal = adminRefundRefusal(payment);
+  if (provenanceRefusal) return { ok: false, error: provenanceRefusal };
 
   const chargeAmount = payment.amount_cents ?? 0;
   const alreadyRefunded = payment.amount_refunded_cents ?? 0;

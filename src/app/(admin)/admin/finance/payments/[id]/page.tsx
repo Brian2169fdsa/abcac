@@ -3,6 +3,8 @@ import { notFound } from "next/navigation";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { formatDateTimeWithYear } from "@/lib/format";
 import { RefundPanel } from "./refund-panel";
+import { PaymentProvenanceNotice } from "@/components/admin/payment-provenance-badge";
+import { adminReceiptRefusal, adminRefundRefusal } from "@/lib/admin-payment-provenance";
 
 export const dynamic = "force-dynamic";
 
@@ -74,8 +76,23 @@ export default async function AdminPaymentDetailPage({ params }: { params: { id:
     if (payment.failed_at) moneyState.push(["Failed at", formatDateTimeWithYear(payment.failed_at)]);
   }
 
-  const refundBlockedReason =
-    payment.status === "refunded" || remainingCents <= 0
+  // Why this row may not produce a receipt, and why it may not be refunded.
+  // Both come from the one rule in src/lib/admin-payment-provenance.ts, and
+  // the refund refusal is checked FIRST: a seeded row whose fake id happens to
+  // start `pi_` would otherwise reach `stripe.refunds.create` and come back as
+  // a raw Stripe API message. `issueRefund` repeats the same check server-side
+  // — this is the UI not offering what the action would refuse.
+  //
+  // The query above is `select("*")`, so every column the rule reads is on the
+  // row. That is load-bearing: `paymentProvenance` reads four id columns and a
+  // column absent from a PostgREST row object is indistinguishable from one
+  // that is null, which would make a genuine charge read as unverified here.
+  const receiptRefusal = adminReceiptRefusal(payment);
+  const refundRefusedForProvenance = adminRefundRefusal(payment) !== null;
+
+  const refundBlockedReason = refundRefusedForProvenance
+    ? "This is a seeded row, not a real charge — there is nothing at Stripe to refund, and no receipt can be issued for it."
+    : payment.status === "refunded" || remainingCents <= 0
       ? "This payment is already fully refunded."
       : !hasStripeReference
         ? "This older record has no Stripe charge reference — refund it from the Stripe dashboard."
@@ -101,6 +118,10 @@ export default async function AdminPaymentDetailPage({ params }: { params: { id:
         <p className="text-muted">Stripe payment and its attached processing form.</p>
       </div>
 
+      {/* Above the amount, deliberately: whatever else this page says, the
+          reader has to know first whether the figure below it is money. */}
+      <PaymentProvenanceNotice row={payment} />
+
       <section className="grid gap-4 sm:grid-cols-3">
         <div className="rounded-xl border border-line bg-surface p-5"><div className="text-xs uppercase text-muted">Amount</div><div className="mt-1 text-2xl font-bold text-brand">{money(payment.amount_cents, payment.currency)}</div></div>
         <div className="rounded-xl border border-line bg-surface p-5"><div className="text-xs uppercase text-muted">Product</div><div className="mt-1 font-bold">{payment.product_name || payment.slug || "Payment"}</div></div>
@@ -118,6 +139,18 @@ export default async function AdminPaymentDetailPage({ params }: { params: { id:
               </div>
             ))}
           </dl>
+        </section>
+      )}
+
+      {/* A receipt asserts money changed hands, so the refusal is stated on
+          the record itself rather than left for whoever reaches for one. There
+          is no receipt control on this page today; if one is ever added it
+          must consult `adminReceiptRefusal` — which is why the refusal, and
+          not the control, is what lives here. */}
+      {receiptRefusal && (
+        <section className="rounded-xl border border-accent/30 bg-surface p-5 sm:p-6">
+          <h2 className="text-lg font-bold">Receipt</h2>
+          <p className="mt-2 text-sm font-semibold leading-6 text-accent">{receiptRefusal}</p>
         </section>
       )}
 

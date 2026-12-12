@@ -244,6 +244,8 @@ export function getAdminExecutors(ctx: AdminToolContext): Record<string, ToolExe
           invoices_paid_usd: dollars(a.kpis.invoicesPaidCents),
           excluded_fabricated_usd: dollars(a.kpis.excludedFabricatedCents),
           excluded_fabricated_count: a.kpis.excludedFabricatedCount,
+          excluded_unidentified_usd: dollars(a.kpis.excludedUnidentifiedCents),
+          excluded_unidentified_count: a.kpis.excludedUnidentifiedCount,
           open_work_items: a.kpis.openItems,
         },
         monthly_trends: a.trends.map((t) => ({

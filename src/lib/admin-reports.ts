@@ -9,6 +9,7 @@
 import type { Product } from "@/lib/catalog";
 import { formatUsd } from "@/lib/format";
 import { computeRevenue, countsTowardRevenue, type PaymentFigureRow } from "@/lib/figures";
+import { adminExclusionNote } from "@/lib/admin-payment-provenance";
 
 // ── Row + output types ───────────────────────────────────────────────────────
 
@@ -25,7 +26,12 @@ export interface PaymentRow {
   slug: string | null;
   product_name: string | null;
   status: string | null;
+  // All four id columns the provenance rule reads. The Reports page's select
+  // must name every one of them — src/lib/admin-payment-provenance.ts.
   stripe_session_id?: string | null;
+  stripe_payment_intent?: string | null;
+  stripe_charge_id?: string | null;
+  stripe_event_id?: string | null;
 }
 
 /** One bar / legend entry (same shape the charts kit consumes). */
@@ -66,6 +72,14 @@ export interface ReportsData {
   activeCerts: number;
   counts: ReportsCounts;
   insights: ReportsInsights;
+  /**
+   * What every revenue figure on this page left out, in one sentence, or null
+   * when nothing was. Rendered beside the charts: the board reads these bars as
+   * the money ABCAC took, so a chart that quietly shrinks by $8,825 of seeded
+   * rows has to say it did. Built from the same `computeRevenue` result the
+   * bars come from (src/lib/admin-payment-provenance.ts).
+   */
+  exclusionNote: string | null;
 }
 
 // ── Small pure helpers ───────────────────────────────────────────────────────
@@ -236,6 +250,7 @@ export function buildReportsData(args: {
     revenueByStream: streams,
     activeCerts,
     counts: args.counts,
+    exclusionNote: adminExclusionNote(computeRevenue(args.payments as PaymentFigureRow[])),
     insights: buildInsights({
       certsByMonth,
       certsByType: mix,
