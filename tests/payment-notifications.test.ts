@@ -108,19 +108,32 @@ describe("applicationFeeNotification", () => {
   });
 });
 
-describe("the webhook writes both notices through ensureNotification", () => {
+describe("the paid-checkout path writes both notices through ensureNotification", () => {
   // A bare insert is the bug these builders exist for. If one comes back, the
   // member starts receiving duplicates again and nothing else would catch it.
-  const route = readFileSync(path.join(ROOT, "src/app/api/stripe/webhook/route.ts"), "utf8");
+  //
+  // The two notices moved out of the webhook route and into
+  // src/lib/checkout-settle.ts, which is the one place a settled payment's
+  // record transitions are applied — the webhook and the reconciliation sweep
+  // both call it, so a second copy of this rule could not drift into existence
+  // without this test seeing it.
+  const SOURCES = [
+    "src/app/api/stripe/webhook/route.ts",
+    "src/lib/checkout-settle.ts",
+    "src/lib/checkout-reconcile.ts",
+  ].map((relative) => readFileSync(path.join(ROOT, relative), "utf8"));
+  const settle = SOURCES[1];
 
-  it("never inserts into notifications directly", () => {
-    expect(route).not.toMatch(/from\("notifications"\)\s*\.insert/);
-    expect(route).not.toMatch(/from\('notifications'\)\s*\.insert/);
+  it("never inserts into notifications directly, anywhere on the path", () => {
+    for (const source of SOURCES) {
+      expect(source).not.toMatch(/from\("notifications"\)\s*\.insert/);
+      expect(source).not.toMatch(/from\('notifications'\)\s*\.insert/);
+    }
   });
 
   it("builds each notice from this module", () => {
-    expect(route).toContain("examPaymentNotification(");
-    expect(route).toContain("applicationFeeNotification(");
-    expect(route).toContain("ensureNotification(");
+    expect(settle).toContain("examPaymentNotification(");
+    expect(settle).toContain("applicationFeeNotification(");
+    expect(settle).toContain("ensureNotification(");
   });
 });

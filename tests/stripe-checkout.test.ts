@@ -51,7 +51,25 @@ const PAYMENT_FORM = { firstName: "Jamie", lastName: "Counselor", email: "jamie@
  * guard looks for. The fake keys off the recorded .eq() filters so one test can
  * have app-old paid while app-new is not.
  */
-function fakeAdminClient(opts: { paidLinkedRecordIds?: string[]; heldCertifications?: boolean } = {}) {
+function fakeAdminClient(opts: {
+  paidLinkedRecordIds?: string[];
+  heldCertifications?: boolean;
+  /**
+   * The reservation row already holding this record (migration 075), or null
+   * for "nobody holds it". Only consulted after `reservationInsertError`
+   * rejects the insert, which is what Postgres does.
+   */
+  reservationHolder?: {
+    id?: string;
+    member_id?: string | null;
+    checkout_url?: string | null;
+    expires_at?: string | null;
+  } | null;
+  /** The error the reservation INSERT answers: a unique violation, or 075 absent. */
+  reservationInsertError?: { code?: string; message?: string };
+  /** Rows the lapsed-reservation takeover compare-and-set changes. Default 1. */
+  reservationTakeoverRows?: number;
+} = {}) {
   const paid = new Set(opts.paidLinkedRecordIds ?? []);
   // Does this member hold an ABCAC certification? Defaults to yes, because the
   // overwhelming majority of checkout paths are for members who do, and only
@@ -72,9 +90,32 @@ function fakeAdminClient(opts: { paidLinkedRecordIds?: string[]; heldCertificati
       };
       builder.insert = (p: unknown) => record("insert", p);
       builder.update = (p: unknown) => record("update", p);
+      builder.delete = () => record("delete");
       builder.select = (p?: unknown) => record("select", p);
       builder.eq = (col: string, val: unknown) => { filters.push({ col, val }); return builder; };
-      builder.single = async () => ({ data: { id: "ps-1" }, error: null });
+      builder.lt = (col: string, val: unknown) => { filters.push({ col: `${col}<`, val }); return builder; };
+      builder.single = async () => {
+        if (table === "checkout_reservations") {
+          // Postgres answers the UNIQUE index, or 075 is not there yet.
+          if (opts.reservationInsertError) return { data: null, error: opts.reservationInsertError };
+          return { data: { id: "resv-1" }, error: null };
+        }
+        return { data: { id: "ps-1" }, error: null };
+      };
+      builder.maybeSingle = async () => {
+        if (table === "checkout_reservations") {
+          return { data: opts.reservationHolder ?? null, error: null };
+        }
+        return { data: null, error: null };
+      };
+      // An awaited chain (the takeover compare-and-set, the attach, the
+      // release) resolves to the rows it changed.
+      builder.then = (onF: (v: unknown) => unknown, onR?: (e: unknown) => unknown) => {
+        const rows = table === "checkout_reservations"
+          ? Array.from({ length: opts.reservationTakeoverRows ?? 1 }, () => ({ id: "resv-1" }))
+          : [{ id: `${table}-1` }];
+        return Promise.resolve({ data: rows, error: null }).then(onF, onR);
+      };
       // Duplicate-payment lookup: .select("id").eq(...).limit(1) -> rows array.
       builder.limit = async () => {
         // Held-certification lookup for a credential-dependent catalog item.
@@ -86,7 +127,21 @@ function fakeAdminClient(opts: { paidLinkedRecordIds?: string[]; heldCertificati
         const wantsPaid = filters.some((f) => f.col === "status" && f.val === "paid");
         return { data: wantsPaid && paid.has(String(linked)) ? [{ id: "ps-settled" }] : [], error: null };
       };
-      return builder;
+      // Fail by NAME on a query method this fake does not stub, instead of
+      // handing back undefined for the route's try/catch to swallow — the same
+      // guard tests/stripe-webhook.test.ts carries, and for the same reason:
+      // a missing `.lt()` on the reservation takeover would otherwise read as
+      // "nothing to reserve" and the test would assert nothing.
+      return new Proxy(builder, {
+        get(target, property) {
+          if (property in target || typeof property !== "string" || property === "then") {
+            return (target as Record<string | symbol, unknown>)[property as string];
+          }
+          throw new TypeError(
+            `fake supabase builder: .${property}() is not stubbed (table "${table}"). Add it to fakeAdminClient in tests/stripe-checkout.test.ts.`,
+          );
+        },
+      });
     },
   };
 }
@@ -715,5 +770,260 @@ describe("POST /api/stripe/checkout", () => {
     const res = await POST(req({ slug: "initial-cert" }));
     expect(res.status).toBe(500);
     expect(await res.json()).toEqual({ error: "checkout_failed" });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// One payable Checkout session per workflow record (migration 075).
+//
+// The defect, in the author's own words in docs/MEMBER-PAYMENT-PATH.md §3.2.1:
+// "Two sessions created in the same instant can still both be paid — for every
+// flow, exam included. The route's check is read-then-create and the unique
+// indexes only constrain `status = 'paid'`, so the second payment's `payments`
+// row is still recorded while its intake row stays `checkout_created`. […]
+// Closing it fully means reserving the record at session-creation time plus
+// proactively expiring abandoned sessions."
+//
+// The reservation is taken BEFORE Stripe is called, so Postgres decides which
+// of two simultaneous requests may open a session. The trap in any reservation
+// is the opposite failure — a member who abandons Checkout becoming a member
+// who cannot pay at all — so the two properties that matter most here are:
+// a live reservation HANDS BACK the session it is holding, and a lapsed one is
+// taken over by the next attempt with no sweep, cron or job involved.
+// ---------------------------------------------------------------------------
+
+const EXAM_REQUEST = {
+  id: "tr-res", member_id: "user-test", exam_code: "ADC", testing_mode: "in_person",
+  seeks_abcac_credential: false, credential_level: null, status: "awaiting_payment",
+  purchaser_first_name: "Jamie", purchaser_last_name: "Counselor",
+  purchaser_email: "jamie@example.com", purchaser_phone: "4805551212",
+  tester_first_name: "Taylor", tester_last_name: "Tester", tester_email: "tester@example.com",
+};
+
+const UNIQUE_VIOLATION = { code: "23505", message: "duplicate key value violates unique constraint" };
+
+function examCheckoutMember() {
+  serverClient = fakeProfileClient({
+    user: { id: "user-test", email: "tester@example.com" },
+    profile: { stripe_customer_id: null },
+    testingRequest: EXAM_REQUEST,
+  });
+  getProductBySlug.mockReturnValue({ ...PRODUCT, slug: "testing-for-licensure-with-azbbhe", name: "In-person testing", category: "Testing" });
+}
+
+function reservationCalls(op: string) {
+  return adminClient.calls.filter((c) => c.table === "checkout_reservations" && c.op === op);
+}
+
+describe("one payable Checkout session per record", () => {
+  it("harness is real: the fake answers the unique index and then names the holder", async () => {
+    // If the insert came back clean, every "second request" test below would be
+    // testing a first request.
+    const fake = fakeAdminClient({
+      reservationInsertError: UNIQUE_VIOLATION,
+      reservationHolder: { id: "resv-1", member_id: "user-test", checkout_url: "https://stripe.test/held", expires_at: new Date(Date.now() + 60_000).toISOString() },
+    });
+    const insert = await fake.from("checkout_reservations").insert({}).select("id").single();
+    expect(insert).toMatchObject({ error: UNIQUE_VIOLATION });
+    const holder = await fake.from("checkout_reservations").select("id").eq("linked_record_id", "tr-res").maybeSingle();
+    expect((holder as { data: { checkout_url: string } }).data.checkout_url).toBe("https://stripe.test/held");
+  });
+
+  it("reserves the record BEFORE Stripe is called", async () => {
+    examCheckoutMember();
+    sessionsCreate.mockResolvedValue({ id: "cs_res_1", url: "https://stripe.test/one", expires_at: 1800000000 });
+    const res = await POST(req({ testingRequestId: "tr-res" }));
+    expect(res.status).toBe(200);
+
+    const reserve = reservationCalls("insert")[0];
+    expect(reserve, "the record must be reserved").toBeTruthy();
+    expect(reserve.payload).toMatchObject({
+      member_id: "user-test",
+      form_type: "testing_preregistration",
+      linked_record_type: "testing_requests",
+      linked_record_id: "tr-res",
+    });
+    // Reserved, then Stripe — not the other way round, or the race is still open.
+    const reserveIndex = adminClient.calls.indexOf(reserve);
+    const submissionIndex = adminClient.calls.findIndex((c) => c.table === "payment_submissions" && c.op === "insert");
+    expect(reserveIndex).toBeLessThan(submissionIndex);
+    // A short placeholder expiry until the session exists, so a process that
+    // dies in that gap frees the record in minutes rather than in 30.
+    const placeholder = Date.parse(String((reserve.payload as { expires_at: string }).expires_at));
+    expect(placeholder - Date.now()).toBeLessThanOrEqual(2 * 60 * 1000 + 1000);
+  });
+
+  it("gives the session Stripe's minimum lifetime and copies it onto the reservation", async () => {
+    examCheckoutMember();
+    const stripeExpiry = Math.floor(Date.now() / 1000) + 30 * 60;
+    sessionsCreate.mockResolvedValue({ id: "cs_res_2", url: "https://stripe.test/two", expires_at: stripeExpiry });
+    await POST(req({ testingRequestId: "tr-res" }));
+
+    const arg = sessionsCreate.mock.calls[0][0];
+    // 30 minutes is Stripe's minimum. The reservation must never outlive the
+    // session it protects, or an abandoned checkout blocks a member whose
+    // session is already dead.
+    expect(arg.expires_at).toBeGreaterThan(Math.floor(Date.now() / 1000) + 29 * 60);
+    expect(arg.expires_at).toBeLessThanOrEqual(Math.floor(Date.now() / 1000) + 30 * 60 + 5);
+
+    const attach = reservationCalls("update")[0];
+    expect(attach.payload).toMatchObject({
+      stripe_session_id: "cs_res_2",
+      checkout_url: "https://stripe.test/two",
+      payment_submission_id: "ps-1",
+      expires_at: new Date(stripeExpiry * 1000).toISOString(),
+    });
+  });
+
+  it("hands back the live session instead of opening a second one", async () => {
+    // THE property that keeps this from locking anyone out: a second click, a
+    // second tab or a reload lands in the session the member already has.
+    examCheckoutMember();
+    adminClient = fakeAdminClient({
+      reservationInsertError: UNIQUE_VIOLATION,
+      reservationHolder: {
+        id: "resv-live",
+        member_id: "user-test",
+        checkout_url: "https://stripe.test/already-open",
+        expires_at: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+      },
+    });
+    const res = await POST(req({ testingRequestId: "tr-res" }));
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ url: "https://stripe.test/already-open" });
+    // No second Stripe session, and no orphan intake row for one.
+    expect(sessionsCreate).not.toHaveBeenCalled();
+    expect(adminClient.calls.filter((c) => c.table === "payment_submissions" && c.op === "insert")).toEqual([]);
+  });
+
+  it("refuses only in the instant itself — when the holder has no URL yet", async () => {
+    // The true same-instant race: the winner has the reservation but Stripe has
+    // not answered it yet, so there is no session to send this request to.
+    examCheckoutMember();
+    adminClient = fakeAdminClient({
+      reservationInsertError: UNIQUE_VIOLATION,
+      reservationHolder: {
+        id: "resv-pending",
+        member_id: "user-test",
+        checkout_url: null,
+        expires_at: new Date(Date.now() + 90 * 1000).toISOString(),
+      },
+    });
+    const res = await POST(req({ testingRequestId: "tr-res" }));
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: "checkout_in_progress" });
+    expect(sessionsCreate).not.toHaveBeenCalled();
+  });
+
+  it("never hands one member's Checkout session to another", async () => {
+    examCheckoutMember();
+    adminClient = fakeAdminClient({
+      reservationInsertError: UNIQUE_VIOLATION,
+      reservationHolder: {
+        id: "resv-other",
+        member_id: "someone-else",
+        checkout_url: "https://stripe.test/not-yours",
+        expires_at: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+      },
+    });
+    const res = await POST(req({ testingRequestId: "tr-res" }));
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: "checkout_in_progress" });
+  });
+
+  it("takes over a LAPSED reservation, so an abandoned checkout blocks nobody", async () => {
+    // The expiry needs nothing to run it: it is evaluated here, by the next
+    // attempt to pay. There is no sweep and no cron behind this (CRON_SECRET is
+    // not even set in Vercel) — the record frees itself by being asked for.
+    examCheckoutMember();
+    adminClient = fakeAdminClient({
+      reservationInsertError: UNIQUE_VIOLATION,
+      reservationHolder: {
+        id: "resv-stale",
+        member_id: "user-test",
+        checkout_url: "https://stripe.test/abandoned",
+        expires_at: new Date(Date.now() - 60 * 1000).toISOString(), // lapsed
+      },
+    });
+    sessionsCreate.mockResolvedValue({ id: "cs_after_takeover", url: "https://stripe.test/fresh" });
+
+    const res = await POST(req({ testingRequestId: "tr-res" }));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ url: "https://stripe.test/fresh" });
+
+    // The takeover is itself a compare-and-set on `expires_at < now`, so of two
+    // requests meeting one lapsed reservation exactly one wins.
+    const takeover = reservationCalls("update")[0];
+    expect(takeover.filters).toContainEqual({ col: "id", val: "resv-stale" });
+    expect(takeover.filters.some((f) => f.col === "expires_at<")).toBe(true);
+    expect(takeover.payload).toMatchObject({ member_id: "user-test", checkout_url: null, stripe_session_id: null });
+  });
+
+  it("refuses when another request wins the race for the same lapsed reservation", async () => {
+    examCheckoutMember();
+    adminClient = fakeAdminClient({
+      reservationInsertError: UNIQUE_VIOLATION,
+      reservationHolder: {
+        id: "resv-stale",
+        member_id: "user-test",
+        checkout_url: null,
+        expires_at: new Date(Date.now() - 60 * 1000).toISOString(),
+      },
+      reservationTakeoverRows: 0, // the compare-and-set matched nothing
+    });
+    const res = await POST(req({ testingRequestId: "tr-res" }));
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: "checkout_in_progress" });
+    expect(sessionsCreate).not.toHaveBeenCalled();
+  });
+
+  it("lets the member pay when migration 075 has not been applied yet", async () => {
+    // The owner runs migrations. Until 075 is applied the table is absent, and
+    // a guard that refused checkout over its own missing table would be a far
+    // worse bug than the race it closes.
+    examCheckoutMember();
+    adminClient = fakeAdminClient({
+      reservationInsertError: { code: "PGRST205", message: 'Could not find the table "public.checkout_reservations" in the schema cache' },
+    });
+    sessionsCreate.mockResolvedValue({ id: "cs_unapplied", url: "https://stripe.test/unapplied" });
+    const res = await POST(req({ testingRequestId: "tr-res" }));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ url: "https://stripe.test/unapplied" });
+    // Nothing is attached to a reservation that does not exist.
+    expect(reservationCalls("update")).toEqual([]);
+  });
+
+  it("fails OPEN on any other reservation error", async () => {
+    // Same policy as hasPaidSubmissionForRecord: a Supabase hiccup must not
+    // block a member who has genuinely not paid.
+    examCheckoutMember();
+    adminClient = fakeAdminClient({
+      reservationInsertError: { code: "XX000", message: "connection refused" },
+    });
+    sessionsCreate.mockResolvedValue({ id: "cs_hiccup", url: "https://stripe.test/hiccup" });
+    const res = await POST(req({ testingRequestId: "tr-res" }));
+    expect(res.status).toBe(200);
+    expect(sessionsCreate).toHaveBeenCalled();
+  });
+
+  it("releases the reservation when Stripe throws, rather than holding the record", async () => {
+    examCheckoutMember();
+    sessionsCreate.mockRejectedValue(new Error("stripe down"));
+    const res = await POST(req({ testingRequestId: "tr-res" }));
+    expect(res.status).toBe(500);
+    const release = reservationCalls("delete")[0];
+    expect(release, "no session exists, so nothing should hold the record").toBeTruthy();
+    expect(release.filters).toContainEqual({ col: "id", val: "resv-1" });
+  });
+
+  it("reserves nothing for a purchase that settles no record", async () => {
+    // A printed certificate copy or the annual provider subscription has no
+    // workflow record to hold, and buying two is legitimate.
+    const res = await POST(req({ slug: "initial-cert" }));
+    expect(res.status).toBe(200);
+    expect(reservationCalls("insert")).toEqual([]);
+    // …and such a session keeps Stripe's own 24h default lifetime.
+    expect(sessionsCreate.mock.calls[0][0].expires_at).toBeUndefined();
   });
 });

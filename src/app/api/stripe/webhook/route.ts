@@ -2,12 +2,11 @@ import { NextResponse } from "next/server";
 import type Stripe from "stripe";
 import { stripe, isStripeConfigured } from "@/lib/stripe";
 import { createSupabaseAdminClient } from "@/lib/supabase/server";
-import { pushTaskToClickUp } from "@/lib/clickup";
 import { sendEmail } from "@/lib/email";
 import { siteConfig } from "@/lib/site-config";
 import { RECORD_TABLE_BY_FORM_TYPE, isStampableTable } from "@/lib/payment-linkage";
-import { ensureNotification } from "@/lib/notification-events";
-import { applicationFeeNotification, examPaymentNotification } from "@/lib/payment-notifications";
+import { settleWorkflowRecord } from "@/lib/checkout-settle";
+import { releaseCheckoutReservation } from "@/lib/checkout-reservation";
 
 // Stripe requires the raw request body to verify the signature.
 export const runtime = "nodejs";
@@ -31,15 +30,26 @@ export async function POST(req: Request) {
   const admin = createSupabaseAdminClient();
 
   // Idempotency: ignore an event id we've already recorded.
-  try {
-    const { data: seen } = await admin
-      .from("payments")
-      .select("id")
-      .eq("stripe_event_id", event.id)
-      .maybeSingle();
-    if (seen) return NextResponse.json({ received: true, duplicate: true });
-  } catch {
-    // payments table not present — should not happen after migration 004.
+  //
+  // NOT for the paid-checkout events. `payments.stripe_event_id` being UNIQUE
+  // makes the insert the idempotency point, and stopping the whole delivery
+  // there is what left money recorded against an unsettled record when a run
+  // died in between: the redelivery never reached the record update, so an
+  // exam candidate WHO HAD PAID could not be pre-registered until staff
+  // intervened. Those two events now RE-RUN and finish the job — every step
+  // they take is a compare-and-set or de-duplicated, so a redelivery after a
+  // complete run changes nothing. See handleCheckoutCompleted.
+  if (!isResumableCheckoutEvent(event.type)) {
+    try {
+      const { data: seen } = await admin
+        .from("payments")
+        .select("id")
+        .eq("stripe_event_id", event.id)
+        .maybeSingle();
+      if (seen) return NextResponse.json({ received: true, duplicate: true });
+    } catch {
+      // payments table not present — should not happen after migration 004.
+    }
   }
   // Money-out / failed events don't insert a payments row (they UPDATE one), so
   // their idempotency point is the payment_events ledger (migration 056).
@@ -55,9 +65,14 @@ export async function POST(req: Request) {
   }
 
   try {
-    if (event.type === "checkout.session.completed" || event.type === "checkout.session.async_payment_succeeded") {
+    if (isResumableCheckoutEvent(event.type)) {
       const outcome = await handleCheckoutCompleted(admin, event);
-      if (outcome === "duplicate") return NextResponse.json({ received: true, duplicate: true });
+      // "resumed": the money was already recorded by an earlier delivery, and
+      // this run re-applied the record settlement. Reported so a Stripe
+      // delivery log says which runs were repairs.
+      if (outcome === "resumed") {
+        return NextResponse.json({ received: true, duplicate: true, resumed: true });
+      }
     } else if (event.type === "checkout.session.expired" || event.type === "checkout.session.async_payment_failed") {
       await handleCheckoutClosed(admin, event);
     } else if (event.type === "invoice.paid") {
@@ -83,6 +98,14 @@ export async function POST(req: Request) {
       console.error("money record write failed — asking Stripe to retry:", err.message);
       return NextResponse.json({ error: "payment_record_failed" }, { status: 500 });
     }
+    if (err instanceof RecordSettlementError) {
+      // The money IS recorded; what failed is the record it settles. A 200
+      // here is how that pair stayed broken for good — Stripe never tried
+      // again. The redelivery resumes, so asking for one is now a repair and
+      // not a duplicate.
+      console.error("record settlement failed — asking Stripe to retry:", err.message);
+      return NextResponse.json({ error: "record_settlement_failed" }, { status: 500 });
+    }
     console.error("webhook side-effect error", err);
     // Still 200 so Stripe doesn't retry forever; the payment row is the record.
   }
@@ -94,6 +117,31 @@ type Admin = ReturnType<typeof createSupabaseAdminClient>;
 
 /** Thrown when the `payments` insert fails for a reason other than a duplicate. */
 class PaymentRecordError extends Error {}
+
+/**
+ * Thrown when the money is recorded but the record it settles could not be
+ * updated. The route answers 5xx so Stripe redelivers, and the redelivery
+ * RESUMES (see handleCheckoutCompleted) instead of stopping at the duplicate
+ * `payments` insert.
+ *
+ * Before this, such a failure was caught, logged and acknowledged with 200:
+ * Stripe never tried again, and the money and the record stayed disagreeing
+ * for good. Nothing but a human noticing could fix it.
+ */
+class RecordSettlementError extends Error {}
+
+/**
+ * The paid-checkout events whose handler is safe to run again, and must be.
+ *
+ * `checkout.session.completed` and `checkout.session.async_payment_succeeded`
+ * are the only two events that record money AND settle a workflow record, so
+ * they are the only two with two writes that can come apart. The money-out
+ * events (refund, dispute, failure) write the `payment_events` ledger first and
+ * keep that ledger as their idempotency point, unchanged.
+ */
+function isResumableCheckoutEvent(type: string): boolean {
+  return type === "checkout.session.completed" || type === "checkout.session.async_payment_succeeded";
+}
 
 /**
  * What a Checkout session settles: the form type, the record, the intake row
@@ -236,7 +284,35 @@ async function stampRecordSession(
   }
 }
 
-async function handleCheckoutCompleted(admin: Admin, event: Stripe.Event): Promise<"recorded" | "duplicate" | "skipped"> {
+/**
+ * A paid Checkout session: record the money, then settle what it paid for.
+ *
+ * ── WHY THIS IS SAFE TO RUN TWICE, AND WHY IT HAS TO BE ─────────────────────
+ * The `payments` insert is FIRST and is the idempotency point (its
+ * `stripe_event_id` is UNIQUE). That ordering is deliberate and stays: the
+ * money record must exist before anything else can fail. What changed is what
+ * happens on the second delivery. It used to return immediately, so a run that
+ * died between the insert and the record update left the money recorded and
+ * the record unsettled FOREVER — `examPaymentGate` then refuses to pre-register
+ * a candidate who has paid.
+ *
+ * Now a duplicate insert means "an earlier delivery recorded this money" and
+ * the run CARRIES ON, because every step after the insert is idempotent:
+ *
+ *   • stampPaymentReferences — writes the same values again.
+ *   • markPaymentSubmissionPaid — compare-and-set on `status <> 'paid'`; its
+ *     result is what gates the receipt emails, so a replay sends none and a
+ *     resume after a death before the intake update still sends them.
+ *   • settleWorkflowRecord — compare-and-set per record, with the staff task
+ *     and ClickUp card hanging off the result (src/lib/checkout-settle.ts).
+ *   • the member notices — ensureNotification, keyed per record.
+ *   • the profile customer id and the session stamp — same values again.
+ *
+ * And if the settlement itself FAILS, this throws so the route answers 5xx and
+ * Stripe redelivers, which now resumes. A swallowed failure here is what made
+ * the defect permanent.
+ */
+async function handleCheckoutCompleted(admin: Admin, event: Stripe.Event): Promise<"recorded" | "resumed" | "skipped"> {
   const session = event.data.object as Stripe.Checkout.Session;
   const meta = session.metadata ?? {};
 
@@ -276,7 +352,17 @@ async function handleCheckoutCompleted(admin: Admin, event: Stripe.Event): Promi
       || (link.linkedRecordType === "applications" ? link.linkedRecordId : null),
     status: "paid",
   });
-  if (recorded === "duplicate") return "duplicate";
+  // A duplicate insert is NOT the end of the delivery any more — it means an
+  // earlier run already recorded this money, and this one is here to finish
+  // whatever that run did not.
+  const resumed = recorded === "duplicate";
+  if (resumed) {
+    console.warn(
+      "checkout event already recorded — resuming its record settlement:",
+      event.id,
+      session.id,
+    );
+  }
 
   // Stamp the Stripe references the refund/dispute handlers use to resolve a
   // charge-shaped event back to this row. Kept OUT of the insert above so a
@@ -284,103 +370,65 @@ async function handleCheckoutCompleted(admin: Admin, event: Stripe.Event): Promi
   // payments insert is the money record and must never fail on a new column.
   await stampPaymentReferences(admin, event.id, { paymentIntent: stripeId(session.payment_intent) });
 
-  const paymentSubmission = await markPaymentSubmissionPaid(admin, link.submissionId, {
+  const intake = await markPaymentSubmissionPaid(admin, link.submissionId, {
     stripeSessionId: session.id,
     amountCents: session.amount_total ?? 0,
     currency: session.currency ?? "usd",
   });
 
-  // Each branch below settles ONE record type, and settles it only when the
-  // resolved link names that record type AND carries its id — so a session
-  // whose form_type says "general purchase" can never mark someone else's
-  // application, invoice or exam request paid, which is the property the
-  // hardening tests in tests/stripe-webhook.test.ts pin down.
-  const recordId = (table: string) => (link.linkedRecordType === table ? link.linkedRecordId : "");
-
-  // If this checkout was paying an IC&RC reciprocity OUT transfer fee ($150),
-  // flip the reciprocity_requests row to paid and record the session id. The
-  // update is idempotent — re-running it just re-sets the same values, and the
-  // event-level idempotency guard above already prevents duplicate processing.
-  const reciprocityRequestId = recordId("reciprocity_requests");
-  if (formType === "reciprocity_request" && reciprocityRequestId && memberId) {
-    try {
-      await admin.from("reciprocity_requests").update({
-        payment_status: "paid",
-        stripe_session_id: session.id,
-      }).eq("id", reciprocityRequestId).eq("member_id", memberId);
-    } catch (err) {
-      console.error("reciprocity mark-paid skipped:", err);
-    }
-  }
-
-  const testingRequestId = recordId("testing_requests");
-  if (formType === "testing_preregistration" && testingRequestId && memberId) {
-    try {
-      const now = new Date().toISOString();
-      await admin.from("testing_requests").update({
-        payment_status: "paid",
-        status: "paid",
-        paid_at: now,
-        stripe_session_id: session.id,
-      }).eq("id", testingRequestId).eq("member_id", memberId).eq("status", "awaiting_payment");
-      await admin.from("member_tasks").insert({
-        member_id: memberId,
-        title: `Pre-register ${meta.exam_code || "IC&RC"} exam candidate with SMT`,
-        detail: `Payment received. Review testing request ${testingRequestId}, complete SMT pre-registration, then mark the request complete.`,
-        status: "open",
-        priority: "high",
-        visible_to_member: false,
-      });
-      void pushTaskToClickUp({
-        title: `Pre-register ${meta.exam_code || "IC&RC"} exam candidate with SMT`,
-        detail: `Payment received for testing request ${testingRequestId}.`,
-        priority: "high",
-        adminUrl: `${process.env.NEXT_PUBLIC_SITE_URL ?? ""}/admin/testing/${testingRequestId}`,
-      });
-      // Through ensureNotification, never a bare insert: Stripe can deliver
-      // checkout.session.completed and checkout.session.async_payment_succeeded
-      // for the SAME session (and a redelivery is only stopped by the payments
-      // insert, which a partially-failed first run has already written), so a
-      // direct insert here is how a member ends up with the same "payment
-      // received" notice twice. The title carries the request's reference so
-      // two seats paid for inside the de-dupe window stay two notifications —
-      // see src/lib/payment-notifications.ts.
-      await ensureNotification(
-        admin,
-        examPaymentNotification({ memberId, testingRequestId, examCode: meta.exam_code }),
-        "webhook:testing-payment",
-      );
-    } catch (err) {
-      console.error("testing request payment reconciliation skipped:", err);
-    }
-  }
-
-  // If this checkout was paying an admin-issued invoice (only /api/stripe/invoice-checkout
-  // sets form_type "invoice"), mark it paid — scoped to the paying member.
-  // `stripe_session_id` (migration 068) is written alongside the charge
-  // reference so Admin → Invoices can show which Checkout session paid it.
-  const invoiceId = recordId("invoices");
-  if (formType === "invoice" && invoiceId && memberId) {
-    try {
-      await admin.from("invoices").update({
-        status: "paid",
-        paid_at: new Date().toISOString(),
-        stripe_payment_intent: String(session.payment_intent ?? ""),
-        stripe_session_id: session.id,
-      }).eq("id", invoiceId).eq("member_id", memberId);
-    } catch (err) {
-      console.error("invoice mark-paid skipped:", err);
-    }
-  }
-
-  await sendPaymentEmails(admin, {
+  // Settle the ONE record this session paid for. settleWorkflowRecord applies
+  // the same rule the branches here used to: the form type and the linked
+  // record type must AGREE, so a session whose form_type says "general
+  // purchase" can never mark someone else's application, invoice or exam
+  // request paid — the property the hardening tests pin down.
+  const settlement = await settleWorkflowRecord(admin, {
+    formType,
+    linkedRecordType: link.linkedRecordType,
+    linkedRecordId: link.linkedRecordId,
     memberId,
-    paymentSubmission,
-    productName: meta.product_name || "ABCAC payment",
-    amountCents: session.amount_total ?? 0,
-    currency: session.currency ?? "usd",
-    stripeReference: session.id,
+    sessionId: session.id,
+    paymentIntent: session.payment_intent ? String(session.payment_intent) : "",
+    examCode: meta.exam_code,
+    productName: meta.product_name,
   });
+
+  // The receipt to the member and the "payment received" notice to staff are
+  // sent when THIS run settled the intake row — which is a compare-and-set, so
+  // a redelivery after a complete run sends neither, and a resume after a run
+  // that died before the intake update sends both. A purchase with no intake
+  // row at all (there is always one in practice) falls back to "this is the
+  // first delivery".
+  if (intake.settled || (!link.submissionId && !resumed)) {
+    await sendPaymentEmails(admin, {
+      memberId,
+      paymentSubmission: intake.submission,
+      productName: meta.product_name || "ABCAC payment",
+      amountCents: session.amount_total ?? 0,
+      currency: session.currency ?? "usd",
+      stripeReference: session.id,
+    });
+  }
+
+  // A rejected intake update means migrations 056 / 074 just refused a SECOND
+  // settled intake row for this record: two Checkout sessions for one record
+  // were both paid. That was silent — the error was returned, not thrown, and
+  // nothing read it — leaving "a payment with no settled intake form in
+  // /admin/finance" as a signal somebody had to notice. Now it emails staff
+  // the refund they have to issue.
+  if (intake.duplicate) {
+    await sendStaffAlert(
+      `Duplicate payment — refund needed: ${money(session.amount_total ?? 0, session.currency ?? "usd")}`,
+      "A second payment settled for a record that was already paid",
+      [
+        ["Product", meta.product_name || "Unknown"],
+        ["Amount", money(session.amount_total ?? 0, session.currency ?? "usd")],
+        ["Record", `${link.linkedRecordType || "—"} ${link.linkedRecordId || "—"}`],
+        ["Stripe session", session.id],
+        ["Member", memberId || "Unresolved"],
+      ],
+      "/admin/finance",
+    );
+  }
 
   // Persist the Stripe customer id on the profile so future checkouts and portal
   // lookups can use it directly (avoids the email-based customer list search).
@@ -395,50 +443,23 @@ async function handleCheckoutCompleted(admin: Admin, event: Stripe.Event): Promi
     }
   }
 
-  // Application-packet fee (initial cert, renewal, CEU workshop): advance the
-  // linked application into the review queue so admin sees it as fee-paid.
-  const applicationId = recordId("applications");
-  if (formType === "application_fee" && memberId && applicationId) {
-    try {
-      await admin.from("applications").update({ status: "under_review" })
-        .eq("id", applicationId)
-        .eq("member_id", memberId)
-        .eq("status", "submitted");
-      await ensureNotification(
-        admin,
-        applicationFeeNotification({ memberId, applicationId, productName: meta.product_name }),
-        "webhook:application-fee",
-      );
-    } catch (err) {
-      console.error("application fee reconciliation skipped:", err);
-    }
-  }
-
-  // Certification Sync payment advances the linked request to the review queue.
-  // It does NOT change credential dates or enable sync by itself; ABCAC staff (or
-  // the guarded automation workflow, when explicitly enabled) completes review.
-  if (formType === "certification_sync" && memberId && applicationId) {
-    try {
-      await admin.from("applications").update({ status: "under_review" })
-        .eq("id", applicationId)
-        .eq("member_id", memberId)
-        .eq("app_type", "cert_sync")
-        .eq("status", "submitted");
-      await admin.from("member_tasks").update({
-        detail: `Certification Sync payment received. Application ${applicationId}; Stripe session ${session.id}. Review credential dates before approval.`,
-      }).eq("member_id", memberId).eq("title", "Review certification sync request").eq("status", "open");
-    } catch (err) {
-      console.error("sync request payment reconciliation skipped:", err);
-    }
-  }
-
-  // Finally, stamp the session id on the record. Deliberately LAST and in a
-  // write of its own: the mark-paid updates above are guarded on the status the
-  // record should still be in, so an application a staff member has already
-  // advanced would otherwise end up with no Stripe reference at all — exactly
-  // the payment nobody can match to its paperwork.
+  // Stamp the session id on the record. Deliberately LAST and in a write of its
+  // own: the mark-paid updates are guarded on the status the record should still
+  // be in, so an application a staff member has already advanced would otherwise
+  // end up with no Stripe reference at all — exactly the payment nobody can
+  // match to its paperwork.
   await stampRecordSession(admin, link, session.id);
-  return "recorded";
+
+  // The record is paid for, so nothing is holding a Checkout session open for
+  // it any more (migration 075). Best-effort: the reservation expires on its
+  // own, and a paid record cannot be paid again anyway.
+  await releaseCheckoutReservation(admin, { sessionId: session.id });
+
+  // The money is recorded but the record is not settled: ask Stripe to try
+  // again. The retry resumes from here, which is the whole point.
+  if (settlement.failure) throw new RecordSettlementError(settlement.failure);
+
+  return resumed ? "resumed" : "recorded";
 }
 
 /**
@@ -448,6 +469,12 @@ async function handleCheckoutCompleted(admin: Admin, event: Stripe.Event): Promi
  */
 async function handleCheckoutClosed(admin: Admin, event: Stripe.Event) {
   const session = event.data.object as Stripe.Checkout.Session;
+  // Release the one-session reservation (migration 075) first and
+  // unconditionally: this session can never be paid now, so whatever record it
+  // was holding must be payable again at once. It would lapse on its own
+  // within the session's own lifetime, but a member who cancelled at Stripe
+  // and came straight back should not have to wait for that.
+  await releaseCheckoutReservation(admin, { sessionId: session.id });
   const submissionId = session.metadata?.payment_submission_id;
   if (!submissionId) return;
   try {
@@ -1131,24 +1158,59 @@ async function getPaymentSubmission(admin: Admin, id?: string | null): Promise<P
   }
 }
 
+/** What settling the intake row did, and what it means for the emails. */
+interface IntakeSettlement {
+  /** THIS run moved the intake row to "paid". Gates the receipt emails. */
+  settled: boolean;
+  /**
+   * Migration 056 / 074 refused the write because another intake row for the
+   * same record is already settled — i.e. two sessions for one record were
+   * both paid, and staff have a refund to issue.
+   */
+  duplicate: boolean;
+  submission: PaymentSubmission | null;
+}
+
+/**
+ * Mark the intake row settled, as a COMPARE-AND-SET.
+ *
+ * `status <> 'paid'` makes this answer "did this delivery settle it?", which is
+ * what decides whether the receipt and the staff notification go out: a
+ * redelivery after a complete run settles nothing and sends nothing, while a
+ * resume after a run that died before this point settles it and sends both.
+ *
+ * The unique-violation case was previously invisible. Supabase RETURNS the
+ * error rather than throwing it, so the `try` never fired and nothing read
+ * `error` — the second payment for one record left no trace beyond the
+ * unsettled intake row itself.
+ */
 async function markPaymentSubmissionPaid(
   admin: Admin,
   id: string | undefined,
   payment: { stripeSessionId: string; amountCents: number; currency: string },
-): Promise<PaymentSubmission | null> {
-  if (!id) return null;
+): Promise<IntakeSettlement> {
+  if (!id) return { settled: false, duplicate: false, submission: null };
+  let settled = false;
+  let duplicate = false;
   try {
-    await admin.from("payment_submissions").update({
+    const { data, error } = await admin.from("payment_submissions").update({
       status: "paid",
       stripe_session_id: payment.stripeSessionId,
       amount_cents: payment.amountCents,
       currency: payment.currency,
       paid_at: new Date().toISOString(),
-    }).eq("id", id);
+    }).eq("id", id).neq("status", "paid").select("id");
+    if (error) {
+      const code = (error as { code?: string }).code;
+      duplicate = code === "23505" || /duplicate key|unique/i.test(error.message ?? "");
+      console.error("payment submission reconciliation failed:", error.message ?? code);
+    } else {
+      settled = !Array.isArray(data) || data.length > 0;
+    }
   } catch (err) {
     console.error("payment submission reconciliation skipped:", err);
   }
-  return getPaymentSubmission(admin, id);
+  return { settled, duplicate, submission: await getPaymentSubmission(admin, id) };
 }
 
 async function sendPaymentEmails(
