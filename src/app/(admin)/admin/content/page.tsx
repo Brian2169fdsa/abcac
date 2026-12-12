@@ -9,6 +9,7 @@ import { getContentSettings } from "@/lib/content/settings";
 import { buildCalendar, calendarRange, WEEKDAY_LABELS, type CalendarItemLike } from "@/lib/content/calendar";
 import { zonedMonthLabel, zonedTime, zoneAbbreviation } from "@/lib/content/display";
 import { PlatformBadge } from "./badges";
+import { AiNotice } from "./ai-notice";
 import { ContentTabs } from "./content-tabs";
 import { PlannerButton } from "./planner-button";
 
@@ -91,6 +92,8 @@ export default async function AdminContentCalendar({
       <div className="mt-6">
         <ContentTabs />
       </div>
+
+      <AiNotice />
 
       {settings.paused ? (
         <p className="mb-6 rounded-xl border border-accent/30 bg-accent/[0.06] px-4 py-3 text-sm font-semibold text-accent">

@@ -2,6 +2,7 @@
 
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { getCategories } from "@/lib/blog";
+import { AiNotice } from "../ai-notice";
 import { ContentTabs } from "../content-tabs";
 import { TopicsPanel, type TopicRow } from "./topics-panel";
 
@@ -41,6 +42,8 @@ export default async function AdminContentTopics() {
       <div className="mt-6">
         <ContentTabs />
       </div>
+
+      <AiNotice />
 
       {error ? (
         <p className="mb-6 rounded-xl border border-accent/30 bg-accent/[0.06] px-4 py-3 text-sm font-semibold text-accent">

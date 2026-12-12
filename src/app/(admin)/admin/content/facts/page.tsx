@@ -2,6 +2,7 @@
 // has to be a confirmed row here, and nothing else.
 
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { AiNotice } from "../ai-notice";
 import { ContentTabs } from "../content-tabs";
 import { FactsTable, type FactRow } from "./facts-table";
 
@@ -31,6 +32,8 @@ export default async function AdminContentFacts() {
       <div className="mt-6">
         <ContentTabs />
       </div>
+
+      <AiNotice />
 
       <div className="mb-6 rounded-xl border border-line bg-bg/60 px-4 py-3 text-sm text-ink/80">
         <p className="font-semibold">Please check each value against what ABCAC publishes today.</p>

@@ -12,6 +12,8 @@ import {
   zoneAbbreviation,
 } from "@/lib/content/display";
 import { ContentStatusBadge, PlatformBadge, PromoBadge } from "../badges";
+import { AiNotice } from "../ai-notice";
+import { DraftEditor } from "./draft-editor";
 import { ItemControls } from "./item-controls";
 
 export const dynamic = "force-dynamic";
@@ -109,6 +111,8 @@ export default async function AdminContentItem({
 
   return (
     <div className="px-5 py-8 sm:px-8">
+      <AiNotice />
+
       <Link
         href="/admin/content"
         className="text-sm font-semibold text-brand hover:underline"
@@ -226,16 +230,19 @@ export default async function AdminContentItem({
           </dl>
 
           <h2 className="mb-2 mt-7 text-lg font-bold">Draft</h2>
-          {item.body ? (
-            <article className="whitespace-pre-wrap rounded-xl border border-line bg-surface p-4 text-sm leading-relaxed text-ink/90">
-              {item.body}
-            </article>
-          ) : (
-            <p className="rounded-xl border border-line bg-surface p-4 text-sm text-muted">
-              Nothing written yet. Drafting is not part of this release — the writer arrives in a
-              later chunk, and until then items sit on the calendar as plans.
-            </p>
-          )}
+          <DraftEditor
+            itemId={item.id}
+            platform={item.platform}
+            status={item.status}
+            initial={{
+              title: item.title ?? "",
+              topic: item.topic ?? "",
+              category: item.category ?? "",
+              body: item.body ?? "",
+              excerpt: item.excerpt ?? "",
+              slug: item.slug ?? "",
+            }}
+          />
 
           <h2 className="mb-2 mt-7 text-lg font-bold">Accuracy</h2>
           <dl className="rounded-xl border border-line bg-surface px-4 py-2">

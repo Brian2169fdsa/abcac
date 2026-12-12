@@ -8,6 +8,7 @@ import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { getContentSettings } from "@/lib/content/settings";
 import { PLATFORM_OPTIONS, STATUS_OPTIONS, zonedDateTime } from "@/lib/content/display";
 import { ContentStatusBadge, PlatformBadge, PromoBadge } from "../badges";
+import { AiNotice } from "../ai-notice";
 import { ContentTabs } from "../content-tabs";
 
 export const dynamic = "force-dynamic";
@@ -97,6 +98,8 @@ export default async function AdminContentList({
       <div className="mt-6">
         <ContentTabs />
       </div>
+
+      <AiNotice />
 
       <form method="get" className="mb-5 flex flex-wrap items-end gap-3">
         <label className="text-xs font-semibold uppercase tracking-wide text-muted">
