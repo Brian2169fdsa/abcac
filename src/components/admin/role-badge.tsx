@@ -3,6 +3,7 @@ import { roleLabel, type PortalRole } from "@/lib/auth/roles";
 
 const TIER_CLASS: Record<PortalRole, string> = {
   member: "bg-surface text-muted border border-line",
+  staff: "bg-info/10 text-info border border-info/20",
   admin: "bg-brand/10 text-brand border border-brand/20",
   superadmin: "bg-accent/15 text-accent border border-accent/30",
 };

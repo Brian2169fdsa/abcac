@@ -9,6 +9,7 @@ import { ViewFileButton } from "@/components/view-file-button";
 import { AccountApprovalActions } from "@/components/admin/account-approval-actions";
 import { MemberManage } from "@/components/admin/member-manage";
 import { IssueCertForm } from "@/components/admin/issue-cert-form";
+import { memberPickerOptions } from "@/lib/member-picker";
 import { ReviewActions } from "@/components/admin/review-actions";
 import { countOutstandingRequiredDocuments, type ChecklistDocument } from "@/lib/document-checklist";
 import { RequestReviewActions } from "@/components/admin/request-review-actions";
@@ -36,7 +37,7 @@ import { MemberApplicationReview } from "@/components/admin/member-application-r
 import { MemberInvoiceManage } from "@/components/admin/member-invoice-manage";
 import { MemberSupervisionManage } from "@/components/admin/member-supervision-manage";
 import { MemberAuthorizationManage } from "@/components/admin/member-authorization-manage";
-import { isSuperadminRole, type PortalRole } from "@/lib/auth/roles";
+import { isSuperadminRole, isPortalRole, type PortalRole } from "@/lib/auth/roles";
 import { directoryListingLabel } from "@/lib/directory";
 import { buildActivityFeed } from "@/lib/activity";
 import { ActivityTimeline } from "@/components/activity-timeline";
@@ -119,10 +120,9 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
     ? await safeOne<any>(sb.from("profiles").select("portal_role").eq("id", viewerId).maybeSingle())
     : null;
   const canManageRoles = isSuperadminRole(viewerProfile?.portal_role);
-  const memberRole: PortalRole =
-    profile.portal_role === "admin" || profile.portal_role === "superadmin"
-      ? profile.portal_role
-      : "member";
+  const memberRole: PortalRole = isPortalRole(profile.portal_role)
+    ? profile.portal_role
+    : "member";
 
   // Fetch every member surface defensively. Tables/columns from not-yet-applied
   // migrations degrade to empty rather than crashing the render.
@@ -270,7 +270,9 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
   const fullName = [profile.first_name, profile.middle_name, profile.last_name].filter(Boolean).join(" ") || "—";
 
   // A single-member option for the preselected scoped forms.
-  const memberOption = [{ id: memberId, label: `${[profile.first_name, profile.last_name].filter(Boolean).join(" ") || "Member"} (${profile.email ?? ""})` }];
+  // Same label rule as the multi-member pickers (@/lib/member-picker), so a
+  // profile with no email reads "(no email on file)" rather than "Name ()".
+  const memberOption = memberPickerOptions([{ ...profile, id: memberId }]);
 
   // Unified, newest-first activity feed across this member's surfaces. Reuses the
   // already-fetched rows (no new queries); mapped to the lib's source keys.
@@ -330,7 +332,7 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
             )}
             <div>
               <div className="mb-1 text-right text-xs font-semibold uppercase tracking-wide text-muted">Status / role</div>
-              <MemberManage id={memberId} accountStatus={profile.account_status} role={profile.portal_role} />
+              <MemberManage id={memberId} accountStatus={profile.account_status} />
             </div>
           </div>
         </div>
@@ -379,7 +381,7 @@ export default async function MemberDetailPage({ params }: { params: { id: strin
           <div className="mt-6">
             <div className="mb-2 text-sm font-semibold text-ink">Role management</div>
             <div className="max-w-md">
-              <RoleManager memberId={memberId} currentRole={memberRole} />
+              <RoleManager memberId={memberId} memberName={fullName} currentRole={memberRole} />
             </div>
           </div>
         )}

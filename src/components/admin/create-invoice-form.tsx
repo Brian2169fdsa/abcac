@@ -1,13 +1,17 @@
 "use client";
 
+import { useCanWrite, ReadOnlyNotice } from "@/components/admin/admin-capabilities";
 import { useState } from "react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
 import type { MemberOption } from "@/components/admin/send-message-form";
+import { logAndMask } from "@/lib/member-safe-error";
+
+const SAVE_FAILED = "That could not be saved. Please try again, and contact ABCAC if it keeps happening.";
 
 const field = "h-11 w-full rounded-lg border border-line bg-bg px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand";
 
-export function CreateInvoiceForm({ members, defaultMemberId }: { members: MemberOption[]; defaultMemberId?: string }) {
+function CreateInvoiceFormControl({ members, defaultMemberId }: { members: MemberOption[]; defaultMemberId?: string }) {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
 
@@ -30,7 +34,7 @@ export function CreateInvoiceForm({ members, defaultMemberId }: { members: Membe
         .insert({ member_id: memberId, description: desc, amount_cents, status: "unpaid" })
         .select("invoice_number")
         .single();
-      if (error) { setMsg("Failed: " + error.message); return; }
+      if (error) { setMsg(logAndMask("admin-create-invoice", error, SAVE_FAILED)); return; }
       const invoiceNumber = inserted?.invoice_number ?? "invoice";
       try {
         const { data: { user } } = await supabase.auth.getUser();
@@ -65,4 +69,17 @@ export function CreateInvoiceForm({ members, defaultMemberId }: { members: Membe
       <Button type="submit" disabled={busy}>Create Invoice</Button>
     </form>
   );
+}
+
+/**
+ * Write gate. Calls the one hook unconditionally and then mounts the control or
+ * the notice, so CreateInvoiceFormControl's own hook order is untouched. The limited-staff
+ * tier holds SELECT-only RLS policies: its writes here would fail, and an
+ * UPDATE would fail SILENTLY (no rows matched, no error), so the control is not
+ * drawn for it at all.
+ */
+export function CreateInvoiceForm(props: React.ComponentProps<typeof CreateInvoiceFormControl>) {
+  const canWrite = useCanWrite();
+  if (!canWrite) return <ReadOnlyNotice action="Creating invoices" />;
+  return <CreateInvoiceFormControl {...props} />;
 }

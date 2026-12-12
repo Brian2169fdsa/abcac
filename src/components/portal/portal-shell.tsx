@@ -4,7 +4,9 @@ import { useEffect, useState } from "react";
 import { usePathname } from "next/navigation";
 import { PortalTopbar } from "@/components/portal/portal-topbar";
 import { PortalSidebar } from "@/components/portal/portal-sidebar";
+import { ApprovalStatusBanner } from "@/components/portal/approval-status-banner";
 import { cn } from "@/lib/utils";
+import type { AccountApprovalNotice } from "@/lib/account-approval";
 import type { Notification } from "@/lib/notifications";
 
 /**
@@ -17,6 +19,7 @@ export function PortalShell({
   messageCount,
   isAdmin = false,
   restricted = false,
+  approval = null,
   notificationCount = 0,
   notifications = [],
   children,
@@ -24,8 +27,10 @@ export function PortalShell({
   memberName: string;
   messageCount?: number;
   isAdmin?: boolean;
-  /** Pending-approval account: sidebar shows only Home / Onboarding / Settings. */
+  /** Not-yet-approved account: the sidebar drops to what the gate allows. */
   restricted?: boolean;
+  /** What to tell the member about their approval status; null when approved. */
+  approval?: AccountApprovalNotice | null;
   notificationCount?: number;
   notifications?: Notification[];
   children: React.ReactNode;
@@ -65,7 +70,7 @@ export function PortalShell({
 
       <div className="flex">
         {/* Desktop sidebar (fixed) */}
-        <PortalSidebar isAdmin={isAdmin} restricted={restricted} className="fixed bottom-0 left-0 top-[120px] z-30 hidden lg:block" />
+        <PortalSidebar isAdmin={isAdmin} restricted={restricted} approvalLabel={approval?.label ?? null} className="fixed bottom-0 left-0 top-[120px] z-30 hidden lg:block" />
 
         {/* Mobile drawer + overlay */}
         {drawerOpen && (
@@ -82,11 +87,14 @@ export function PortalShell({
             drawerOpen ? "translate-x-0" : "-translate-x-full",
           )}
         >
-          <PortalSidebar isAdmin={isAdmin} restricted={restricted} className="h-full" onClose={() => setDrawerOpen(false)} />
+          <PortalSidebar isAdmin={isAdmin} restricted={restricted} approvalLabel={approval?.label ?? null} className="h-full" onClose={() => setDrawerOpen(false)} />
         </div>
 
         {/* Main content */}
         <main id="main" className="min-w-0 flex-1 px-4 py-5 md:px-8 md:py-8 lg:ml-[280px]">
+          {/* Approval status, on every page a pending account can reach. Skipped
+              on /account/onboarding, which states it in full on the form itself. */}
+          {approval && pathname !== "/account/onboarding" ? <ApprovalStatusBanner notice={approval} /> : null}
           {children}
         </main>
       </div>

@@ -1,5 +1,12 @@
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import Link from "next/link";
+import {
+  computeRevenue,
+  countsTowardRevenue,
+  invoicesMarkedPaidCents,
+  invoicesOutstandingCents,
+  type PaymentFigureRow,
+} from "@/lib/figures";
 
 export const dynamic = "force-dynamic";
 
@@ -10,6 +17,7 @@ interface PaymentRow {
   payment_submission_id: string | null;
   stripe_session_id: string | null;
   amount_cents: number | null;
+  amount_refunded_cents: number | null;
   status: string | null;
   slug: string | null;
   product_name: string | null;
@@ -103,7 +111,7 @@ export default async function AdminFinancePage() {
   const [paymentsData, invoicesData] = await Promise.all([
     sb
       .from("payments")
-      .select("id,payment_submission_id,stripe_session_id,amount_cents,status,slug,product_name,created_at")
+      .select("id,payment_submission_id,stripe_session_id,amount_cents,amount_refunded_cents,status,slug,product_name,created_at")
       .order("created_at", { ascending: false }),
     sb
       .from("invoices")
@@ -157,31 +165,25 @@ export default async function AdminFinancePage() {
 
   // ── Stat computations ──────────────────────────────────────────────────────
 
-  const paidPayments = payments.filter((p) => p.status === "paid");
-  const paidInvoices = invoices.filter((inv) => inv.status === "paid");
-  const unpaidInvoices = invoices.filter((inv) => inv.status === "unpaid");
+  // ONE revenue definition, shared with the Dashboard, Reports and the AI Agent
+  // (src/lib/figures.ts). Two bugs this page used to ship:
+  //   • it added paid invoices to paid payments. When a member settles an
+  //     invoice through the portal the Stripe webhook writes BOTH rows, so
+  //     every portal-paid invoice was counted twice.
+  //   • it never subtracted refunds, so partial refunds showed as revenue.
+  // Fabricated `cs_demo_` rows are excluded and reported separately below.
+  const revenue = computeRevenue(payments as PaymentFigureRow[]);
+  const countedPayments = payments.filter((p) => countsTowardRevenue(p as PaymentFigureRow));
 
-  const paymentRevenueCents = paidPayments.reduce(
-    (s, p) => s + (p.amount_cents ?? 0),
-    0
-  );
-  const invoiceRevenueCents = paidInvoices.reduce(
-    (s, inv) => s + (inv.amount_cents ?? 0),
-    0
-  );
-  const totalRevenueCents = paymentRevenueCents + invoiceRevenueCents;
-
-  const paidTransactionCount = paidPayments.length + paidInvoices.length;
-
-  const outstandingCents = unpaidInvoices.reduce(
-    (s, inv) => s + (inv.amount_cents ?? 0),
-    0
-  );
+  // Invoices are BILLING, not revenue. `invoicesPaidCents` overlaps the payments
+  // above and is shown under its own label, never added to revenue.
+  const invoicesPaidCents = invoicesMarkedPaidCents(invoices);
+  const outstandingCents = invoicesOutstandingCents(invoices);
 
   // ── Revenue by product ─────────────────────────────────────────────────────
 
   const productMap = new Map<string, ProductStat>();
-  for (const p of paidPayments) {
+  for (const p of countedPayments) {
     const name: string =
       (p.product_name !== null && p.product_name !== ""
         ? p.product_name
@@ -191,12 +193,12 @@ export default async function AdminFinancePage() {
     const existing = productMap.get(name);
     if (existing) {
       existing.count += 1;
-      existing.totalCents += p.amount_cents ?? 0;
+      existing.totalCents += computeRevenue([p as PaymentFigureRow]).netCents;
     } else {
       productMap.set(name, {
         name,
         count: 1,
-        totalCents: p.amount_cents ?? 0,
+        totalCents: computeRevenue([p as PaymentFigureRow]).netCents,
       });
     }
   }
@@ -208,16 +210,12 @@ export default async function AdminFinancePage() {
 
   const monthMap = new Map<string, number>();
 
-  for (const p of paidPayments) {
+  // Payments only — adding paid invoices here double-counted every invoice
+  // settled through the portal.
+  for (const p of countedPayments) {
     const ym = toYearMonth(p.created_at);
     if (ym) {
-      monthMap.set(ym, (monthMap.get(ym) ?? 0) + (p.amount_cents ?? 0));
-    }
-  }
-  for (const inv of paidInvoices) {
-    const ym = toYearMonth(inv.paid_at ?? inv.created_at);
-    if (ym) {
-      monthMap.set(ym, (monthMap.get(ym) ?? 0) + (inv.amount_cents ?? 0));
+      monthMap.set(ym, (monthMap.get(ym) ?? 0) + computeRevenue([p as PaymentFigureRow]).netCents);
     }
   }
 
@@ -233,17 +231,37 @@ export default async function AdminFinancePage() {
     <>
       <h1 className="text-2xl font-bold">Financial Report</h1>
       <p className="mb-6 text-muted">
-        Revenue, transactions, and outstanding balances across payments and
-        invoices.
+        Net revenue from the payments ledger, plus what is billed and what is
+        still owed. Revenue is after refunds and does not include invoices —
+        settling an invoice through the portal already records a payment.
       </p>
 
       {/* ── Stat cards ── */}
       <section className="mb-8">
-        <div className="grid gap-4 sm:grid-cols-3">
-          <StatCard label="Total revenue (paid)" value={money(totalRevenueCents)} />
-          <StatCard label="Paid transactions" value={paidTransactionCount} />
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <StatCard
+            label={`Net revenue (after ${money(revenue.refundedCents)} refunded)`}
+            value={money(revenue.netCents)}
+          />
+          <StatCard label="Paid transactions" value={revenue.transactions} />
           <StatCard label="Outstanding (unpaid invoices)" value={money(outstandingCents)} />
+          <StatCard label="Invoices marked paid (billing)" value={money(invoicesPaidCents)} />
         </div>
+        <p className="mt-3 text-xs leading-5 text-muted">
+          &ldquo;Invoices marked paid&rdquo; is a billing total, not extra revenue: an
+          invoice paid through the portal is already counted in net revenue above.
+          An invoice marked paid by hand — an office cheque — has no payment
+          record, so it is not in revenue either; reconcile those by hand.
+          {revenue.excludedFabricatedCount > 0 && (
+            <>
+              {" "}
+              {money(revenue.excludedFabricatedCents)} across{" "}
+              {revenue.excludedFabricatedCount} seeded demo payment
+              {revenue.excludedFabricatedCount === 1 ? "" : "s"} is excluded from
+              every figure on this page.
+            </>
+          )}
+        </p>
       </section>
 
       <section className="mb-8">

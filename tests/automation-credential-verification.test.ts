@@ -78,6 +78,29 @@ describe("credentialVerificationRule", () => {
     expect(r?.tier).toBe("escalate");
     expect(r?.anomalies).toContain("no_active_match");
   });
+
+  // A revoked credential must never be auto-confirmed to a third party: this
+  // rule's auto tier emails an employer/board an official "verified".
+  it("never auto-verifies a REVOKED credential (escalates to a human)", async () => {
+    const req = { id: "ver-1", status: "pending", subject_name: "Maria", subject_cert_number: "AZ-123" };
+    const revoked = {
+      ...activeCert,
+      status: "revoked",
+      revoked_at: "2026-11-02T18:00:00.000Z",
+    };
+    const r = await credentialVerificationRule(ruleClient(req, [revoked]).client, INPUT);
+    expect(r?.tier).toBe("escalate");
+    expect(r?.action).toBeUndefined();
+    expect(r?.anomalies).toContain("no_active_match");
+  });
+
+  it("never auto-verifies a stamped-revoked credential whose status says active", async () => {
+    const req = { id: "ver-1", status: "pending", subject_name: "Maria", subject_cert_number: "AZ-123" };
+    const stamped = { ...activeCert, revoked_at: "2026-11-02T18:00:00.000Z" };
+    const r = await credentialVerificationRule(ruleClient(req, [stamped]).client, INPUT);
+    expect(r?.tier).toBe("escalate");
+    expect(r?.action).toBeUndefined();
+  });
 });
 
 // ── Executor ──────────────────────────────────────────────────────────────────

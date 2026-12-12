@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { ChevronDown } from "lucide-react";
-import type { Faq } from "@/lib/faqs";
+import { faqNumberLabel, type Faq } from "@/lib/faqs";
 import { cn } from "@/lib/utils";
 
 /** Client-side FAQ accordion: white cards, maroon questions, gray answers. */
@@ -28,7 +28,7 @@ export function FaqAccordion({ items }: { items: readonly Faq[] }) {
               className="flex w-full min-h-[68px] items-center justify-between gap-4 px-5 py-4 text-left sm:px-6"
             >
               <span className="flex min-w-0 items-center gap-4">
-                <span className="hidden text-xs font-bold tracking-[0.12em] text-brand opacity-50 sm:inline">0{i + 1}</span>
+                <span className="hidden text-xs font-bold tracking-[0.12em] text-brand opacity-50 sm:inline">{faqNumberLabel(i)}</span>
                 <span className="break-words font-semibold text-ink transition-colors group-hover:text-brand">{f.q}</span>
               </span>
               <span className={cn("flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-colors", isOpen ? "bg-brand text-white" : "bg-[#f8efef] text-brand")}>

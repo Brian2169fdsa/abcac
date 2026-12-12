@@ -4,6 +4,7 @@ import { decideVerification } from "@/app/(admin)/admin/requests/decide-verifica
 import { getPlanningTools, getPlanningExecutors } from "./planning-tools";
 import { getAdminAnalytics } from "@/lib/admin-analytics";
 import { isAdminRole } from "@/lib/auth/roles";
+import { buildMemberSearchFilter, SEARCH_LIMIT } from "@/lib/member-search";
 
 /**
  * ADMIN tool definitions + executors for ABCAC staff.
@@ -37,13 +38,13 @@ export function getAdminTools(): AssistantTool[] {
     {
       name: "get_dashboard_counts",
       description:
-        "Get the admin dashboard counts: total members, accounts awaiting approval, pending documents, pending CEUs, open applications, active credentials, and credentials expiring within 90 days.",
+        "Get the admin dashboard counts: active members (approved accounts), total profiles, accounts awaiting approval, pending documents, pending CEUs, open applications, active credentials, and credentials expiring within 90 days. `active_members` is the member count and matches the Dashboard, Reports and Finance; `total_profiles` is the raw table size, not a member count.",
       input_schema: { type: "object", properties: {} },
     },
     {
       name: "get_analytics_trends",
       description:
-        "Get real organization analytics for answering trend/reporting questions: headline KPIs (certs issued YTD, members, good-standing, revenue MTD & YTD, open work items), a 12-month time series (revenue, certifications issued, new members, CEU hours logged per month), the active credential mix by type, and the breakdown of open work needing attention. Use this for any question about revenue/certification/member/CEU trends or 'how are we doing' — the numbers match the Trends panel in the AI Agent workspace. Dollar amounts are returned in whole dollars.",
+        "Get real organization analytics for answering trend/reporting questions: headline KPIs (certs issued YTD, active members, credential holders, net revenue MTD & YTD, open work items), a 12-month time series (revenue, certifications issued, new members, CEU hours logged per month), the active credential mix by type, and the breakdown of open work needing attention. Use this for any question about revenue/certification/member/CEU trends or 'how are we doing' — the numbers match the Trends panel, Reports and Finance, because all of them use the one shared definition. `active_members` is the member count (approved accounts); `credential_holders` is how many hold an active credential; `total_profiles` is the raw table size and is NOT a member count. Revenue is NET of refunds and comes from the payments ledger only — `invoices_paid_usd` is billing, overlaps those payments, and must never be added to revenue. `excluded_fabricated_usd`/`_count` are the ALL-TIME seeded demo rows held out of every revenue figure, and match the Finance page; the revenue figures themselves are MTD and YTD. Dollar amounts are returned in whole dollars.",
       input_schema: { type: "object", properties: {} },
     },
     {
@@ -70,7 +71,7 @@ export function getAdminTools(): AssistantTool[] {
     {
       name: "find_member",
       description:
-        "Find members by name or email. Returns matching members with id, name, email, account status, and role.",
+        "Find members by full name, part of a name, or email. Returns matching members with id, name, email, account status, and role.",
       input_schema: {
         type: "object",
         properties: { query: { type: "string", description: "Name or email to search for." } },
@@ -235,10 +236,14 @@ export function getAdminExecutors(ctx: AdminToolContext): Record<string, ToolExe
         kpis: {
           certs_issued_ytd: a.kpis.certsYtd,
           credential_types_ytd: a.kpis.certTypeCount,
-          total_members: a.kpis.totalMembers,
-          members_in_good_standing: a.kpis.goodStanding,
+          active_members: a.kpis.activeMembers,
+          total_profiles: a.kpis.totalProfiles,
+          credential_holders: a.kpis.credentialHolders,
           revenue_mtd_usd: dollars(a.kpis.revenueMtdCents),
           revenue_ytd_usd: dollars(a.kpis.revenueYtdCents),
+          invoices_paid_usd: dollars(a.kpis.invoicesPaidCents),
+          excluded_fabricated_usd: dollars(a.kpis.excludedFabricatedCents),
+          excluded_fabricated_count: a.kpis.excludedFabricatedCount,
           open_work_items: a.kpis.openItems,
         },
         monthly_trends: a.trends.map((t) => ({
@@ -263,7 +268,10 @@ export function getAdminExecutors(ctx: AdminToolContext): Record<string, ToolExe
         const { count: c } = await q;
         return c ?? 0;
       };
-      const [members, approvals, docs, ceus, apps, activeCerts, expiring] = await Promise.all([
+      const [members, totalProfiles, approvals, docs, ceus, apps, activeCerts, expiring] = await Promise.all([
+        // THE member count: approved accounts (src/lib/figures.ts). The raw
+        // table size is reported separately, under its own name.
+        count("profiles", (q) => q.eq("account_status", "approved")),
         count("profiles"),
         count("profiles", (q) =>
           q.eq("account_status", "pending").not("account_submitted_at", "is", null),
@@ -280,7 +288,8 @@ export function getAdminExecutors(ctx: AdminToolContext): Record<string, ToolExe
         ),
       ]);
       return JSON.stringify({
-        total_members: members,
+        active_members: members,
+        total_profiles: totalProfiles,
         accounts_to_approve: approvals,
         documents_pending: docs,
         ceus_pending: ceus,
@@ -342,13 +351,16 @@ export function getAdminExecutors(ctx: AdminToolContext): Record<string, ToolExe
     },
 
     async find_member(input) {
-      const q = String(input.query ?? "").trim();
-      if (!q) throw new Error("query is required.");
+      // Same builder as the admin search page, so the agent and the console
+      // find the same people: full names match, and the query is sanitized
+      // before it reaches PostgREST's filter grammar.
+      const filter = buildMemberSearchFilter(String(input.query ?? ""));
+      if (!filter) throw new Error("query is required.");
       const { data } = await sb
         .from("profiles")
         .select("id,first_name,last_name,email,account_status,portal_role")
-        .or(`first_name.ilike.%${q}%,last_name.ilike.%${q}%,email.ilike.%${q}%`)
-        .limit(25);
+        .or(filter)
+        .limit(SEARCH_LIMIT);
       return JSON.stringify({ members: data ?? [] });
     },
 
