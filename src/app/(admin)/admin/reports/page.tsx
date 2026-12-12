@@ -27,7 +27,15 @@ async function loadReportsData(): Promise<ReportsData> {
   const sb = createSupabaseServerClient();
 
   const [certsRes, paymentsRes, totalProfiles, activeMembers, pendingApprovals, pendingCeus] = await Promise.all([
-    sb.from("certifications").select("issued_date,cert_type,status").limit(20000),
+    // Bounded AND ordered. A bound with no `.order()` is a defined number of
+    // UNDEFINED rows: PostgreSQL may return them in any order it likes and will
+    // change that order as the table is written to or re-planned, so two loads
+    // of this dashboard could aggregate two different 20,000-row subsets. These
+    // are ordered so that if either table ever did pass the bound, the same
+    // oldest rows would be aggregated every time instead of an arbitrary set.
+    // Neither table is near it today (260 certifications), and a table that
+    // does pass it needs the figures computed in the database, not here.
+    sb.from("certifications").select("issued_date,cert_type,status").order("issued_date", { ascending: true }).limit(20000),
     // amount_refunded_cents + all four STRIPE_ID_FIELDS are needed by the
     // shared revenue definition: net of refunds, fabricated rows excluded.
     // Naming `stripe_session_id` alone dropped a genuine charge identified only
@@ -36,6 +44,7 @@ async function loadReportsData(): Promise<ReportsData> {
     sb
       .from("payments")
       .select("created_at,amount_cents,amount_refunded_cents,slug,product_name,status,stripe_session_id,stripe_payment_intent,stripe_charge_id,stripe_event_id")
+      .order("created_at", { ascending: true })
       .limit(20000),
     countOf(sb, "profiles"),
     countOf(sb, "profiles", (q) => q.eq("account_status", "approved")),

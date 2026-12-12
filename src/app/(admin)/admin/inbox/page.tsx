@@ -1,6 +1,13 @@
 import { Paperclip } from "lucide-react";
+import { AdminListPager } from "@/components/admin/admin-list-pager";
 import { createSupabaseAdminClient, createSupabaseServerClient } from "@/lib/supabase/server";
 import { formatDateTimeWithYear as fmt } from "@/lib/format";
+import {
+  adminListHref,
+  adminListPage,
+  adminListRange,
+  adminListWindow,
+} from "@/lib/admin-list-window";
 
 export const dynamic = "force-dynamic";
 
@@ -13,6 +20,7 @@ interface MessageAttachment {
 }
 
 interface ContactMessageRow {
+  id: string;
   name: string | null;
   email: string | null;
   phone: string | null;
@@ -22,8 +30,8 @@ interface ContactMessageRow {
 }
 
 const ATTACHMENT_BUCKET = "board-applications";
-const SELECT_WITH_ATTACHMENTS = "name,email,phone,message,created_at,attachments";
-const SELECT_LEGACY = "name,email,phone,message,created_at";
+const SELECT_WITH_ATTACHMENTS = "id,name,email,phone,message,created_at,attachments";
+const SELECT_LEGACY = "id,name,email,phone,message,created_at";
 
 function parseAttachments(value: unknown): MessageAttachment[] {
   if (!Array.isArray(value)) return [];
@@ -59,27 +67,51 @@ async function signAttachments(paths: string[]): Promise<Record<string, string>>
   return signed;
 }
 
-export default async function AdminInbox() {
+export default async function AdminInbox({
+  searchParams,
+}: {
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const sp = (await searchParams) ?? {};
+  const page = adminListPage(sp.page);
+  const { from, to } = adminListRange(page);
+
   const sb = createSupabaseServerClient();
+  // Bounded, ordered and counted. This asked for every row of
+  // contact_messages, which takes one row per public contact-form submission
+  // and one per board-member application and never shrinks. PostgREST answers
+  // an over-large request with a silent prefix of the table, so the oldest
+  // submissions would quietly stop being on the page staff read them from —
+  // with the page still saying nothing about it. `id` is the tiebreaker (and
+  // now the React key, which was the array index) so two submissions written in
+  // the same instant cannot swap places between loads and hide one at the page
+  // boundary.
   const listed = await sb
     .from("contact_messages")
-    .select(SELECT_WITH_ATTACHMENTS)
-    .order("created_at", { ascending: false });
+    .select(SELECT_WITH_ATTACHMENTS, { count: "exact" })
+    .order("created_at", { ascending: false })
+    .order("id", { ascending: false })
+    .range(from, to);
   // A deployment that has not run migration 063 has no `attachments` column;
   // the message list must still load (without the document links).
   let attachmentsAvailable = true;
-  let data: unknown = listed.data;
+  let result: { data: unknown; error: unknown; count?: number | null } = listed;
   if (listed.error) {
     console.error(`[admin/inbox:list-with-attachments] ${String(listed.error.message ?? listed.error)}`);
     attachmentsAvailable = false;
-    const legacy = await sb
+    // The fallback's own error was dropped, so a genuine failure here — a
+    // refused read, not a missing column — rendered "No messages yet." to the
+    // one person who answers these. `adminListWindow` binds it.
+    result = await sb
       .from("contact_messages")
-      .select(SELECT_LEGACY)
-      .order("created_at", { ascending: false });
-    data = legacy.data;
+      .select(SELECT_LEGACY, { count: "exact" })
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: false })
+      .range(from, to);
   }
 
-  const rows = (data as ContactMessageRow[] | null) ?? [];
+  const list = adminListWindow<ContactMessageRow>(result, { page, context: "admin/inbox:list" });
+  const rows = list.rows;
   const signedUrls = await signAttachments(
     rows.flatMap((row) => parseAttachments(row.attachments).map((file) => file.path)),
   );
@@ -101,14 +133,14 @@ export default async function AdminInbox() {
 
       {rows.length === 0 ? (
         <div className="rounded-xl border border-line bg-surface px-5 py-12 text-center text-muted">
-          No messages yet. New contact and board-application submissions will appear here.
+          {list.loadError ?? "No messages yet. New contact and board-application submissions will appear here."}
         </div>
       ) : (
         <ul className="flex flex-col gap-4">
-          {rows.map((m, i) => {
+          {rows.map((m) => {
             const isBoard = (m.message ?? "").startsWith(BOARD_PREFIX);
             return (
-              <li key={i} className="rounded-xl border border-line bg-surface p-5">
+              <li key={m.id} className="rounded-xl border border-line bg-surface p-5">
                 <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-semibold text-brand">{m.name || "—"}</span>
@@ -173,6 +205,14 @@ export default async function AdminInbox() {
             );
           })}
         </ul>
+      )}
+      {!list.loadError && (
+        <AdminListPager
+          list={list}
+          noun="submission"
+          prevHref={page > 1 ? adminListHref("/admin/inbox", sp, "page", page - 1) : null}
+          nextHref={page < list.lastPage ? adminListHref("/admin/inbox", sp, "page", page + 1) : null}
+        />
       )}
     </>
   );

@@ -2,29 +2,81 @@ import { ReviewActions } from "@/components/admin/review-actions";
 import { ViewFileButton } from "@/components/view-file-button";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { formatDate as fmt } from "@/lib/format";
+import { AdminListPager } from "@/components/admin/admin-list-pager";
 import {
   CEU_PENDING,
   CEU_QUEUE_EMPTY,
+  CEU_QUEUE_LOAD_ERROR,
   CEU_QUEUE_SELECT,
   ceuQueueMemberLabel,
-  ceuQueueView,
+  ceuQueueWindows,
   isPendingCeu,
+  type CeuQueueRow,
 } from "@/lib/admin-ceu-queue";
+import {
+  adminListHref,
+  adminListPage,
+  adminListRange,
+  adminListWindow,
+  PENDING_STATUS_FILTER,
+} from "@/lib/admin-list-window";
 
 export const dynamic = "force-dynamic";
 
-export default async function AdminCeus() {
+export default async function AdminCeus({
+  searchParams,
+}: {
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const sp = (await searchParams) ?? {};
+  const pendingPage = adminListPage(sp.pending);
+  const decidedPage = adminListPage(sp.decided);
+  const pendingRange = adminListRange(pendingPage);
+  const decidedRange = adminListRange(decidedPage);
+
   const sb = createSupabaseServerClient();
-  // `error` is destructured deliberately: supabase-js resolves a failed read,
-  // so dropping it printed "No CEU submissions." over a real backlog. The
-  // ordering, the pending count and that sentence all live in
+  // Two bounded windows, not one unbounded read.
+  //
+  // `error` is bound deliberately on both: supabase-js resolves a failed read,
+  // so dropping it printed "No CEU submissions." over a real backlog. The bound
+  // is the other half of the same problem — this asked for every row of
+  // ceu_records, PostgREST answers an over-large request with a silent prefix,
+  // and the prefix of a submitted_at-ordered read is the NEWEST records, so the
+  // oldest pending submission is precisely the one that disappears. Reading
+  // pending and decided separately means the pending window can never be
+  // crowded out by decided history however long that history gets.
+  //
+  // The ordering, the pending count and every sentence live in
   // src/lib/admin-ceu-queue.ts — a route module may not export consts of its
   // own, and the queue's behaviour is worth testing without a database.
-  const { data, error } = await sb
-    .from("ceu_records")
-    .select(CEU_QUEUE_SELECT)
-    .order("submitted_at", { ascending: false });
-  const { rows, pending, loadError } = ceuQueueView({ data, error });
+  const [pendingResult, decidedResult] = await Promise.all([
+    sb
+      .from("ceu_records")
+      .select(CEU_QUEUE_SELECT, { count: "exact" })
+      .or(PENDING_STATUS_FILTER)
+      .order("submitted_at", { ascending: true })
+      .order("id", { ascending: true })
+      .range(pendingRange.from, pendingRange.to),
+    sb
+      .from("ceu_records")
+      .select(CEU_QUEUE_SELECT, { count: "exact" })
+      .not("status", "is", null)
+      .not("status", "ilike", CEU_PENDING)
+      .order("submitted_at", { ascending: false })
+      .order("id", { ascending: false })
+      .range(decidedRange.from, decidedRange.to),
+  ]);
+  const pendingWindow = adminListWindow<CeuQueueRow>(pendingResult, {
+    page: pendingPage,
+    context: "admin/ceus:pending",
+    loadError: CEU_QUEUE_LOAD_ERROR,
+  });
+  const decidedWindow = adminListWindow<CeuQueueRow>(decidedResult, {
+    page: decidedPage,
+    context: "admin/ceus:decided",
+    loadError: CEU_QUEUE_LOAD_ERROR,
+  });
+  const { rows, pending, loadError } = ceuQueueWindows(pendingWindow, decidedWindow);
 
   return (
     <>
@@ -95,6 +147,27 @@ export default async function AdminCeus() {
           </tbody>
         </table>
       </div>
+      {/* A bounded list that does not say it is bounded reads as the whole
+          table. Each window says what it is showing out of what exists, and
+          links to the rest. */}
+      {!loadError && (
+        <>
+          <AdminListPager
+            list={pendingWindow}
+            noun="submission waiting for a decision"
+            nounPlural="submissions waiting for a decision"
+            prevHref={pendingPage > 1 ? adminListHref("/admin/ceus", sp, "pending", pendingPage - 1) : null}
+            nextHref={pendingPage < pendingWindow.lastPage ? adminListHref("/admin/ceus", sp, "pending", pendingPage + 1) : null}
+          />
+          <AdminListPager
+            list={decidedWindow}
+            noun="submission already decided"
+            nounPlural="submissions already decided"
+            prevHref={decidedPage > 1 ? adminListHref("/admin/ceus", sp, "decided", decidedPage - 1) : null}
+            nextHref={decidedPage < decidedWindow.lastPage ? adminListHref("/admin/ceus", sp, "decided", decidedPage + 1) : null}
+          />
+        </>
+      )}
     </>
   );
 }
